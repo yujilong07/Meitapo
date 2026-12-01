@@ -8,10 +8,21 @@ import subprocess
 
 import httpx
 
-from meitapo.cli.common import CliError, Progress, full_catalog, http_client, load_profile, make_plan
+from meitapo.calibration import BenchResult, CalibrationStore
+from meitapo.catalog.estimate import active_bytes_per_token, kv_cost_bytes_per_token
+from meitapo.cli.common import (
+    CliError,
+    Progress,
+    calibration_for,
+    full_catalog,
+    http_client,
+    load_profile,
+    make_plan,
+)
 from meitapo.cli.format import format_assignment
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.download import DownloadError
+from meitapo.engines.bench import measure
 from meitapo.engines.llamacpp import EngineError, Variant, choose_variant, install, installed_engine
 from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, port_is_free, server_command
 from meitapo.models.store import InstalledModel, ModelStore
@@ -42,6 +53,15 @@ def register(commands: argparse._SubParsersAction) -> None:
     serve.add_argument("--no-webui", action="store_true", help="API only, no built-in chat page")
     add_speed_argument(serve)
     serve.set_defaults(handler=run_serve)
+
+    bench = commands.add_parser("bench", help="measure a model's real speed here and calibrate the planner")
+    bench.add_argument("--model", help="an installed model id (default: the plan's model for --role)")
+    bench.add_argument("--quant", help="which installed quant of --model")
+    bench.add_argument("--role", choices=["main", "guard", "reviewer"], default="main")
+    bench.add_argument("--prompt-tokens", type=int, default=1024, help="long-context prompt length (default: 1024)")
+    bench.add_argument("--generate", type=int, default=48, help="tokens generated per run (default: 48)")
+    add_speed_argument(bench)
+    bench.set_defaults(handler=run_bench)
 
 
 def run_install(args: argparse.Namespace) -> int:
@@ -85,7 +105,7 @@ def _target(args: argparse.Namespace) -> tuple[InstalledModel, Assignment]:
         model = matches[0]
         try:
             prefs = Preferences(speed=SpeedPreference(args.speed))
-            return model, assign(profile, catalog, model.id, model.quant, prefs)
+            return model, assign(profile, catalog, model.id, model.quant, prefs, calibration_for(profile))
         except NoFeasiblePlan as exc:
             raise CliError(str(exc)) from exc
 
@@ -139,3 +159,66 @@ def run_serve(args: argparse.Namespace) -> int:
         return 0
     finally:
         server.stop()
+
+
+def run_bench(args: argparse.Namespace) -> int:
+    engine = installed_engine()
+    if engine is None:
+        raise CliError("llama.cpp is not installed. Run: meitapo engine install")
+    model, assignment = _target(args)
+    profile = load_profile(None)
+    spec = full_catalog(ModelStore()).get(assignment.model_id)
+    port = free_port()
+    threads = profile.cpu.physical_cores
+    command = server_command(engine.server, model.path, assignment, threads=threads, port=port, webui=False)
+    log = data_dir() / "logs" / f"llama-server-{assignment.model_id}.log"
+    signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
+
+    print(f"Benchmarking {format_assignment(assignment)}")
+    print("  Close heavy programs for steadier numbers. On a slow CPU this takes a few minutes.")
+    try:
+        with LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log) as server, http_client() as client:
+            speeds = measure(
+                client,
+                server.base_url,
+                long_prompt_tokens=args.prompt_tokens,
+                generate=args.generate,
+                on_step=lambda msg: print(f"  ... {msg}"),
+            )
+    except (EngineError, httpx.HTTPError) as exc:
+        raise CliError(f"benchmark failed: {exc}") from exc
+
+    result = BenchResult(
+        model_id=assignment.model_id,
+        quant=assignment.quant,
+        placement=assignment.placement.value,
+        gpu_layers=assignment.gpu_layers,
+        threads=threads,
+        active_bytes_per_token=active_bytes_per_token(spec, assignment.quant),
+        active_params_b=spec.active_b,
+        kv_cache_type=assignment.kv_cache_type,
+        kv_bytes_per_token=kv_cost_bytes_per_token(spec),
+        short_context=speeds.short_context,
+        short_decode_tps=speeds.short_decode_tps,
+        long_context=speeds.long_context,
+        long_decode_tps=speeds.long_decode_tps,
+        prompt_tokens=speeds.prompt_tokens,
+        prefill_tps=speeds.prefill_tps,
+    )
+    calibration = CalibrationStore().add(profile, result)
+    print("Measured")
+    print(f"  generation, short context:        {speeds.short_decode_tps:6.1f} tok/s")
+    print(f"  generation, {speeds.long_context:5.0f} tokens of context: {speeds.long_decode_tps:6.1f} tok/s")
+    print(f"  prompt processing ({speeds.prompt_tokens} tokens):  {speeds.prefill_tps:6.1f} tok/s")
+    print("Derived")
+    print(f"  weight bandwidth:    {result.weight_bandwidth_gbs:6.1f} GB/s")
+    attention = result.attention_bandwidth_gbs
+    print(f"  attention bandwidth: {attention:6.1f} GB/s" if attention else "  attention bandwidth: (too noisy to tell)")
+    print(f"  prefill rate:        {result.prefill_rate:6.1f} billion params x tok/s")
+    if result.placement == "split":
+        print("A split model mixes CPU and GPU speed, so it was recorded but calibrates neither.")
+    elif calibration.calibrates(result):
+        print(f"Saved. Plans now use these {result.placement.upper()} figures.")
+    else:
+        print(f"Saved. Plans keep the {result.placement.upper()} figures from a bigger model's benchmark.")
+    return 0

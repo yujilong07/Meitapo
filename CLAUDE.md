@@ -20,11 +20,22 @@ Read README.md first (goal, layout, roadmap).
   Silicon. Never hardcode for one machine; add a fixture profile under
   `tests/fixtures/profiles/` when adding hardware-dependent behaviour.
 - The GUI must work fully offline: bundle every asset (no CDNs).
-- Model data lives in `src/meitapo/catalog/models.toml`, not in code.
+- Model data lives in `src/meitapo/catalog/models.toml`, not in code. Model
+  architecture is read from GGUF headers (`models/derive.py`), never guessed.
+- Speeds shown to the user are estimates unless `meitapo bench` measured the
+  machine; say which. On CPUs, generation slows sharply as context grows and
+  prompt processing is the bottleneck (a 2017 laptop reads ~15 tok/s with a
+  4B model), so agent designs must reuse the prompt cache.
+- Network code takes an `httpx.Client` so tests use `httpx.MockTransport`;
+  tests never touch the network or need a real model (see
+  `tests/fake_llama_server.py`).
 
 ## Commands
 ```bash
 .venv/bin/pytest                          # tests
 .venv/bin/meitapo hw                      # detect this machine
 .venv/bin/meitapo plan [--profile F.json] [--speed fast|balanced|quality]
+.venv/bin/meitapo models list|show|pull|import|rm
+.venv/bin/meitapo engine install|status
+.venv/bin/meitapo serve [--model ID] | bench [--model ID]
 ```

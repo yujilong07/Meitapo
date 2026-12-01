@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from meitapo import __version__
+from meitapo.calibration import Calibration, CalibrationStore
 from meitapo.catalog import Catalog
 from meitapo.hardware import HardwareProfile, detect
 from meitapo.models.store import ModelStore, with_installed
@@ -29,9 +30,14 @@ def full_catalog(store: ModelStore) -> Catalog:
     return with_installed(Catalog.load_default(), store.list())
 
 
+def calibration_for(profile: HardwareProfile) -> Calibration | None:
+    """Measurements from `meitapo bench` on this hardware, if any (none for other machines' profiles)."""
+    return CalibrationStore().load(profile)
+
+
 def make_plan(profile: HardwareProfile, catalog: Catalog, speed: str) -> RuntimePlan:
     try:
-        return plan(profile, catalog, Preferences(speed=SpeedPreference(speed)))
+        return plan(profile, catalog, Preferences(speed=SpeedPreference(speed)), calibration_for(profile))
     except NoFeasiblePlan as exc:
         raise CliError(f"no plan: {exc}") from exc
 

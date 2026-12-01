@@ -22,6 +22,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
 
+from meitapo.calibration import Calibration
 from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import (
     BASE_COMPUTE_BYTES,
@@ -29,13 +30,14 @@ from meitapo.catalog.estimate import (
     active_bytes_per_token,
     compute_overhead_bytes,
     kv_bytes_per_token,
+    kv_cost_bytes_per_token,
     model_quant_quality,
     weight_bytes,
 )
 from meitapo.catalog.quant import KV_QUALITY, KV_TYPES
 from meitapo.catalog.spec import ModelSpec
 from meitapo.hardware.types import Backend, GiB, HardwareProfile, MiB, Note
-from meitapo.planner.speed import cpu_bandwidth_gbs, gpu_bandwidth_gbs
+from meitapo.planner.speed import WORKING_CONTEXT, PoolSpeed, cpu_speed, gpu_speed
 
 
 class Placement(StrEnum):
@@ -74,6 +76,7 @@ SPEED_FLOOR_TPS = 2.0
 SPEED_COMFORT_MULTIPLIER = 3.0
 
 GUARD_CONTEXT = 4_096
+GUARD_WORKING_CONTEXT = 1_024  # the guard reads one proposed action, not the whole task
 GUARD_MIN_TPS = 15.0  # the guard runs before every risky action, so it must be quick
 SHARED_GUARD_MIN_TPS = 10.0  # main model is fast enough to double as the guard
 REVIEWER_MIN_CONTEXT = 8_192
@@ -109,7 +112,9 @@ class Assignment(_Frozen):
     kv_cache_type: str
     gpu_bytes: int
     cpu_bytes: int
-    est_decode_tps: float
+    est_decode_tps: float  # generation speed at the role's working context (see speed.py)
+    est_decode_tps_empty: float | None = None  # generation speed with (almost) no context yet
+    est_prefill_tps: float | None = None  # prompt processing speed; None = unknown (unmeasured GPU)
 
 
 class RuntimePlan(_Frozen):
@@ -132,10 +137,15 @@ class NoFeasiblePlan(Exception):
 # --------------------------------------------------------------------------
 
 
-def plan(profile: HardwareProfile, catalog: Catalog, prefs: Preferences | None = None) -> RuntimePlan:
+def plan(
+    profile: HardwareProfile,
+    catalog: Catalog,
+    prefs: Preferences | None = None,
+    calibration: Calibration | None = None,
+) -> RuntimePlan:
     prefs = prefs or Preferences()
     notes: list[Note] = []
-    budget = _budget(profile, prefs, notes)
+    budget = _budget(profile, prefs, notes, calibration)
     ram_budget, gpu_budget = budget.ram, budget.gpu
 
     main, reached_target = _choose_main(catalog, budget, prefs, prefs.speed)
@@ -145,7 +155,7 @@ def plan(profile: HardwareProfile, catalog: Catalog, prefs: Preferences | None =
                 code="main.below_speed_target",
                 message=(
                     f"No model reaches {SPEED_TARGET_TPS[prefs.speed]:g} tok/s here; "
-                    f"using the best one above {SPEED_FLOOR_TPS:g} tok/s."
+                    f"using the fastest option, ~{main.assignment.est_decode_tps:.1f} tok/s."
                 ),
             )
         )
@@ -168,19 +178,14 @@ def plan(profile: HardwareProfile, catalog: Catalog, prefs: Preferences | None =
             code="main.choice",
             message=(
                 f"Main model: {main_final.model_name} {main_final.quant} "
-                f"({main_final.placement.value}, context {main_final.context}) — the strongest option "
-                f"that fits in free memory at ~{main_final.est_decode_tps:.1f} tok/s."
+                f"({main_final.placement.value}, context {main_final.context}), "
+                f"~{main_final.est_decode_tps:.1f} tok/s with {WORKING_CONTEXT} tokens of context."
             ),
         )
     )
     notes.extend(role_notes)
     _check_disk(profile, catalog, [main_final, guard, reviewer], notes)
-    notes.append(
-        Note(
-            code="estimate.unmeasured",
-            message="Speeds are estimated from memory bandwidth, not measured yet.",
-        )
-    )
+    notes.append(_speed_source_note(calibration))
     return RuntimePlan(
         main=main_final,
         guard_mode=guard_mode,
@@ -195,7 +200,12 @@ def plan(profile: HardwareProfile, catalog: Catalog, prefs: Preferences | None =
 
 
 def assign(
-    profile: HardwareProfile, catalog: Catalog, model_id: str, quant: str, prefs: Preferences | None = None
+    profile: HardwareProfile,
+    catalog: Catalog,
+    model_id: str,
+    quant: str,
+    prefs: Preferences | None = None,
+    calibration: Calibration | None = None,
 ) -> Assignment:
     """Settings for running one chosen model alone: the fastest placement and
     the longest context (up to the maximum) that fit in free memory."""
@@ -203,7 +213,7 @@ def assign(
     model = catalog.get(model_id)
     if quant not in model.quants:
         raise NoFeasiblePlan(f"{model_id} has no quant {quant} (known: {', '.join(model.quants)})")
-    budget = _budget(profile, prefs, [])
+    budget = _budget(profile, prefs, [], calibration)
     options = _candidates(
         [model.model_copy(update={"quants": (quant,)})],
         budget,
@@ -230,8 +240,8 @@ class _Budget:
     ram: int
     unified: bool
     backend: Backend | None
-    gpu_bw: float  # effective GB/s
-    cpu_bw: float
+    gpu_speed: PoolSpeed | None
+    cpu_speed: PoolSpeed
 
     @property
     def has_gpu(self) -> bool:
@@ -257,12 +267,31 @@ class _Budget:
             self.gpu = min(self.gpu, self.ram)
 
 
-def _budget(profile: HardwareProfile, prefs: Preferences, notes: list[Note]) -> _Budget:
+def _speed_source_note(calibration: Calibration | None) -> Note:
+    measured = []
+    if calibration and calibration.cpu_bandwidth_gbs:
+        measured.append("CPU")
+    if calibration and calibration.gpu_bandwidth_gbs:
+        measured.append("GPU")
+    if measured:
+        return Note(
+            code="estimate.calibrated",
+            message=f"{' and '.join(measured)} speeds use memory bandwidth measured on this machine (meitapo bench).",
+        )
+    return Note(
+        code="estimate.unmeasured",
+        message="Speeds are estimated from memory bandwidth, not measured yet. Run `meitapo bench` to measure.",
+    )
+
+
+def _budget(
+    profile: HardwareProfile, prefs: Preferences, notes: list[Note], calibration: Calibration | None = None
+) -> _Budget:
     reserve = prefs.ram_reserve_bytes
     if reserve is None:
         reserve = max(int(1.5 * GiB), profile.memory.total_bytes // 10)
     ram = max(0, profile.memory.available_bytes - reserve)
-    cpu_bw = cpu_bandwidth_gbs(profile)
+    cpu = cpu_speed(profile, calibration)
 
     if profile.unified_memory:
         gpu = next((g for g in profile.gpus if g.usable and g.vram_bytes), None)
@@ -278,15 +307,15 @@ def _budget(profile: HardwareProfile, prefs: Preferences, notes: list[Note]) -> 
                 ram=ram,
                 unified=True,
                 backend=gpu.backends[0],
-                gpu_bw=gpu_bandwidth_gbs(gpu),
-                cpu_bw=cpu_bw,
+                gpu_speed=gpu_speed([gpu], calibration),
+                cpu_speed=cpu,
             )
 
     discrete = [g for g in profile.gpus if g.usable and not g.integrated and g.vram_bytes]
     backend = next((b for b in _BACKEND_PRIORITY if any(b in g.backends for g in discrete)), None)
     if backend is None:
         notes.append(Note(code="gpu.none_usable", message="No usable GPU: models run on the CPU."))
-        return _Budget(gpu=0, ram=ram, unified=False, backend=None, gpu_bw=0.0, cpu_bw=cpu_bw)
+        return _Budget(gpu=0, ram=ram, unified=False, backend=None, gpu_speed=None, cpu_speed=cpu)
 
     group = [g for g in discrete if backend in g.backends]
     free = 0
@@ -300,8 +329,8 @@ def _budget(profile: HardwareProfile, prefs: Preferences, notes: list[Note]) -> 
         ram=ram,
         unified=False,
         backend=backend,
-        gpu_bw=min(gpu_bandwidth_gbs(g) for g in group),
-        cpu_bw=cpu_bw,
+        gpu_speed=gpu_speed(group, calibration),
+        cpu_speed=cpu,
     )
 
 
@@ -309,19 +338,47 @@ def _budget(profile: HardwareProfile, prefs: Preferences, notes: list[Note]) -> 
 # Fitting one configuration
 
 
-def _tps(active_bytes: int, bandwidth_gbs: float) -> float:
-    return bandwidth_gbs * 1e9 / active_bytes
+def _speeds(
+    gpu_share: float, budget: _Budget, active: float, kv_working: float, active_params_b: float
+) -> tuple[float, float, float | None]:
+    """(generation tok/s at the working context, generation tok/s with no
+    context, prompt tok/s or None) with `gpu_share` of the layers on the
+    accelerator and the rest on the CPU. Each layer's weights and KV cache
+    live, and are processed, where the layer is."""
+    pools = [(gpu_share, budget.gpu_speed), (1 - gpu_share, budget.cpu_speed)]
+    decode = decode_empty = prefill = 0.0
+    prefill_known = True
+    for share, pool in pools:
+        if share <= 0 or pool is None:
+            continue
+        decode += share * pool.decode_seconds(active, kv_working)
+        decode_empty += share * pool.decode_seconds(active, 0.0)
+        seconds = pool.prefill_seconds(active_params_b)
+        if seconds is None:
+            prefill_known = False
+        else:
+            prefill += share * seconds
+    return 1 / decode, 1 / decode_empty, (1 / prefill if prefill_known and prefill > 0 else None)
 
 
-def _fit(model: ModelSpec, quant: str, context: int, kv_type: str, budget: _Budget) -> Assignment | None:
+def _fit(
+    model: ModelSpec,
+    quant: str,
+    context: int,
+    kv_type: str,
+    budget: _Budget,
+    working_context: int = WORKING_CONTEXT,
+) -> Assignment | None:
     """Fastest placement of this configuration that fits the budget, if any."""
     weights = weight_bytes(model, quant)
     kv_cache = int(kv_bytes_per_token(model, kv_type) * context)
+    kv_working = kv_cost_bytes_per_token(model) * min(working_context, context)
     overhead = compute_overhead_bytes(model, quant)
     active = active_bytes_per_token(model, quant)
     layers = model.layers
 
-    def make(placement: Placement, gpu_layers: int, gpu_bytes: int, cpu_bytes: int, tps: float) -> Assignment:
+    def make(placement: Placement, gpu_layers: int, gpu_bytes: int, cpu_bytes: int) -> Assignment:
+        decode, decode_empty, prefill = _speeds(gpu_layers / layers, budget, active, kv_working, model.active_b)
         return Assignment(
             model_id=model.id,
             model_name=model.name,
@@ -334,14 +391,16 @@ def _fit(model: ModelSpec, quant: str, context: int, kv_type: str, budget: _Budg
             kv_cache_type=kv_type,
             gpu_bytes=gpu_bytes,
             cpu_bytes=cpu_bytes,
-            est_decode_tps=tps,
+            est_decode_tps=decode,
+            est_decode_tps_empty=decode_empty,
+            est_prefill_tps=prefill,
         )
 
     options = []
     if budget.has_gpu:
         on_gpu = weights + kv_cache + overhead
         if budget.fits(on_gpu, HOST_OVERHEAD_BYTES):
-            options.append(make(Placement.GPU, layers, on_gpu, HOST_OVERHEAD_BYTES, _tps(active, budget.gpu_bw)))
+            options.append(make(Placement.GPU, layers, on_gpu, HOST_OVERHEAD_BYTES))
         elif not budget.unified:
             per_layer = (weights + kv_cache) / layers
             n = min(layers - 1, int((budget.gpu - overhead) // per_layer))
@@ -349,12 +408,10 @@ def _fit(model: ModelSpec, quant: str, context: int, kv_type: str, budget: _Budg
                 gpu_part = int(n * per_layer) + overhead
                 cpu_part = int((layers - n) * per_layer) + overhead
                 if budget.fits(gpu_part, cpu_part):
-                    share = n / layers
-                    seconds = share * active / (budget.gpu_bw * 1e9) + (1 - share) * active / (budget.cpu_bw * 1e9)
-                    options.append(make(Placement.SPLIT, n, gpu_part, cpu_part, 1 / seconds))
+                    options.append(make(Placement.SPLIT, n, gpu_part, cpu_part))
     on_cpu = weights + kv_cache + overhead
     if budget.fits(0, on_cpu):
-        options.append(make(Placement.CPU, 0, 0, on_cpu, _tps(active, budget.cpu_bw)))
+        options.append(make(Placement.CPU, 0, 0, on_cpu))
     return max(options, key=lambda o: o.est_decode_tps, default=None)
 
 
@@ -397,13 +454,14 @@ def _candidates(
     min_context: int,
     preferred_context: int,
     speed_target: float,
+    working_context: int = WORKING_CONTEXT,
 ) -> list[_Candidate]:
     found = []
     for model in models:
         for quant in model.quants:
             for context in _context_ladder(model, top_context, min_context):
                 for kv_type in KV_TYPES:
-                    assignment = _fit(model, quant, context, kv_type, budget)
+                    assignment = _fit(model, quant, context, kv_type, budget, working_context)
                     if assignment is not None:
                         score = _score(model, assignment, preferred_context, speed_target)
                         found.append(_Candidate(model, assignment, score))
@@ -435,7 +493,13 @@ def _choose_main(
     best = _best(options, target)
     if best is not None:
         return best, True
-    return _best(options, SPEED_FLOOR_TPS), False
+    # Nothing reaches the target: take the fastest option (the strongest among
+    # near-equally fast ones), so a faster preference never ends up slower.
+    usable = [c for c in options if c.assignment.est_decode_tps >= SPEED_FLOOR_TPS]
+    if not usable:
+        return None, False
+    fastest = max(c.assignment.est_decode_tps for c in usable)
+    return _best(usable, fastest * 0.97), False
 
 
 def _alternatives(
@@ -473,13 +537,16 @@ def _grow_context(main: _Candidate, budget: _Budget, max_context: int) -> Assign
 def _plan_guard(
     catalog: Catalog, budget: _Budget, main: _Candidate, notes: list[Note]
 ) -> tuple[GuardMode, Assignment | None]:
+    # A second copy of the main model would only duplicate it: share it instead.
+    others = [m for m in catalog.for_role("guard") if m.id != main.model.id]
     options = _candidates(
-        catalog.for_role("guard"),
+        others,
         budget,
         top_context=GUARD_CONTEXT,
         min_context=GUARD_CONTEXT,
         preferred_context=GUARD_CONTEXT,
         speed_target=GUARD_MIN_TPS,
+        working_context=GUARD_WORKING_CONTEXT,
     )
     guard = _best(options, GUARD_MIN_TPS)
     if guard is not None:
@@ -491,11 +558,11 @@ def _plan_guard(
             )
         )
         return GuardMode.DEDICATED, guard.assignment
-    if main.assignment.est_decode_tps >= SHARED_GUARD_MIN_TPS:
+    if "guard" in main.model.roles or main.assignment.est_decode_tps >= SHARED_GUARD_MIN_TPS:
         notes.append(
             Note(
                 code="guard.shared",
-                message="Guard: no room for a separate model, so the main model checks risky actions.",
+                message="Guard: the main model also checks risky actions (no room or need for a separate one).",
             )
         )
         return GuardMode.SHARED, None

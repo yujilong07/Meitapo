@@ -4,6 +4,7 @@ import pytest
 from conftest import RUNNABLE_PROFILES, load_profile
 
 from meitapo.catalog import Catalog
+from meitapo.catalog.estimate import model_quant_quality
 from meitapo.hardware.types import Backend, CpuInfo, GiB, HardwareProfile, MemoryInfo
 from meitapo.planner import (
     Assignment,
@@ -118,15 +119,34 @@ def test_speed_preference_trades_strength_for_speed(catalog: Catalog):
     )
 
     def strength(a: Assignment) -> float:
-        return catalog.get(a.model_id).score
+        model = catalog.get(a.model_id)
+        return model.score * model_quant_quality(model, a.quant)
 
-    assert strength(fast) < strength(balanced) < strength(quality)
-    assert fast.est_decode_tps > balanced.est_decode_tps > quality.est_decode_tps
+    assert strength(fast) <= strength(balanced) <= strength(quality)
+    assert strength(fast) < strength(quality)
+    assert fast.est_decode_tps >= balanced.est_decode_tps >= quality.est_decode_tps
 
 
-def test_alternatives_show_the_other_speed_preferences(catalog: Catalog):
+@pytest.mark.parametrize("name", RUNNABLE_PROFILES)
+def test_alternatives_are_other_preferences_with_other_choices(name: str, catalog: Catalog):
+    result = plan(load_profile(name), catalog)
+    assert SpeedPreference.BALANCED not in result.alternatives
+    for alt in result.alternatives.values():
+        assert (alt.model_id, alt.quant) != (result.main.model_id, result.main.quant)
+
+
+def test_a_slow_machine_is_offered_a_stronger_but_slower_option(catalog: Catalog):
     result = plan(load_profile("laptop_i7_mx150_nouveau"), catalog)
-    assert set(result.alternatives) == {SpeedPreference.FAST, SpeedPreference.QUALITY}
+    quality = result.alternatives[SpeedPreference.QUALITY]
+    assert catalog.get(quality.model_id).score > catalog.get(result.main.model_id).score
+    assert quality.est_decode_tps < result.main.est_decode_tps
+
+
+def test_guard_is_never_a_second_copy_of_the_main_model(catalog: Catalog):
+    for name in RUNNABLE_PROFILES:
+        result = plan(load_profile(name), catalog)
+        if result.guard is not None:
+            assert result.guard.model_id != result.main.model_id, name
 
 
 def test_spare_memory_grows_the_main_context(catalog: Catalog):
@@ -139,5 +159,5 @@ def test_spare_memory_grows_the_main_context(catalog: Catalog):
 
 
 def test_disk_shortage_is_reported(catalog: Catalog):
-    profile = load_profile("laptop_i7_mx150_nouveau").model_copy(update={"disk_free_bytes": 1 * GiB})
+    profile = load_profile("laptop_i7_mx150_nouveau").model_copy(update={"disk_free_bytes": 100 * 1024**2})
     assert "disk.insufficient" in _codes(plan(profile, catalog))

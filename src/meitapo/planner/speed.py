@@ -1,14 +1,31 @@
-"""Memory-bandwidth estimates used to predict generation speed.
+"""Speed model used to predict how fast a model runs on a machine.
 
-Generating one token streams every active weight through memory once, so
-tokens/s ≈ effective bandwidth / active bytes per token. Until a real
-benchmark runs (next module), bandwidth comes from spec tables or
-conservative defaults scaled by a typical efficiency.
+Generating one token reads every active weight once, plus the KV cache of
+all the context so far. So the time per token is
+
+    t = active_bytes / weight_bandwidth + kv_bytes_in_context / attention_bandwidth
+
+Attention is compute-heavy as well as memory-heavy, so on a CPU its
+effective bandwidth is far below the weights' (measured on a 2017 laptop:
+generation fell from 43 to 7 tok/s as context grew to 3,000 tokens).
+
+Processing a prompt is compute-bound instead: tokens/s ≈ rate / active
+parameters, where the rate (billion parameters x tokens per second) is a
+property of the machine.
+
+Until `meitapo bench` has measured this machine, all three numbers come
+from spec tables or conservative defaults.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+from meitapo.calibration import Calibration
 from meitapo.hardware.types import GiB, GpuInfo, HardwareProfile
+
+# Speeds are quoted at this much context in use: an agent in the middle of a task.
+WORKING_CONTEXT = 4_096
 
 # Share of spec bandwidth that llama.cpp-style decoding typically reaches.
 EFFICIENCY = 0.65
@@ -23,14 +40,71 @@ _CPU_SPEC_GBS = {"x86_64": 38.0, "arm64": 50.0}
 _VRAM_TIERS_GBS = ((4, 50.0), (8, 150.0), (12, 270.0), (16, 360.0), (24, 500.0))
 _LARGEST_TIER_GBS = 900.0
 
+# Attention bandwidth as a share of weight bandwidth, when not measured.
+# CPU: measured 0.2-0.4 on an i7-8550U; GPUs run attention far more efficiently.
+DEFAULT_ATTENTION_SHARE = {"cpu": 0.25, "gpu": 0.5}
 
-def cpu_bandwidth_gbs(profile: HardwareProfile) -> float:
+# Prompt processing on CPU, billion params x tokens/s per physical core with
+# AVX2 (measured ~16 on an i7-8550U); AVX-512 and AMX cores do more.
+_PREFILL_RATE_PER_CORE = 15.0
+
+
+@dataclass(frozen=True)
+class PoolSpeed:
+    """How fast one memory pool (system RAM + CPU, or a GPU group) runs models."""
+
+    weight_gbs: float  # effective bandwidth reading weights
+    attention_gbs: float  # effective bandwidth reading the KV cache
+    prefill_rate: float | None  # billion params x tokens/s; None = unknown
+
+    def decode_seconds(self, active_bytes: float, kv_bytes: float) -> float:
+        return active_bytes / (self.weight_gbs * 1e9) + kv_bytes / (self.attention_gbs * 1e9)
+
+    def prefill_seconds(self, active_params_b: float) -> float | None:
+        return active_params_b / self.prefill_rate if self.prefill_rate else None
+
+
+def cpu_speed(profile: HardwareProfile, calibration: Calibration | None = None) -> PoolSpeed:
+    weight = _cpu_weight_gbs(profile)
+    attention = weight * DEFAULT_ATTENTION_SHARE["cpu"]
+    prefill = _cpu_prefill_rate(profile)
+    if calibration:
+        weight = calibration.cpu_bandwidth_gbs or weight
+        attention = calibration.cpu_attention_gbs or weight * DEFAULT_ATTENTION_SHARE["cpu"]
+        prefill = calibration.cpu_prefill_rate or prefill
+    return PoolSpeed(weight, attention, prefill)
+
+
+def gpu_speed(gpus: list[GpuInfo], calibration: Calibration | None = None) -> PoolSpeed:
+    """Speed of a group of GPUs splitting a model by layers (the slowest sets the pace)."""
+    weight = min(gpu_bandwidth_gbs(g) for g in gpus)
+    prefill = None  # GPU compute varies too much to guess; measured by bench
+    if calibration:
+        weight = calibration.gpu_bandwidth_gbs or weight
+        prefill = calibration.gpu_prefill_rate
+    attention = (calibration.gpu_attention_gbs if calibration else None) or weight * DEFAULT_ATTENTION_SHARE["gpu"]
+    return PoolSpeed(weight, attention, prefill)
+
+
+def _cpu_weight_gbs(profile: HardwareProfile) -> float:
     if profile.unified_memory:
         apple = next((g for g in profile.gpus if g.spec_bandwidth_gbs), None)
-        if apple is not None:
+        if apple is not None and apple.spec_bandwidth_gbs:
             # CPU cores alone cannot saturate the unified memory bus.
-            return apple.spec_bandwidth_gbs * EFFICIENCY * 0.5  # type: ignore[operator]
+            return apple.spec_bandwidth_gbs * EFFICIENCY * 0.5
     return _CPU_SPEC_GBS.get(profile.cpu.arch, 38.0) * EFFICIENCY
+
+
+def _cpu_prefill_rate(profile: HardwareProfile) -> float:
+    features = set(profile.cpu.features)
+    per_core = _PREFILL_RATE_PER_CORE
+    if "amx" in features:
+        per_core *= 3
+    elif "avx512f" in features:
+        per_core *= 1.5
+    elif "avx2" not in features and profile.cpu.arch == "x86_64":
+        per_core *= 0.3
+    return per_core * profile.cpu.physical_cores
 
 
 def gpu_bandwidth_gbs(gpu: GpuInfo) -> float:

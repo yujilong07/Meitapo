@@ -42,5 +42,13 @@ def kv_bytes_per_token(model: ModelSpec, kv_type: str) -> float:
     return 2 * model.attention_layers * model.kv_heads * model.head_dim * KV_BYTES_PER_ELEMENT[kv_type]
 
 
+def kv_cost_bytes_per_token(model: ModelSpec) -> float:
+    """KV-cache work per generated token, per token of context, for speed
+    estimates. Counted at f16 whatever the cache type: attention is largely
+    compute-bound, so a quantised cache saves memory but not time (on a CPU
+    q8_0 was measured slightly slower than f16)."""
+    return kv_bytes_per_token(model, "f16")
+
+
 def compute_overhead_bytes(model: ModelSpec, quant: str) -> int:
     return BASE_COMPUTE_BYTES + int(COMPUTE_SHARE_OF_WEIGHTS * weight_bytes(model, quant))

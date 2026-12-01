@@ -7,6 +7,7 @@ from meitapo.hardware import HardwareProfile
 from meitapo.hardware.types import GiB
 from meitapo.models.store import InstalledModel
 from meitapo.planner import Assignment, RuntimePlan
+from meitapo.planner.speed import WORKING_CONTEXT
 
 
 def gib(n: int | None) -> str:
@@ -52,9 +53,13 @@ def format_assignment(a: Assignment) -> str:
     if a.gpu_bytes:
         memory.append(f"{gib(a.gpu_bytes)} VRAM")
     memory.append(f"{gib(a.cpu_bytes)} RAM")
+    speed = f"~{a.est_decode_tps:.1f} tok/s"
+    if a.est_decode_tps_empty and a.est_decode_tps_empty > a.est_decode_tps * 1.1:
+        speed = f"~{a.est_decode_tps_empty:.1f} -> {a.est_decode_tps:.1f} tok/s"
+    prefill = f", prompt ~{a.est_prefill_tps:.0f} tok/s" if a.est_prefill_tps else ""
     return (
         f"{a.model_name} {a.quant} — {where}, context {a.context} ({a.kv_cache_type} KV), "
-        f"{' + '.join(memory)}, ~{a.est_decode_tps:.1f} tok/s"
+        f"{' + '.join(memory)}, {speed}{prefill}"
     )
 
 
@@ -76,6 +81,7 @@ def format_plan(r: RuntimePlan, installed: set[tuple[str, str]] | None = None) -
     ]
     for preference, alt in r.alternatives.items():
         lines.append(f"  With --speed {preference.value}: {format_assignment(alt)}")
+    lines.append(f"  (generation: empty context -> {WORKING_CONTEXT} tokens of context in use; it slows as context grows)")
     lines.append("Why")
     lines.extend(f"  - {note.message}" for note in r.notes)
     return "\n".join(lines)
