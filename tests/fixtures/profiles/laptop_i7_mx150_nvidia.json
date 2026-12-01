@@ -1,0 +1,45 @@
+{
+  "os": "linux",
+  "cpu": {
+    "name": "Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz",
+    "arch": "x86_64",
+    "physical_cores": 4,
+    "logical_cores": 8,
+    "features": [
+      "avx",
+      "avx2",
+      "f16c",
+      "fma"
+    ]
+  },
+  "memory": {
+    "total_bytes": 16613851136,
+    "available_bytes": 10200547328
+  },
+  "gpus": [
+    {
+      "vendor": "intel",
+      "name": "Intel UHD Graphics 620",
+      "integrated": true,
+      "driver": "i915",
+      "pci_slot": "0000:00:02.0",
+      "backends": [
+        "vulkan"
+      ]
+    },
+    {
+      "vendor": "nvidia",
+      "name": "NVIDIA GeForce MX150",
+      "integrated": false,
+      "vram_bytes": 2147483648,
+      "vram_free_bytes": 2040109465,
+      "driver": "nvidia 580.95.05",
+      "pci_slot": "0000:01:00.0",
+      "backends": [
+        "cuda",
+        "vulkan"
+      ]
+    }
+  ],
+  "disk_free_bytes": 13636521164
+}

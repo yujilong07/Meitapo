@@ -1,0 +1,66 @@
+"""Model catalog entries."""
+
+from __future__ import annotations
+
+import math
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from meitapo.catalog.quant import QUANT_BITS_PER_WEIGHT
+
+Role = Literal["main", "guard", "reviewer"]
+DEFAULT_QUANTS: tuple[str, ...] = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0")
+
+
+class ModelSpec(BaseModel):
+    """What the planner needs to know about one model.
+
+    Architecture numbers (layers, KV heads, head size) come from the model's
+    published config and determine KV-cache size per token of context.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    family: str  # models of one family make correlated mistakes; cross-review needs two
+    roles: tuple[Role, ...]
+    params_b: float = Field(gt=0)  # total parameters, billions
+    active_params_b: float | None = Field(default=None, gt=0)  # MoE: used per token
+    layers: int = Field(gt=0)
+    kv_heads: int = Field(gt=0)
+    head_dim: int = Field(gt=0)
+    context_max: int = Field(gt=0)
+    quants: tuple[str, ...] = DEFAULT_QUANTS
+    file_size_gb: dict[str, float] = Field(default_factory=dict)  # exact sizes, when known
+    quality: float | None = None  # overrides the size-based score below
+
+    @model_validator(mode="after")
+    def _check(self) -> ModelSpec:
+        if self.active_params_b is not None and self.active_params_b > self.params_b:
+            raise ValueError(f"{self.id}: active_params_b exceeds params_b")
+        unknown = [q for q in self.quants if q not in QUANT_BITS_PER_WEIGHT]
+        if unknown:
+            raise ValueError(f"{self.id}: unknown quants {unknown}")
+        stray = [q for q in self.file_size_gb if q not in self.quants]
+        if stray:
+            raise ValueError(f"{self.id}: file_size_gb for quants not offered: {stray}")
+        return self
+
+    @property
+    def active_b(self) -> float:
+        return self.active_params_b or self.params_b
+
+    @property
+    def is_moe(self) -> bool:
+        return self.active_b < self.params_b
+
+    @property
+    def score(self) -> float:
+        """Rough capability rank: parameter count, with MoE counted as the
+        geometric mean of total and active parameters (a common rule of thumb
+        for its dense-equivalent size). Provisional until evals calibrate it."""
+        if self.quality is not None:
+            return self.quality
+        return math.sqrt(self.params_b * self.active_b)

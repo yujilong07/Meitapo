@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meitapo"
+version = "0.1.0"
+description = "Local-first agent harness for local LLMs: hardware-aware model planning, tools, action review, offline GUI."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.6",
+    "psutil>=5.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+meitapo = "meitapo.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meitapo"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

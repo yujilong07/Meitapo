@@ -1,0 +1,183 @@
+# Seed model catalog.
+#
+# PROVISIONAL. Architecture numbers are typed in from each model's published
+# config.json; the model manager (next module) will import them from Hugging
+# Face automatically and add newer models. The ranking (`score` in spec.py)
+# is size-based until our own evals calibrate it.
+#
+# roles: main     — does the work
+#        guard    — small, fast; judges risky actions before they run
+#        reviewer — checks finished work; ideally a different family than main
+#
+# Sizes are estimated from params x bits-per-weight unless file_size_gb is set.
+
+# --- Qwen3 (Apache-2.0) ------------------------------------------------------
+
+[[models]]
+id = "qwen3-0.6b"
+name = "Qwen3 0.6B"
+family = "qwen3"
+roles = ["guard"]
+params_b = 0.6
+layers = 28
+kv_heads = 8
+head_dim = 128
+context_max = 32768
+
+[[models]]
+id = "qwen3-1.7b"
+name = "Qwen3 1.7B"
+family = "qwen3"
+roles = ["main", "guard"]
+params_b = 1.7
+layers = 28
+kv_heads = 8
+head_dim = 128
+context_max = 32768
+
+[[models]]
+id = "qwen3-4b"
+name = "Qwen3 4B"
+family = "qwen3"
+roles = ["main", "reviewer"]
+params_b = 4.0
+layers = 36
+kv_heads = 8
+head_dim = 128
+context_max = 32768
+
+[[models]]
+id = "qwen3-8b"
+name = "Qwen3 8B"
+family = "qwen3"
+roles = ["main", "reviewer"]
+params_b = 8.2
+layers = 36
+kv_heads = 8
+head_dim = 128
+context_max = 32768
+
+[[models]]
+id = "qwen3-14b"
+name = "Qwen3 14B"
+family = "qwen3"
+roles = ["main", "reviewer"]
+params_b = 14.8
+layers = 40
+kv_heads = 8
+head_dim = 128
+context_max = 32768
+
+[[models]]
+id = "qwen3-30b-a3b"
+name = "Qwen3 30B-A3B (MoE)"
+family = "qwen3"
+roles = ["main", "reviewer"]
+params_b = 30.5
+active_params_b = 3.3
+layers = 48
+kv_heads = 4
+head_dim = 128
+context_max = 32768
+quants = ["Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
+
+[[models]]
+id = "qwen3-32b"
+name = "Qwen3 32B"
+family = "qwen3"
+roles = ["main", "reviewer"]
+params_b = 32.8
+layers = 64
+kv_heads = 8
+head_dim = 128
+context_max = 32768
+quants = ["Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
+
+[[models]]
+id = "qwen3-235b-a22b"
+name = "Qwen3 235B-A22B (MoE)"
+family = "qwen3"
+roles = ["main"]
+params_b = 235.0
+active_params_b = 22.0
+layers = 94
+kv_heads = 4
+head_dim = 128
+context_max = 32768
+quants = ["Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
+
+# --- gpt-oss (Apache-2.0), released in MXFP4 -----------------------------------
+
+[[models]]
+id = "gpt-oss-20b"
+name = "gpt-oss 20B (MoE)"
+family = "gpt-oss"
+roles = ["main", "reviewer"]
+params_b = 21.0
+active_params_b = 3.6
+layers = 24
+kv_heads = 8
+head_dim = 64
+context_max = 131072
+quants = ["MXFP4"]
+file_size_gb = { MXFP4 = 12.1 }  # approximate
+
+[[models]]
+id = "gpt-oss-120b"
+name = "gpt-oss 120B (MoE)"
+family = "gpt-oss"
+roles = ["main", "reviewer"]
+params_b = 117.0
+active_params_b = 5.1
+layers = 36
+kv_heads = 8
+head_dim = 64
+context_max = 131072
+quants = ["MXFP4"]
+file_size_gb = { MXFP4 = 63.4 }  # approximate
+
+# --- Other families: cross-model reviewers only (older or weaker as main) -----
+
+[[models]]
+id = "llama-3.2-3b"
+name = "Llama 3.2 3B"
+family = "llama"
+roles = ["reviewer"]
+params_b = 3.2
+layers = 28
+kv_heads = 8
+head_dim = 128
+context_max = 131072
+
+[[models]]
+id = "llama-3.1-8b"
+name = "Llama 3.1 8B"
+family = "llama"
+roles = ["reviewer"]
+params_b = 8.0
+layers = 32
+kv_heads = 8
+head_dim = 128
+context_max = 131072
+
+[[models]]
+id = "phi-4"
+name = "Phi-4 14B"
+family = "phi"
+roles = ["reviewer"]
+params_b = 14.7
+layers = 40
+kv_heads = 10
+head_dim = 128
+context_max = 16384
+
+[[models]]
+id = "mistral-small-3.2-24b"
+name = "Mistral Small 3.2 24B"
+family = "mistral"
+roles = ["reviewer"]
+params_b = 24.0
+layers = 40
+kv_heads = 8
+head_dim = 128
+context_max = 131072

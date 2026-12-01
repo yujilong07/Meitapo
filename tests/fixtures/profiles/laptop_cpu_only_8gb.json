@@ -1,0 +1,32 @@
+{
+  "os": "linux",
+  "cpu": {
+    "name": "Intel(R) Core(TM) i5-7200U CPU @ 2.50GHz",
+    "arch": "x86_64",
+    "physical_cores": 2,
+    "logical_cores": 4,
+    "features": [
+      "avx",
+      "avx2",
+      "f16c",
+      "fma"
+    ]
+  },
+  "memory": {
+    "total_bytes": 8267812044,
+    "available_bytes": 4831838208
+  },
+  "gpus": [
+    {
+      "vendor": "intel",
+      "name": "Intel UHD Graphics 620",
+      "integrated": true,
+      "driver": "i915",
+      "pci_slot": "0000:00:02.0",
+      "backends": [
+        "vulkan"
+      ]
+    }
+  ],
+  "disk_free_bytes": 50000000000
+}

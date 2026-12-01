@@ -1,0 +1,38 @@
+{
+  "os": "linux",
+  "cpu": {
+    "name": "AMD Ryzen 9 7950X 16-Core Processor",
+    "arch": "x86_64",
+    "physical_cores": 16,
+    "logical_cores": 32,
+    "features": [
+      "avx",
+      "avx2",
+      "avx512_bf16",
+      "avx512_vnni",
+      "avx512f",
+      "f16c",
+      "fma"
+    ]
+  },
+  "memory": {
+    "total_bytes": 68719476736,
+    "available_bytes": 60129542144
+  },
+  "gpus": [
+    {
+      "vendor": "nvidia",
+      "name": "NVIDIA GeForce RTX 4090",
+      "integrated": false,
+      "vram_bytes": 25757220864,
+      "vram_free_bytes": 25232932864,
+      "driver": "nvidia 580.95.05",
+      "pci_slot": "0000:01:00.0",
+      "backends": [
+        "cuda",
+        "vulkan"
+      ]
+    }
+  ],
+  "disk_free_bytes": 1000000000000
+}

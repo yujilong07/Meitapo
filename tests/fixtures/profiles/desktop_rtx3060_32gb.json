@@ -1,0 +1,35 @@
+{
+  "os": "windows",
+  "cpu": {
+    "name": "AMD Ryzen 5 5600X 6-Core Processor",
+    "arch": "x86_64",
+    "physical_cores": 6,
+    "logical_cores": 12,
+    "features": [
+      "avx",
+      "avx2",
+      "f16c",
+      "fma"
+    ]
+  },
+  "memory": {
+    "total_bytes": 34359738368,
+    "available_bytes": 25769803776
+  },
+  "gpus": [
+    {
+      "vendor": "nvidia",
+      "name": "NVIDIA GeForce RTX 3060",
+      "integrated": false,
+      "vram_bytes": 12884901888,
+      "vram_free_bytes": 12348030976,
+      "driver": "nvidia 580.95.05",
+      "pci_slot": "0000:01:00.0",
+      "backends": [
+        "cuda",
+        "vulkan"
+      ]
+    }
+  ],
+  "disk_free_bytes": 200000000000
+}

@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import pytest
+from conftest import RUNNABLE_PROFILES, load_profile
+
+from meitapo.catalog import Catalog
+from meitapo.hardware.types import Backend, CpuInfo, GiB, HardwareProfile, MemoryInfo
+from meitapo.planner import (
+    Assignment,
+    GuardMode,
+    NoFeasiblePlan,
+    Placement,
+    Preferences,
+    ReviewerMode,
+    RuntimePlan,
+    SpeedPreference,
+    plan,
+)
+from meitapo.planner.planner import SPEED_FLOOR_TPS
+
+
+def _loaded(result: RuntimePlan) -> list[Assignment]:
+    return [a for a in (result.main, result.guard, result.reviewer) if a is not None]
+
+
+def _codes(result: RuntimePlan) -> set[str]:
+    return {note.code for note in result.notes}
+
+
+@pytest.mark.parametrize("name", RUNNABLE_PROFILES)
+def test_plan_invariants(name: str, catalog: Catalog):
+    profile = load_profile(name)
+    prefs = Preferences()
+    result = plan(profile, catalog, prefs)
+    loaded = _loaded(result)
+
+    # Everything loaded together fits the memory budget.
+    gpu_used = sum(a.gpu_bytes for a in loaded)
+    ram_used = sum(a.cpu_bytes for a in loaded) + (gpu_used if profile.unified_memory else 0)
+    assert gpu_used <= result.gpu_budget_bytes
+    assert ram_used <= result.ram_budget_bytes
+
+    for a in loaded:
+        model = catalog.get(a.model_id)
+        assert a.context <= model.context_max
+        assert a.est_decode_tps >= SPEED_FLOOR_TPS
+        assert a.total_layers == model.layers
+        if a.placement is Placement.GPU:
+            assert a.gpu_layers == a.total_layers and a.backend is not None
+        elif a.placement is Placement.SPLIT:
+            assert 0 < a.gpu_layers < a.total_layers and a.backend is not None
+        else:
+            assert a.gpu_layers == 0 and a.gpu_bytes == 0 and a.backend is None
+
+    assert prefs.min_context <= result.main.context <= prefs.max_context
+    assert (result.guard is not None) == (result.guard_mode is GuardMode.DEDICATED)
+    assert (result.reviewer is not None) == (result.reviewer_mode is ReviewerMode.CROSS_MODEL)
+    if result.reviewer is not None:
+        assert catalog.get(result.reviewer.model_id).family != catalog.get(result.main.model_id).family
+
+
+def test_unusable_gpu_means_cpu_only(catalog: Catalog):
+    result = plan(load_profile("laptop_i7_mx150_nouveau"), catalog)
+    assert result.gpu_budget_bytes == 0
+    assert all(a.placement is Placement.CPU for a in _loaded(result))
+    assert "gpu.none_usable" in _codes(result)
+    assert catalog.get(result.main.model_id).params_b <= 8.2
+
+
+def test_proprietary_driver_puts_the_small_gpu_to_work(catalog: Catalog):
+    with_nouveau = plan(load_profile("laptop_i7_mx150_nouveau"), catalog)
+    with_nvidia = plan(load_profile("laptop_i7_mx150_nvidia"), catalog)
+    assert with_nvidia.gpu_budget_bytes > 0
+    assert any(a.gpu_layers > 0 for a in _loaded(with_nvidia))
+    assert with_nvidia.main.est_decode_tps >= with_nouveau.main.est_decode_tps
+
+
+@pytest.mark.parametrize("name", ["desktop_rtx3060_32gb", "workstation_rtx4090_64gb", "server_2x_rtx3090_128gb"])
+def test_strong_gpus_hold_the_main_model_entirely(name: str, catalog: Catalog):
+    result = plan(load_profile(name), catalog)
+    assert result.main.placement is Placement.GPU
+    assert result.main.backend is Backend.CUDA
+    assert catalog.get(result.main.model_id).params_b >= 14
+
+
+def test_two_gpus_pool_their_memory(catalog: Catalog):
+    assert plan(load_profile("server_2x_rtx3090_128gb"), catalog).gpu_budget_bytes > 40 * GiB
+
+
+def test_cross_model_reviewer_when_there_is_room(catalog: Catalog):
+    result = plan(load_profile("server_2x_rtx3090_128gb"), catalog)
+    assert result.reviewer_mode is ReviewerMode.CROSS_MODEL
+
+
+def test_apple_silicon_runs_on_metal_from_unified_memory(catalog: Catalog):
+    result = plan(load_profile("macbook_m3_max_64gb"), catalog)
+    assert "memory.unified" in _codes(result)
+    assert result.main.placement is Placement.GPU
+    assert result.main.backend is Backend.METAL
+
+
+def test_low_memory_keeps_a_usable_context_and_drops_the_guard_model(catalog: Catalog):
+    result = plan(load_profile("laptop_cpu_only_8gb"), catalog)
+    assert result.main.context >= Preferences().min_context
+    assert result.guard_mode in (GuardMode.SHARED, GuardMode.RULES)
+
+
+def test_nothing_fits_raises(catalog: Catalog):
+    with pytest.raises(NoFeasiblePlan):
+        plan(load_profile("sbc_arm_2gb"), catalog)
+
+
+def test_speed_preference_trades_strength_for_speed(catalog: Catalog):
+    profile = load_profile("laptop_i7_mx150_nouveau")
+    fast, balanced, quality = (
+        plan(profile, catalog, Preferences(speed=s)).main
+        for s in (SpeedPreference.FAST, SpeedPreference.BALANCED, SpeedPreference.QUALITY)
+    )
+
+    def strength(a: Assignment) -> float:
+        return catalog.get(a.model_id).score
+
+    assert strength(fast) < strength(balanced) < strength(quality)
+    assert fast.est_decode_tps > balanced.est_decode_tps > quality.est_decode_tps
+
+
+def test_alternatives_show_the_other_speed_preferences(catalog: Catalog):
+    result = plan(load_profile("laptop_i7_mx150_nouveau"), catalog)
+    assert set(result.alternatives) == {SpeedPreference.FAST, SpeedPreference.QUALITY}
+
+
+def test_spare_memory_grows_the_main_context(catalog: Catalog):
+    big_cpu_box = HardwareProfile(
+        os="linux",
+        cpu=CpuInfo(name="test", arch="x86_64", physical_cores=16, logical_cores=32),
+        memory=MemoryInfo(total_bytes=256 * GiB, available_bytes=240 * GiB),
+    )
+    assert plan(big_cpu_box, catalog).main.context == Preferences().max_context
+
+
+def test_disk_shortage_is_reported(catalog: Catalog):
+    profile = load_profile("laptop_i7_mx150_nouveau").model_copy(update={"disk_free_bytes": 1 * GiB})
+    assert "disk.insufficient" in _codes(plan(profile, catalog))

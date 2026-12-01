@@ -1,0 +1,48 @@
+{
+  "os": "linux",
+  "cpu": {
+    "name": "AMD EPYC 7313 16-Core Processor",
+    "arch": "x86_64",
+    "physical_cores": 16,
+    "logical_cores": 32,
+    "features": [
+      "avx",
+      "avx2",
+      "f16c",
+      "fma"
+    ]
+  },
+  "memory": {
+    "total_bytes": 137438953472,
+    "available_bytes": 128849018880
+  },
+  "gpus": [
+    {
+      "vendor": "nvidia",
+      "name": "NVIDIA GeForce RTX 3090",
+      "integrated": false,
+      "vram_bytes": 25769803776,
+      "vram_free_bytes": 25340307046,
+      "driver": "nvidia 580.95.05",
+      "pci_slot": "0000:01:00.0",
+      "backends": [
+        "cuda",
+        "vulkan"
+      ]
+    },
+    {
+      "vendor": "nvidia",
+      "name": "NVIDIA GeForce RTX 3090",
+      "integrated": false,
+      "vram_bytes": 25769803776,
+      "vram_free_bytes": 25340307046,
+      "driver": "nvidia 580.95.05",
+      "pci_slot": "0000:02:00.0",
+      "backends": [
+        "cuda",
+        "vulkan"
+      ]
+    }
+  ],
+  "disk_free_bytes": 2000000000000
+}

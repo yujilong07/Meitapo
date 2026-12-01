@@ -1,0 +1,38 @@
+"""Memory and bandwidth cost of running a model.
+
+All results are estimates with deliberate headroom; a benchmark of the real
+engine (next module) will replace the speed side of them.
+"""
+
+from __future__ import annotations
+
+from meitapo.catalog.quant import KV_BYTES_PER_ELEMENT, QUANT_BITS_PER_WEIGHT
+from meitapo.catalog.spec import ModelSpec
+from meitapo.hardware.types import MiB
+
+# Scratch buffers the engine allocates on each device it uses.
+BASE_COMPUTE_BYTES = 256 * MiB
+COMPUTE_SHARE_OF_WEIGHTS = 0.04
+# Host-side memory a fully offloaded model still needs.
+HOST_OVERHEAD_BYTES = 256 * MiB
+
+
+def weight_bytes(model: ModelSpec, quant: str) -> int:
+    if quant in model.file_size_gb:
+        return int(model.file_size_gb[quant] * 1e9)
+    return int(model.params_b * 1e9 * QUANT_BITS_PER_WEIGHT[quant] / 8)
+
+
+def active_bytes_per_token(model: ModelSpec, quant: str) -> int:
+    """Weight bytes read to generate one token. MoE models read only the active experts."""
+    return int(weight_bytes(model, quant) * model.active_b / model.params_b)
+
+
+def kv_bytes_per_token(model: ModelSpec, kv_type: str) -> float:
+    """K and V vectors for every layer and KV head (models with sliding-window
+    attention need less; we over-estimate them on purpose)."""
+    return 2 * model.layers * model.kv_heads * model.head_dim * KV_BYTES_PER_ELEMENT[kv_type]
+
+
+def compute_overhead_bytes(model: ModelSpec, quant: str) -> int:
+    return BASE_COMPUTE_BYTES + int(COMPUTE_SHARE_OF_WEIGHTS * weight_bytes(model, quant))
