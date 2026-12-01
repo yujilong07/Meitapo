@@ -148,8 +148,12 @@ class GgufInfo:
 
 def read_gguf(source: ByteSource) -> GgufInfo:
     cur = _Cursor(source)
-    if cur.take(4) != GGUF_MAGIC:
-        raise GgufError("not a GGUF file (bad magic)")
+    try:
+        magic = cur.take(4)
+    except GgufError:
+        magic = b""
+    if magic != GGUF_MAGIC:
+        raise GgufError("not a GGUF file")
     version = cur.scalar("<I")
     if version < 2:
         raise GgufError(f"GGUF version {version} is too old")

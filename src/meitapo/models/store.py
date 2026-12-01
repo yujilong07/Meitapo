@@ -86,7 +86,7 @@ class ModelStore:
     def remove(self, model_id: str, quant: str | None = None) -> InstalledModel:
         matches = [m for m in self.list() if m.id == model_id and (quant is None or m.quant == quant.upper())]
         if not matches:
-            raise KeyError(f"{model_id} {quant or ''} is not installed".strip())
+            raise KeyError(f"{model_id}{' ' + quant if quant else ''} is not installed")
         if len(matches) > 1:
             raise ValueError(f"{model_id} is installed in several quants; pick one: {[m.quant for m in matches]}")
         target = matches[0]

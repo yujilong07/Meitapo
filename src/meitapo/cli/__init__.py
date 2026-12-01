@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import sys
 
+import httpx
+
 from meitapo.cli import engine_cmd, models_cmd, plan_cmd
 from meitapo.cli.common import CliError
 
@@ -24,6 +26,16 @@ def main(argv: list[str] | None = None) -> int:
         return args.handler(args)
     except CliError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except httpx.TransportError as exc:
+        print(
+            f"error: network problem ({exc}). Are you offline? "
+            "Planning and installed models work without a network.",
+            file=sys.stderr,
+        )
+        return 1
+    except httpx.HTTPStatusError as exc:
+        print(f"error: {exc.request.url.host} answered HTTP {exc.response.status_code}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
