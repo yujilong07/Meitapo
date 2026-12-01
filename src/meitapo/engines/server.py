@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import ctypes
 import os
+import queue
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
+from typing import Any
 from pathlib import Path
 
 import httpx
@@ -58,6 +62,41 @@ def _die_with_parent() -> None:
     ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
 
 
+class _Spawner:
+    """Starts child processes from one thread that lives as long as Meitapo.
+
+    Linux sends the PR_SET_PDEATHSIG signal when the *thread* that started the
+    child exits, not the process. Started from a short-lived worker thread (as
+    the desktop app does), the server would be killed the moment the worker
+    finished.
+    """
+
+    def __init__(self) -> None:
+        self._requests: queue.Queue[tuple[concurrent.futures.Future[Any], tuple, dict]] = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def popen(self, *args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._serve, name="meitapo-spawner", daemon=True)
+                self._thread.start()
+        future: concurrent.futures.Future[subprocess.Popen[bytes]] = concurrent.futures.Future()
+        self._requests.put((future, args, kwargs))
+        return future.result()
+
+    def _serve(self) -> None:
+        while True:
+            future, args, kwargs = self._requests.get()
+            try:
+                future.set_result(subprocess.Popen(*args, **kwargs))
+            except BaseException as exc:  # handed to the caller
+                future.set_exception(exc)
+
+
+_spawner = _Spawner()
+
+
 def free_port(host: str = DEFAULT_HOST) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind((host, 0))
@@ -92,7 +131,7 @@ class LlamaServer:
     def start(self, timeout: float = 600.0) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with self.log_path.open("ab") as log:
-            self._process = subprocess.Popen(
+            self._process = _spawner.popen(
                 self.command,
                 stdout=log,
                 stderr=subprocess.STDOUT,

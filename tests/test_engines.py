@@ -221,6 +221,24 @@ def test_server_waits_for_the_model_to_load_and_stops(tmp_path: Path):
     assert not server.running
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux-only")
+def test_server_started_from_a_short_lived_thread_keeps_running(tmp_path: Path):
+    # Regression: the kill-with-parent signal follows the starting *thread*.
+    import threading
+    import time
+
+    server = _fake_server(tmp_path)
+    worker = threading.Thread(target=server.start)
+    worker.start()
+    worker.join()
+    time.sleep(0.8)
+    try:
+        assert server.running
+        assert httpx.get(f"{server.base_url}/health").status_code == 200
+    finally:
+        server.stop()
+
+
 def test_server_crash_reports_the_log(tmp_path: Path):
     server = _fake_server(tmp_path, "--crash")
     with pytest.raises(EngineError, match="failed to load model"):
