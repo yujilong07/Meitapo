@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -13,36 +14,52 @@ Role = Literal["main", "guard", "reviewer"]
 DEFAULT_QUANTS: tuple[str, ...] = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0")
 
 
+def family_of(name: str) -> str:
+    """Model family from a model name: 'Qwen3.6-35B-A3B' -> 'qwen', 'gpt-oss-20b' -> 'gpt'.
+
+    Models of one family make correlated mistakes; cross-review needs two families.
+    """
+    match = re.match(r"[A-Za-z]+", name.strip())
+    return match.group(0).lower() if match else name.strip().lower()
+
+
 class ModelSpec(BaseModel):
     """What the planner needs to know about one model.
 
-    Architecture numbers (layers, KV heads, head size) come from the model's
-    published config and determine KV-cache size per token of context.
+    Architecture numbers (layers, KV heads, head size) determine KV-cache size
+    per token of context. They come from the model's GGUF header when
+    imported, or are typed into models.toml for the seed catalog.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
     name: str
-    family: str  # models of one family make correlated mistakes; cross-review needs two
-    roles: tuple[Role, ...]
+    family: str
+    roles: tuple[Role, ...] = ("main", "reviewer")
     params_b: float = Field(gt=0)  # total parameters, billions
     active_params_b: float | None = Field(default=None, gt=0)  # MoE: used per token
     layers: int = Field(gt=0)
+    # Layers that keep a KV cache. Hybrid models (linear attention / SSM
+    # layers) have fewer than `layers`; None means all of them.
+    kv_layers: int | None = Field(default=None, gt=0)
     kv_heads: int = Field(gt=0)
     head_dim: int = Field(gt=0)
     context_max: int = Field(gt=0)
     quants: tuple[str, ...] = DEFAULT_QUANTS
     file_size_gb: dict[str, float] = Field(default_factory=dict)  # exact sizes, when known
     quality: float | None = None  # overrides the size-based score below
+    gguf_repo: str | None = None  # Hugging Face repo with GGUF files
 
     @model_validator(mode="after")
     def _check(self) -> ModelSpec:
         if self.active_params_b is not None and self.active_params_b > self.params_b:
             raise ValueError(f"{self.id}: active_params_b exceeds params_b")
-        unknown = [q for q in self.quants if q not in QUANT_BITS_PER_WEIGHT]
-        if unknown:
-            raise ValueError(f"{self.id}: unknown quants {unknown}")
+        if self.kv_layers is not None and self.kv_layers > self.layers:
+            raise ValueError(f"{self.id}: kv_layers exceeds layers")
+        unsized = [q for q in self.quants if q not in QUANT_BITS_PER_WEIGHT and q not in self.file_size_gb]
+        if unsized:
+            raise ValueError(f"{self.id}: quants {unsized} are unknown and have no file_size_gb")
         stray = [q for q in self.file_size_gb if q not in self.quants]
         if stray:
             raise ValueError(f"{self.id}: file_size_gb for quants not offered: {stray}")
@@ -51,6 +68,10 @@ class ModelSpec(BaseModel):
     @property
     def active_b(self) -> float:
         return self.active_params_b or self.params_b
+
+    @property
+    def attention_layers(self) -> int:
+        return self.kv_layers or self.layers
 
     @property
     def is_moe(self) -> bool:

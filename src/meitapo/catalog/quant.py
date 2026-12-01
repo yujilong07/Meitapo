@@ -25,6 +25,23 @@ QUANT_QUALITY: dict[str, float] = {
     "MXFP4": 1.00,  # the model was released in this format
 }
 
+# For formats not in the table above (IQ4_XS, UD-Q4_K_XL, ...), quality is
+# interpolated from the real bits per weight. (bits, quality) points:
+_QUALITY_BY_BITS = ((2.5, 0.75), (3.9, 0.90), (4.9, 0.96), (5.7, 0.98), (6.6, 0.99), (8.5, 1.00))
+
+
+def quant_quality(quant: str, bits_per_weight: float) -> float:
+    if quant in QUANT_QUALITY:
+        return QUANT_QUALITY[quant]
+    points = _QUALITY_BY_BITS
+    if bits_per_weight <= points[0][0]:
+        return points[0][1]
+    for (b0, q0), (b1, q1) in zip(points, points[1:], strict=False):
+        if bits_per_weight <= b1:
+            return q0 + (q1 - q0) * (bits_per_weight - b0) / (b1 - b0)
+    return 1.0
+
+
 # KV-cache element types llama.cpp supports (q8_0 for V needs flash attention).
 KV_BYTES_PER_ELEMENT: dict[str, float] = {"f16": 2.0, "q8_0": 34 / 32}
 KV_QUALITY: dict[str, float] = {"f16": 1.0, "q8_0": 0.99}

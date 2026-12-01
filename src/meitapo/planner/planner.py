@@ -29,9 +29,10 @@ from meitapo.catalog.estimate import (
     active_bytes_per_token,
     compute_overhead_bytes,
     kv_bytes_per_token,
+    model_quant_quality,
     weight_bytes,
 )
-from meitapo.catalog.quant import KV_QUALITY, KV_TYPES, QUANT_QUALITY
+from meitapo.catalog.quant import KV_QUALITY, KV_TYPES
 from meitapo.catalog.spec import ModelSpec
 from meitapo.hardware.types import Backend, GiB, HardwareProfile, MiB, Note
 from meitapo.planner.speed import cpu_bandwidth_gbs, gpu_bandwidth_gbs
@@ -360,7 +361,8 @@ def _score(model: ModelSpec, a: Assignment, preferred_context: int, speed_target
     context_factor = min(1.0, a.context / preferred_context) ** 0.1
     comfort = speed_target * SPEED_COMFORT_MULTIPLIER
     speed_factor = min(1.0, a.est_decode_tps / comfort) ** 0.1
-    return model.score * QUANT_QUALITY[a.quant] * KV_QUALITY[a.kv_cache_type] * context_factor * speed_factor
+    quant_factor = model_quant_quality(model, a.quant)
+    return model.score * quant_factor * KV_QUALITY[a.kv_cache_type] * context_factor * speed_factor
 
 
 def _candidates(

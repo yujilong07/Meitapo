@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pytest
+from gguf_writer import dense_model, gguf_bytes
+
+from meitapo.catalog.estimate import active_bytes_per_token, kv_bytes_per_token
+from meitapo.catalog.quant import quant_quality
+from meitapo.models import gguf
+from meitapo.models.derive import (
+    AUX_FILE_RE,
+    merge_parts,
+    model_id_from_filename,
+    quant_from_filename,
+    spec_from_gguf,
+)
+from meitapo.models.gguf import GgufError, HttpSource, SkippedArray, read_gguf, read_gguf_file
+
+
+class BytesSource:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def read(self, offset: int, size: int) -> bytes:
+        return self.data[offset : offset + size]
+
+
+# --- reader -----------------------------------------------------------------
+
+
+def test_reads_metadata_and_tensors(tmp_path: Path):
+    path = tmp_path / "m.gguf"
+    path.write_bytes(dense_model(layers=2))
+    info = read_gguf_file(path)
+    assert info.version == 3
+    assert info.metadata["llama.block_count"] == 2
+    assert info.metadata["general.name"] == "Tiny Dense"
+    assert info.metadata["tokenizer.ggml.tokens"] == SkippedArray(5000)
+    assert info.tensors[0].name == "token_embd.weight"
+    assert info.tensors[0].elements == 64 * 1000
+    assert len(info.tensors) == 1 + 2 * 6
+
+
+def test_short_arrays_are_kept():
+    data = gguf_bytes({"general.architecture": "x", "x.attention.head_count_kv": [0, 2, 0, 2]}, [])
+    assert read_gguf(BytesSource(data)).metadata["x.attention.head_count_kv"] == [0, 2, 0, 2]
+
+
+def test_tiny_chunks_give_the_same_result(monkeypatch):
+    data = dense_model()
+    expected = read_gguf(BytesSource(data))
+    monkeypatch.setattr(gguf, "CHUNK", 7)  # force a refill every few fields
+    assert read_gguf(BytesSource(data)) == expected
+
+
+@pytest.mark.parametrize("data", [b"NOPE" + b"\0" * 100, dense_model()[:300]])
+def test_bad_or_truncated_files_raise(data: bytes):
+    with pytest.raises(GgufError):
+        read_gguf(BytesSource(data))
+
+
+def test_http_source_uses_range_requests():
+    data = dense_model()
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        start, end = request.headers["Range"].removeprefix("bytes=").split("-")
+        seen.append((int(start), int(end)))
+        return httpx.Response(206, content=data[int(start) : int(end) + 1])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        info = read_gguf(HttpSource(client, "https://example.test/m.gguf"))
+    assert info == read_gguf(BytesSource(data))
+    assert seen and seen[0][0] == 0
+
+
+def test_http_source_rejects_servers_without_range_support():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=dense_model())
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client, pytest.raises(GgufError):
+        read_gguf(HttpSource(client, "https://example.test/m.gguf"))
+
+
+# --- deriving a spec ----------------------------------------------------------
+
+
+def _spec(data: bytes, **kwargs):
+    defaults = dict(model_id="m", quant="Q4_K_M", file_size=10**9)
+    return spec_from_gguf(read_gguf(BytesSource(data)), **(defaults | kwargs))
+
+
+def test_dense_model_spec():
+    spec = _spec(dense_model(layers=4, hidden=64))
+    assert spec.layers == 4
+    assert spec.kv_layers is None  # every layer has attention
+    assert spec.kv_heads == 2
+    assert spec.head_dim == 64 // 8  # embedding / heads when key_length is absent
+    assert spec.context_max == 8192
+    assert spec.params_b == pytest.approx((64 * 1000 + 4 * 6 * 64 * 64) / 1e9, abs=1e-3)
+    assert spec.active_params_b is None
+    assert spec.family == "tiny"
+    assert spec.file_size_gb == {"Q4_K_M": 1.0}
+
+
+def test_key_and_value_length_set_head_dim():
+    spec = _spec(dense_model(**{"llama.attention.key_length": 192, "llama.attention.value_length": 128}))
+    assert spec.head_dim == 160  # average, since K and V are both cached
+
+
+def test_moe_active_parameters():
+    arch = "moe"
+    metadata = {
+        "general.architecture": arch,
+        f"{arch}.block_count": 1,
+        f"{arch}.attention.head_count": 4,
+        f"{arch}.attention.head_count_kv": 4,
+        f"{arch}.attention.key_length": 16,
+        f"{arch}.expert_count": 8,
+        f"{arch}.expert_used_count": 2,
+    }
+    tensors = [
+        ("blk.0.attn_k.weight", (100, 10)),  # 1,000 always-active params
+        ("blk.0.ffn_up_exps.weight", (100, 10, 8)),  # 8,000 expert params, 2/8 active
+    ]
+    spec = _spec(gguf_bytes(metadata, tensors))
+    assert spec.params_b == pytest.approx(9_000 / 1e9)
+    assert spec.active_params_b == pytest.approx(3_000 / 1e9)
+
+
+def test_hybrid_model_counts_only_attention_layers():
+    arch = "hybrid"
+    metadata = {
+        "general.architecture": arch,
+        f"{arch}.block_count": 8,
+        f"{arch}.attention.head_count": 4,
+        f"{arch}.attention.head_count_kv": 2,
+        f"{arch}.attention.key_length": 64,
+    }
+    tensors = []
+    for i in range(8):
+        kind = "attn_k" if i % 4 == 3 else "ssm_out"  # every 4th layer is full attention
+        tensors.append((f"blk.{i}.{kind}.weight", (64, 64)))
+    spec = _spec(gguf_bytes(metadata, tensors))
+    assert spec.kv_layers == 2
+    assert kv_bytes_per_token(spec, "f16") == 2 * 2 * 2 * 64 * 2
+
+
+def test_full_attention_interval_when_tensors_do_not_tell():
+    arch = "hy"
+    metadata = {
+        "general.architecture": arch,
+        f"{arch}.block_count": 12,
+        f"{arch}.attention.head_count": 4,
+        f"{arch}.attention.key_length": 32,
+        f"{arch}.full_attention_interval": 4,
+    }
+    spec = _spec(gguf_bytes(metadata, [("blk.0.attn_qkv.weight", (8, 8))]))
+    assert spec.kv_layers == 3
+
+
+def test_per_layer_kv_heads_with_zeros():
+    arch = "pl"
+    metadata = {
+        "general.architecture": arch,
+        f"{arch}.block_count": 4,
+        f"{arch}.attention.head_count": [8, 8, 8, 8],
+        f"{arch}.attention.head_count_kv": [0, 4, 0, 2],
+        f"{arch}.attention.key_length": 32,
+    }
+    spec = _spec(gguf_bytes(metadata, [("blk.0.ffn_up.weight", (8, 8))]))
+    assert spec.kv_heads == 4
+    assert spec.kv_layers == 2
+
+
+def test_split_parts_merge_tensor_tables():
+    first = read_gguf(BytesSource(dense_model(layers=2)))
+    second = read_gguf(BytesSource(gguf_bytes({}, [("blk.1.ffn_gate.weight", (10, 10))])))
+    merged = merge_parts([first, second])
+    assert merged.metadata is first.metadata
+    assert len(merged.tensors) == len(first.tensors) + 1
+
+
+def test_missing_architecture_raises():
+    with pytest.raises(GgufError):
+        _spec(gguf_bytes({"general.name": "x"}, [("a", (1,))]))
+
+
+def test_derived_spec_estimates_from_real_file_size():
+    spec = _spec(dense_model(), quant="UD-Q4_K_XL", file_size=2 * 10**9)
+    assert spec.quants == ("UD-Q4_K_XL",)
+    assert active_bytes_per_token(spec, "UD-Q4_K_XL") == 2 * 10**9
+
+
+# --- file names -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("filename", "quant", "model_id"),
+    [
+        ("Qwen3-4B-Q4_K_M.gguf", "Q4_K_M", "qwen3-4b"),
+        ("Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "UD-Q4_K_XL", "qwen3.6-35b-a3b"),
+        ("Qwen3-235B-A22B-Q4_K_M-00001-of-00005.gguf", "Q4_K_M", "qwen3-235b-a22b"),
+        ("gpt-oss-20b-MXFP4.gguf", "MXFP4", "gpt-oss-20b"),
+        ("phi-4-IQ4_XS.gguf", "IQ4_XS", "phi-4"),
+        ("Qwen3-0.6B-Q8_0.gguf", "Q8_0", "qwen3-0.6b"),
+        ("some-model-bf16.gguf", "BF16", "some-model"),
+        ("weird.gguf", None, "weird"),
+    ],
+)
+def test_file_names(filename: str, quant: str | None, model_id: str):
+    assert quant_from_filename(filename) == quant
+    assert model_id_from_filename(filename) == model_id
+
+
+def test_auxiliary_files_are_recognised():
+    assert AUX_FILE_RE.match("mmproj-Qwen3-VL-8B-F16.gguf")
+    assert AUX_FILE_RE.match("eagle3-gpt-oss-20b-Q8_0.gguf")
+    assert not AUX_FILE_RE.match("gpt-oss-20b-MXFP4.gguf")
+
+
+def test_quant_quality_interpolates_unknown_formats():
+    assert quant_quality("Q4_K_M", 4.0) == 0.96  # known formats ignore bits
+    assert quant_quality("IQ4_XS", 4.3) == pytest.approx(0.924, abs=0.01)
+    assert quant_quality("IQ1_S", 1.6) == 0.75
+    assert quant_quality("BF16", 16.0) == 1.0
+    bits = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 9.0]
+    qualities = [quant_quality("X", b) for b in bits]
+    assert qualities == sorted(qualities)

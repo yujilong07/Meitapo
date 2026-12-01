@@ -8,4 +8,4 @@ dist/
 
 # Model weights never go into git.
 *.gguf
-models/
+/models/

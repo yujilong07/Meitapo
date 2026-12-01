@@ -1,12 +1,12 @@
 """Memory and bandwidth cost of running a model.
 
 All results are estimates with deliberate headroom; a benchmark of the real
-engine (next module) will replace the speed side of them.
+engine replaces the speed side of them (see meitapo.engines.bench).
 """
 
 from __future__ import annotations
 
-from meitapo.catalog.quant import KV_BYTES_PER_ELEMENT, QUANT_BITS_PER_WEIGHT
+from meitapo.catalog.quant import KV_BYTES_PER_ELEMENT, QUANT_BITS_PER_WEIGHT, quant_quality
 from meitapo.catalog.spec import ModelSpec
 from meitapo.hardware.types import MiB
 
@@ -23,15 +23,23 @@ def weight_bytes(model: ModelSpec, quant: str) -> int:
     return int(model.params_b * 1e9 * QUANT_BITS_PER_WEIGHT[quant] / 8)
 
 
+def bits_per_weight(model: ModelSpec, quant: str) -> float:
+    return weight_bytes(model, quant) * 8 / (model.params_b * 1e9)
+
+
+def model_quant_quality(model: ModelSpec, quant: str) -> float:
+    return quant_quality(quant, bits_per_weight(model, quant))
+
+
 def active_bytes_per_token(model: ModelSpec, quant: str) -> int:
     """Weight bytes read to generate one token. MoE models read only the active experts."""
     return int(weight_bytes(model, quant) * model.active_b / model.params_b)
 
 
 def kv_bytes_per_token(model: ModelSpec, kv_type: str) -> float:
-    """K and V vectors for every layer and KV head (models with sliding-window
-    attention need less; we over-estimate them on purpose)."""
-    return 2 * model.layers * model.kv_heads * model.head_dim * KV_BYTES_PER_ELEMENT[kv_type]
+    """K and V vectors for every attention layer and KV head. Sliding-window
+    layers need less than this; we over-estimate them on purpose."""
+    return 2 * model.attention_layers * model.kv_heads * model.head_dim * KV_BYTES_PER_ELEMENT[kv_type]
 
 
 def compute_overhead_bytes(model: ModelSpec, quant: str) -> int:
