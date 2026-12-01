@@ -9,3 +9,7 @@ dist/
 # Model weights never go into git.
 *.gguf
 /models/
+
+# Frontend
+frontend/node_modules/
+src/meitapo/app/static/

@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import load_profile
+from fastapi.testclient import TestClient
+from gguf_writer import dense_model
+from starlette.websockets import WebSocketDisconnect
+
+from meitapo.app import runtime as runtime_module
+from meitapo.app.chat import Chat, ChatError, ChatService, Message
+from meitapo.app.events import EventBus
+from meitapo.app.runtime import ModelRuntime, Phase, RuntimeBusy, RuntimeDeps
+from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
+from meitapo.calibration import CalibrationStore
+from meitapo.engines.llamacpp import EngineInstall, Variant
+from meitapo.models.store import ModelStore
+from meitapo.settings import ModelRef, Settings, load_settings, save_settings
+
+
+class RecordingBus(EventBus):
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[dict] = []
+
+    def publish(self, kind: str, **data: object) -> None:
+        self.events.append({"type": kind, **data})
+
+
+def sse(*deltas: dict, timings: dict | None = None) -> bytes:
+    lines = [f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in deltas]
+    if timings:
+        lines.append(f"data: {json.dumps({'choices': [], 'timings': timings})}\n\n")
+    lines.append("data: [DONE]\n\n")
+    return "".join(lines).encode()
+
+
+# --- chats ------------------------------------------------------------------------------
+
+
+def _chats(tmp_path: Path, handler, base_url: str | None = "http://model") -> tuple[ChatService, RecordingBus]:
+    bus = RecordingBus()
+    service = ChatService(
+        bus,
+        lambda: base_url,
+        root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    return service, bus
+
+
+def _run(service: ChatService, text: str, **kwargs) -> Chat:
+    async def scenario() -> Chat:
+        chat = service.create()
+        service.send(chat.id, text, **kwargs)
+        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
+        return chat
+
+    return asyncio.run(scenario())
+
+
+def test_an_answer_streams_in_and_is_saved(tmp_path: Path):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        body = sse(
+            {"reasoning_content": "hmm "},
+            {"content": "Hel"},
+            {"content": "lo"},
+            timings={"prompt_n": 5, "cache_n": 20, "predicted_n": 2, "prompt_per_second": 50.0, "predicted_per_second": 10.0},
+        )
+        return httpx.Response(200, content=body)
+
+    service, bus = _chats(tmp_path, handler)
+    chat = _run(service, "  Hi there  ", thinking=True)
+    question, answer = chat.messages
+    assert question.content == "Hi there" and chat.title == "Hi there"
+    assert (answer.content, answer.reasoning, answer.status) == ("Hello", "hmm ", "done")
+    assert answer.stats.cached_tokens == 20 and answer.stats.context_used == 27
+    # the whole history goes out unchanged, so llama-server can reuse its prompt cache
+    assert seen["messages"] == [{"role": "user", "content": "Hi there"}]
+    assert seen["cache_prompt"] is True
+    assert seen["chat_template_kwargs"] == {"enable_thinking": True}
+    assert "".join(e["content"] for e in bus.events if e["type"] == "delta") == "Hello"
+
+    reloaded = ChatService(RecordingBus(), lambda: None, root=tmp_path / "chats")
+    assert reloaded.get(chat.id).messages[-1].content == "Hello"
+
+
+def test_stop_keeps_what_was_written(tmp_path: Path):
+    async def endless():
+        yield b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'
+        await asyncio.sleep(30)
+
+    service, _ = _chats(tmp_path, lambda request: httpx.Response(200, content=endless()))
+
+    async def scenario() -> Chat:
+        chat = service.create()
+        service.send(chat.id, "go")
+        await asyncio.sleep(0.2)
+        assert service.is_busy(chat.id)
+        service.stop(chat.id)
+        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
+        return chat
+
+    answer = asyncio.run(scenario()).messages[-1]
+    assert (answer.status, answer.content) == ("stopped", "Hi")
+
+
+def test_server_errors_are_shown_in_the_answer(tmp_path: Path):
+    service, _ = _chats(tmp_path, lambda request: httpx.Response(500, content=b"out of memory"))
+    answer = _run(service, "hi").messages[-1]
+    assert answer.status == "error" and "HTTP 500" in answer.error and "out of memory" in answer.error
+
+
+def test_sending_is_refused_when_it_cannot_work(tmp_path: Path):
+    service, _ = _chats(tmp_path, lambda r: httpx.Response(200, content=sse()), base_url=None)
+    chat = service.create()
+    with pytest.raises(ChatError, match="not ready"):
+        service.send(chat.id, "hi")
+    with pytest.raises(ChatError, match="empty"):
+        service.send(chat.id, "   ")
+
+
+def test_answers_interrupted_by_a_crash_load_as_stopped(tmp_path: Path):
+    chat = Chat(messages=[Message(role="user", content="q"), Message(role="assistant", content="partial", status="streaming")])
+    (tmp_path / "chats").mkdir()
+    (tmp_path / "chats" / f"{chat.id}.json").write_text(chat.model_dump_json())
+    (tmp_path / "chats" / "broken.json").write_text("{not json")
+    service = ChatService(RecordingBus(), lambda: None, root=tmp_path / "chats")
+    assert service.get(chat.id).messages[-1].status == "stopped"
+    service.delete(chat.id)
+    assert not (tmp_path / "chats" / f"{chat.id}.json").exists()
+
+
+# --- the model runtime ------------------------------------------------------------------
+
+
+class FakeServer:
+    def __init__(self, command: list[str], port: int, log: Path) -> None:
+        self.command = command
+        self.base_url = f"http://127.0.0.1:{port}"
+        self.started = False
+        self.alive = True
+
+    def start(self, timeout: float = 600.0) -> None:
+        self.started = True
+
+    @property
+    def running(self) -> bool:
+        return self.started and self.alive
+
+    def stop(self) -> None:
+        self.alive = False
+
+    def log_tail(self, lines: int = 25) -> str:
+        return "fake log"
+
+
+def _deps(tmp_path: Path, *, engine: bool = True) -> tuple[RuntimeDeps, list[FakeServer]]:
+    store = ModelStore(tmp_path / "models")
+    model_file = tmp_path / "Tiny-Q4_K_M.gguf"
+    model_file.write_bytes(dense_model(layers=4))
+    store.import_file(model_file)  # id "tiny", may be the main model
+    fake_engine = EngineInstall(tag="b1", variant=Variant.CPU, root=tmp_path, server=tmp_path / "llama-server")
+    installed = {"engine": engine}
+    servers: list[FakeServer] = []
+
+    def make_server(command: list[str], port: int, log: Path) -> FakeServer:
+        servers.append(FakeServer(command, port, log))
+        return servers[-1]
+
+    def install_engine(client, profile, progress) -> EngineInstall:
+        progress(10, 10)
+        installed["engine"] = True
+        return fake_engine
+
+    deps = RuntimeDeps(
+        detect=lambda: load_profile("laptop_i7_mx150_nouveau"),
+        store=store,
+        calibrations=CalibrationStore(tmp_path / "calibration.json"),
+        find_engine=lambda: fake_engine if installed["engine"] else None,
+        install_engine=install_engine,
+        http_client=lambda: httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
+        make_server=make_server,
+        settings_path=tmp_path / "settings.json",
+        logs_dir=tmp_path / "logs",
+    )
+    return deps, servers
+
+
+def test_first_run_asks_then_installs_and_launches(tmp_path: Path):
+    deps, servers = _deps(tmp_path, engine=False)
+    bus = RecordingBus()
+    runtime = ModelRuntime(bus, deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.NEEDS_SETUP
+    choices = runtime.state.choices
+    assert choices[0].recommended and not choices[0].installed  # the plan's pick comes first
+    assert any(c.id == "tiny" and c.installed and not c.recommended for c in choices)
+
+    runtime.choose("tiny", "Q4_K_M")
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert runtime.state.engine_installed and runtime.state.model.model_id == "tiny"
+    assert runtime.base_url == servers[-1].base_url
+    assert "--no-webui" in servers[-1].command
+    assert load_settings(deps.settings_path).main_model == ModelRef(id="tiny", quant="Q4_K_M")
+    phases = [e["state"]["phase"] for e in bus.events if e["type"] == "runtime"]
+    assert "installing" in phases and phases[-1] == "ready"
+
+    runtime.stop()
+    assert not servers[-1].running and runtime.base_url is None
+
+
+def test_later_launches_start_the_saved_model_without_asking(tmp_path: Path):
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY
+    runtime.stop()
+
+
+def test_choosing_a_missing_model_downloads_it(tmp_path: Path):
+    repo, name = "unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf"
+    data = dense_model(layers=28)
+
+    def hub(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/api/models/{repo}":
+            sibling = {"rfilename": name, "size": len(data), "lfs": {"sha256": hashlib.sha256(data).hexdigest()}}
+            return httpx.Response(200, json={"siblings": [sibling]})
+        if request.url.path == f"/{repo}/resolve/main/{name}":
+            return httpx.Response(200, content=data)
+        return httpx.Response(404)
+
+    deps, _ = _deps(tmp_path)
+    deps.http_client = lambda: httpx.Client(transport=httpx.MockTransport(hub))
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.choose("qwen3-0.6b", "Q4_K_M")
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert deps.store.find("qwen3-0.6b", "Q4_K_M") is not None
+    runtime.stop()
+
+
+def test_a_crashed_model_is_reported(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(runtime_module, "WATCH_INTERVAL", 0.05)
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    servers[-1].alive = False
+    deadline = time.monotonic() + 3
+    while runtime.state.phase is not Phase.ERROR and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert runtime.state.phase is Phase.ERROR and "stopped unexpectedly" in runtime.state.error
+
+
+def test_installed_models_that_do_not_fit_now_are_shown_but_disabled(tmp_path: Path, monkeypatch):
+    real_assign = runtime_module.assign
+
+    def assign(profile, catalog, model_id, *args, **kwargs):
+        if model_id == "tiny":
+            raise runtime_module.NoFeasiblePlan("too big for free memory")
+        return real_assign(profile, catalog, model_id, *args, **kwargs)
+
+    monkeypatch.setattr(runtime_module, "assign", assign)
+    deps, _ = _deps(tmp_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    tiny = next(c for c in runtime.state.choices if c.id == "tiny")
+    assert not tiny.fits and tiny.needed_bytes > 0 and tiny.installed
+    assert all(c.fits for c in runtime.state.choices if c.id != "tiny")
+
+
+def test_only_one_preparation_at_a_time(tmp_path: Path):
+    deps, _ = _deps(tmp_path)
+    slow_detect = deps.detect
+    deps.detect = lambda: (time.sleep(0.4), slow_detect())[1]
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    with pytest.raises(RuntimeBusy):
+        runtime.choose("tiny", "Q4_K_M")
+    assert runtime.wait_idle(10)
+    runtime.stop()
+
+
+def test_failures_become_an_error_state_with_the_reason(tmp_path: Path):
+    deps, _ = _deps(tmp_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.choose("qwen3-0.6b", "Q4_K_M")  # the hub answers 404
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.ERROR and "not found" in runtime.state.error
+
+
+# --- the local API --------------------------------------------------------------------------
+
+PORT = 8765
+ORIGIN = f"http://127.0.0.1:{PORT}"
+
+
+def _app(tmp_path: Path):
+    bus = EventBus()
+    deps, _ = _deps(tmp_path)
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><title>Meitapo</title>")
+    ctx = AppContext(
+        bus=bus,
+        runtime=ModelRuntime(bus, deps),
+        chats=ChatService(bus, lambda: None, root=tmp_path / "chats"),
+        token="secret",
+        port=PORT,
+        static_dir=static,
+        settings_path=tmp_path / "settings.json",
+    )
+    return create_app(ctx), ctx
+
+
+def test_api_needs_the_token_and_a_local_host(tmp_path: Path):
+    app, _ = _app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/api/state").status_code == 403
+        assert client.get("/api/state", headers={TOKEN_HEADER: "wrong"}).status_code == 403
+        state = client.get("/api/state", headers={TOKEN_HEADER: "secret"})
+        assert state.status_code == 200 and state.json()["runtime"]["phase"] == "detecting"
+    with TestClient(app, base_url=f"http://evil.example:{PORT}") as client:  # DNS rebinding
+        assert client.get("/api/state", headers={TOKEN_HEADER: "secret"}).status_code == 403
+
+
+def test_the_interface_is_served_with_a_strict_content_policy(tmp_path: Path):
+    app, _ = _app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        page = client.get("/")
+    assert page.status_code == 200 and "<title>Meitapo" in page.text
+    assert "script-src 'self'" in page.headers["Content-Security-Policy"]
+
+
+def test_events_reach_the_window_but_not_other_origins(tmp_path: Path):
+    app, ctx = _app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        with pytest.raises(WebSocketDisconnect):
+            evil = {"origin": "http://evil.example", "host": f"127.0.0.1:{PORT}"}
+            with client.websocket_connect("/api/events?token=secret", headers=evil) as ws:
+                ws.receive_json()
+        # The test client sends Host "testserver" on websockets unless told otherwise.
+        window = {"origin": ORIGIN, "host": f"127.0.0.1:{PORT}"}
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect("/api/events?token=wrong", headers=window) as ws:
+                ws.receive_json()
+        with client.websocket_connect("/api/events?token=secret", headers=window) as ws:
+            ctx.bus.publish("hello", n=1)
+            assert ws.receive_json()["type"] == "hello"
+
+
+def test_chats_and_settings_over_the_api(tmp_path: Path):
+    app, _ = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        chat = client.post("/api/chats", headers=headers).json()
+        refused = client.post(f"/api/chats/{chat['id']}/messages", headers=headers, json={"text": "hi"})
+        assert refused.status_code == 409  # the model is not running yet
+        assert client.get("/api/chats/nope", headers=headers).status_code == 404
+        assert client.patch("/api/settings", headers=headers, json={"thinking": True}).json()["thinking"] is True
+    assert load_settings(tmp_path / "settings.json").thinking is True

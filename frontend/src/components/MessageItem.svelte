@@ -1,0 +1,243 @@
+<script lang="ts">
+  import Brain from "@lucide/svelte/icons/brain";
+  import Check from "@lucide/svelte/icons/check";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import CircleAlert from "@lucide/svelte/icons/circle-alert";
+  import Copy from "@lucide/svelte/icons/copy";
+  import { speed, tokens } from "../lib/format";
+  import { t } from "../lib/i18n";
+  import { renderMarkdown } from "../lib/markdown";
+  import type { Message } from "../lib/types";
+
+  let { message }: { message: Message } = $props();
+
+  let reasoningOpen = $state(false);
+  let copied = $state(false);
+
+  const streaming = $derived(message.status === "streaming");
+  const html = $derived(message.role === "assistant" ? renderMarkdown(message.content) : "");
+  // While the model is still reasoning, show the reasoning; fold it once the answer starts.
+  const showReasoning = $derived(reasoningOpen || (streaming && !message.content));
+
+  async function copy(text: string) {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+    setTimeout(() => (copied = false), 1500);
+  }
+
+  function onContentClick(event: MouseEvent) {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-copy]");
+    const code = button?.closest(".code-block")?.querySelector("code");
+    if (!button || !code) return;
+    navigator.clipboard.writeText(code.textContent ?? "");
+    button.textContent = t("message.copied");
+    setTimeout(() => (button.textContent = t("message.copy")), 1500);
+  }
+</script>
+
+{#if message.role === "user"}
+  <div class="user">
+    <div class="bubble">{message.content}</div>
+  </div>
+{:else}
+  <div class="assistant">
+    <img class="avatar" src="./icon.svg" alt="" />
+    <div class="body">
+      {#if message.reasoning}
+        <button class="reasoning-toggle" onclick={() => (reasoningOpen = !reasoningOpen)}>
+          <Brain size={14} />
+          {streaming && !message.content ? t("message.thinking.live") : t("message.thinking")}
+          <span class="chevron" class:open={showReasoning}><ChevronRight size={14} /></span>
+        </button>
+        {#if showReasoning}
+          <div class="reasoning">{message.reasoning}</div>
+        {/if}
+      {/if}
+
+      {#if message.content}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="markdown" class:streaming onclick={onContentClick}>{@html html}</div>
+      {:else if streaming && !message.reasoning}
+        <div class="typing" aria-label="…"><span></span><span></span><span></span></div>
+      {/if}
+
+      {#if message.status === "error"}
+        <div class="error"><CircleAlert size={15} /> {message.error}</div>
+      {:else if message.status === "stopped"}
+        <div class="meta">{t("message.stopped")}</div>
+      {/if}
+
+      {#if message.stats && !streaming}
+        <div class="meta stats">
+          <span title={t("message.stats.speed")}>{speed(message.stats.decode_tps)} {t("message.stats.speed")}</span>
+          <span>{tokens(message.stats.generated_tokens)} {t("message.stats.tokens")}</span>
+          {#if message.stats.cached_tokens}
+            <span>{tokens(message.stats.cached_tokens)} {t("message.stats.cached")}</span>
+          {/if}
+          <button class="icon-btn" title={copied ? t("message.copied") : t("message.copy")} onclick={() => copy(message.content)}>
+            {#if copied}<Check size={13} />{:else}<Copy size={13} />{/if}
+          </button>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .user {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .bubble {
+    max-width: min(78%, 620px);
+    padding: 10px 15px;
+    border-radius: var(--radius-lg) var(--radius-lg) 6px var(--radius-lg);
+    background: var(--user-bubble);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .assistant {
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+
+  .avatar {
+    width: 28px;
+    height: 28px;
+    margin-top: 1px;
+  }
+
+  .body {
+    min-width: 0;
+  }
+
+  .reasoning-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px 3px 7px;
+    margin-bottom: 8px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border-soft);
+  }
+
+  .reasoning-toggle:hover {
+    color: var(--text);
+  }
+
+  .chevron {
+    display: inline-flex;
+    transition: transform 0.15s;
+  }
+
+  .chevron.open {
+    transform: rotate(90deg);
+  }
+
+  .reasoning {
+    margin: 0 0 12px;
+    padding: 10px 14px;
+    border-left: 2px solid var(--border);
+    color: var(--muted);
+    font-size: 13.5px;
+    white-space: pre-wrap;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .markdown.streaming > :global(:last-child)::after {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 1.05em;
+    margin-left: 3px;
+    vertical-align: text-bottom;
+    border-radius: 2px;
+    background: var(--accent);
+    animation: caret 1s steps(2) infinite;
+  }
+
+  @keyframes caret {
+    50% {
+      opacity: 0;
+    }
+  }
+
+  .typing {
+    display: flex;
+    gap: 5px;
+    padding: 10px 0;
+  }
+
+  .typing span {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--faint);
+    animation: bounce 1.2s infinite ease-in-out;
+  }
+
+  .typing span:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+
+  .typing span:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+
+  @keyframes bounce {
+    0%,
+    80%,
+    100% {
+      opacity: 0.3;
+      transform: translateY(0);
+    }
+    40% {
+      opacity: 1;
+      transform: translateY(-4px);
+    }
+  }
+
+  .error {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--err-soft);
+    color: var(--err);
+    font-size: 13.5px;
+    white-space: pre-wrap;
+  }
+
+  .meta {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--faint);
+  }
+
+  .stats {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    opacity: 0.75;
+    transition: opacity 0.15s;
+  }
+
+  .assistant:hover .stats {
+    opacity: 1;
+  }
+
+  .stats .icon-btn {
+    width: 24px;
+    height: 24px;
+  }
+</style>

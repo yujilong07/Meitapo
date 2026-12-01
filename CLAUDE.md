@@ -19,7 +19,17 @@ Read README.md first (goal, layout, roadmap).
 - Must run on everything from a weak CPU-only laptop to multi-GPU boxes and Apple
   Silicon. Never hardcode for one machine; add a fixture profile under
   `tests/fixtures/profiles/` when adding hardware-dependent behaviour.
-- The GUI must work fully offline: bundle every asset (no CDNs).
+- The GUI must work fully offline: bundle every asset (no CDNs). It is a
+  native window (pywebview: WebKitGTK / WebView2 / WKWebView), never a browser
+  tab; the owner explicitly does not want a browser-based UI.
+- Frontend: Svelte 5 runes + TypeScript in `frontend/`. Pin exact npm versions
+  at least two weeks old. Every piece of model output goes through DOMPurify.
+  UI text goes through `lib/i18n.ts` (uk and en); the core sends data, not
+  English sentences, for anything the UI shows.
+- The local API is a security boundary (it will edit files): 127.0.0.1 only,
+  session token on every request, Host and Origin checks, strict CSP.
+- Child processes are started via `engines/server.py`'s spawner thread so
+  PR_SET_PDEATHSIG does not fire when a worker thread ends.
 - Model data lives in `src/meitapo/catalog/models.toml`, not in code. Model
   architecture is read from GGUF headers (`models/derive.py`), never guessed.
 - Speeds shown to the user are estimates unless `meitapo bench` measured the
@@ -33,6 +43,8 @@ Read README.md first (goal, layout, roadmap).
 ## Commands
 ```bash
 .venv/bin/pytest                          # tests
+.venv/bin/meitapo                         # the desktop app
+npm --prefix frontend run check|build     # type-check / build the interface
 .venv/bin/meitapo hw                      # detect this machine
 .venv/bin/meitapo plan [--profile F.json] [--speed fast|balanced|quality]
 .venv/bin/meitapo models list|show|pull|import|rm

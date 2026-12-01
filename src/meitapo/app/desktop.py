@@ -1,0 +1,139 @@
+"""Run Meitapo as a desktop app: the local API server plus a native window.
+
+The window is the system's own web view (WebKitGTK on Linux, WebView2 on
+Windows, WKWebView on macOS) showing the bundled interface — no browser,
+no network. Closing the window stops the model and frees its memory.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import uvicorn
+
+from meitapo.app.chat import ChatService
+from meitapo.app.events import EventBus
+from meitapo.app.runtime import ModelRuntime
+from meitapo.app.server import AppContext, create_app, new_token
+from meitapo.engines.server import DEFAULT_HOST, free_port
+
+STATIC_DIR = Path(__file__).parent / "static"
+# Present only in a source checkout: <repo>/frontend
+FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend"
+ICON_SVG = Path(__file__).parent / "icon.svg"
+
+
+class AppError(RuntimeError):
+    pass
+
+
+def ensure_interface() -> None:
+    """Build the interface on first run from a source checkout (needs Node.js)."""
+    if (STATIC_DIR / "index.html").exists():
+        return
+    if not (FRONTEND_DIR / "package.json").exists():
+        raise AppError("the interface files are missing from this installation")
+    npm = shutil.which("npm")
+    if npm is None:
+        raise AppError("the interface is not built yet and Node.js (npm) is not installed to build it")
+    print("Building the interface (first run only)...", flush=True)
+    install = "ci" if (FRONTEND_DIR / "package-lock.json").exists() else "install"
+    for args in ([npm, install, "--no-audit", "--no-fund"], [npm, "run", "build"]):
+        if subprocess.run(args, cwd=FRONTEND_DIR).returncode != 0:
+            raise AppError(f"building the interface failed: {' '.join(args[1:])}")
+
+
+def run(*, window: bool = True, port: int | None = None, debug: bool = False) -> int:
+    ensure_interface()
+    bus = EventBus()
+    runtime = ModelRuntime(bus)
+    chats = ChatService(bus, lambda: runtime.base_url)
+    port = port or free_port()
+    token = new_token()
+    app = create_app(AppContext(bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR))
+
+    server = uvicorn.Server(uvicorn.Config(app, host=DEFAULT_HOST, port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, name="meitapo-api", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 15
+    while not server.started:
+        if not thread.is_alive() or time.monotonic() > deadline:
+            raise AppError("the local API server did not start")
+        time.sleep(0.05)
+
+    runtime.start()
+    url = f"http://{DEFAULT_HOST}:{port}/#token={token}"
+    try:
+        if window:
+            _open_window(url, debug=debug)
+        else:
+            print(f"Meitapo is running. Open this address in the window or a browser:\n  {url}")
+            print("Press Ctrl-C to stop.", flush=True)
+            while thread.is_alive():
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        runtime.stop()
+        server.should_exit = True
+        thread.join(timeout=5)
+    return 0
+
+
+def _open_window(url: str, *, debug: bool) -> None:
+    import webview  # imported late: only the desktop mode needs GTK/Qt
+
+    webview.create_window(
+        "Meitapo",
+        url,
+        width=1280,
+        height=840,
+        min_size=(860, 580),
+        background_color="#16181d",
+        text_select=True,
+    )
+    webview.start(gui=_gui(), debug=debug, private_mode=True)
+
+
+def _gui() -> str | None:
+    """On Linux use GTK + WebKitGTK when present: it is lighter than Qt WebEngine,
+    and pywebview would otherwise try Qt first on KDE and print an error."""
+    if sys.platform.startswith("linux") and importlib.util.find_spec("gi") is not None:
+        return "gtk"
+    return None  # pywebview's default for the platform
+
+
+# --------------------------------------------------------------------------
+# Desktop integration
+
+
+def install_shortcut() -> Path:
+    """Add Meitapo to the desktop's application menu (Linux, freedesktop)."""
+    if not sys.platform.startswith("linux"):
+        raise AppError("shortcuts are only created on Linux so far")
+    share = Path.home() / ".local" / "share"
+    icon = share / "icons" / "hicolor" / "scalable" / "apps" / "meitapo.svg"
+    icon.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ICON_SVG, icon)
+    launcher = Path(sys.argv[0]).resolve()
+    entry = share / "applications" / "meitapo.desktop"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Meitapo\n"
+        "GenericName=Local AI assistant\n"
+        "Comment=Chat and work with AI models that run on this computer\n"
+        f"Exec={launcher} app\n"
+        "Icon=meitapo\n"
+        "Terminal=false\n"
+        "Categories=Utility;Development;\n"
+        "StartupNotify=true\n"
+    )
+    return entry

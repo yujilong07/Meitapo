@@ -9,9 +9,12 @@ description = "Local-first agent harness for local LLMs: hardware-aware model pl
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.115",
     "httpx>=0.27",
-    "pydantic>=2.6",
     "psutil>=5.9",
+    "pydantic>=2.6",
+    "pywebview>=5.0",
+    "uvicorn[standard]>=0.30",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +25,9 @@ meitapo = "meitapo.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/meitapo"]
+# The built interface is generated (frontend/ -> src/meitapo/app/static/) but ships in the package.
+artifacts = ["src/meitapo/app/static/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

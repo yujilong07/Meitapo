@@ -1,0 +1,45 @@
+"""User settings that persist between launches (data_dir/settings.json)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict
+
+from meitapo.paths import data_dir
+from meitapo.planner import SpeedPreference
+
+
+class ModelRef(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    quant: str
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="ignore")  # tolerate settings from newer versions
+
+    main_model: ModelRef | None = None  # the user's choice; None = follow the plan
+    speed: SpeedPreference = SpeedPreference.BALANCED
+    thinking: bool = False  # let reasoning models think before answering (slower)
+
+
+def settings_path() -> Path:
+    return data_dir() / "settings.json"
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    path = path or settings_path()
+    try:
+        return Settings.model_validate_json(path.read_text())
+    except (OSError, ValueError):
+        return Settings()
+
+
+def save_settings(settings: Settings, path: Path | None = None) -> None:
+    path = path or settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(settings.model_dump_json(indent=2))
+    tmp.replace(path)

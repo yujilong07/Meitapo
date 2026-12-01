@@ -1,0 +1,186 @@
+"""The local API the window talks to: REST for commands, a WebSocket for events.
+
+It listens on 127.0.0.1 only, and every request must carry the session
+token the window received at launch. Web pages in a browser cannot read
+that token, and the Host and Origin checks stop DNS-rebinding tricks, so
+no website can drive Meitapo — which matters once the agent can edit files.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from meitapo import __version__
+from meitapo.app.chat import ChatError, ChatService
+from meitapo.app.events import EventBus
+from meitapo.app.runtime import ModelRuntime, RuntimeBusy
+from meitapo.settings import Settings, load_settings, save_settings
+
+TOKEN_HEADER = "X-Meitapo-Token"
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    "font-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; "
+    "base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+)
+
+
+@dataclass
+class AppContext:
+    bus: EventBus
+    runtime: ModelRuntime
+    chats: ChatService
+    token: str
+    port: int
+    static_dir: Path
+    settings_path: Path | None = None
+
+
+class SendRequest(BaseModel):
+    text: str
+    thinking: bool | None = None  # None: use the saved setting
+
+
+class ChooseRequest(BaseModel):
+    id: str
+    quant: str
+
+
+class SettingsPatch(BaseModel):
+    thinking: bool | None = None
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def create_app(ctx: AppContext) -> FastAPI:
+    allowed_hosts = {f"127.0.0.1:{ctx.port}", f"localhost:{ctx.port}"}
+    allowed_origins = {f"http://{h}" for h in allowed_hosts}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        ctx.bus.bind(asyncio.get_running_loop())
+        yield
+
+    app = FastAPI(title="Meitapo", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.headers.get("host") not in allowed_hosts:
+            return JSONResponse({"detail": "bad host"}, status_code=403)
+        if request.url.path.startswith("/api/") and not secrets.compare_digest(
+            request.headers.get(TOKEN_HEADER, ""), ctx.token
+        ):
+            return JSONResponse({"detail": "bad token"}, status_code=403)
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    # -- state ------------------------------------------------------------------
+
+    @app.get("/api/state")
+    def state() -> dict:
+        settings = load_settings(ctx.settings_path)
+        return {
+            "version": __version__,
+            "runtime": ctx.runtime.state.model_dump(mode="json"),
+            "chats": ctx.chats.list(),
+            "settings": settings.model_dump(mode="json"),
+        }
+
+    @app.patch("/api/settings")
+    def patch_settings(patch: SettingsPatch) -> dict:
+        settings: Settings = load_settings(ctx.settings_path)
+        settings = settings.model_copy(update=patch.model_dump(exclude_none=True))
+        save_settings(settings, ctx.settings_path)
+        return settings.model_dump(mode="json")
+
+    # -- model runtime ------------------------------------------------------------
+
+    @app.post("/api/runtime/choose")
+    def choose(req: ChooseRequest) -> dict:
+        try:
+            ctx.runtime.choose(req.id, req.quant)
+        except RuntimeBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/runtime/retry")
+    def retry() -> dict:
+        try:
+            ctx.runtime.start()
+        except RuntimeBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    # -- chats --------------------------------------------------------------------
+
+    @app.post("/api/chats")
+    def create_chat() -> dict:
+        return ctx.chats.create().model_dump(mode="json")
+
+    @app.get("/api/chats/{chat_id}")
+    def get_chat(chat_id: str) -> dict:
+        try:
+            return ctx.chats.get(chat_id).model_dump(mode="json")
+        except ChatError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.delete("/api/chats/{chat_id}")
+    def delete_chat(chat_id: str) -> dict:
+        ctx.chats.delete(chat_id)
+        return {"ok": True}
+
+    @app.post("/api/chats/{chat_id}/messages")
+    async def send(chat_id: str, req: SendRequest) -> dict:
+        thinking = req.thinking if req.thinking is not None else load_settings(ctx.settings_path).thinking
+        try:
+            message = ctx.chats.send(chat_id, req.text, thinking=thinking)
+        except ChatError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return message.model_dump(mode="json")
+
+    @app.post("/api/chats/{chat_id}/stop")
+    def stop(chat_id: str) -> dict:
+        ctx.chats.stop(chat_id)
+        return {"ok": True}
+
+    # -- events ---------------------------------------------------------------------
+
+    @app.websocket("/api/events")
+    async def events(ws: WebSocket) -> None:
+        origin_ok = ws.headers.get("origin") in allowed_origins
+        host_ok = ws.headers.get("host") in allowed_hosts
+        token_ok = secrets.compare_digest(ws.query_params.get("token", ""), ctx.token)
+        if not (origin_ok and host_ok and token_ok):
+            await ws.close(code=4403)
+            return
+        await ws.accept()
+        try:
+            async for event in ctx.bus.subscribe():
+                await ws.send_json(event)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+    # -- the interface itself ------------------------------------------------------
+
+    if (ctx.static_dir / "index.html").exists():
+        app.mount("/", StaticFiles(directory=ctx.static_dir, html=True), name="ui")
+    else:
+
+        @app.get("/")
+        def no_ui() -> Response:
+            return Response("The interface is not built. Run: npm --prefix frontend run build", media_type="text/plain")
+
+    return app

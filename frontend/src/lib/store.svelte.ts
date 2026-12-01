@@ -1,0 +1,121 @@
+// The app's state, kept in sync with the core through events.
+
+import { api, connectEvents, initialChat, post } from "./api";
+import type { AppEvent, Chat, ChatSummary, RuntimeState, Settings } from "./types";
+
+interface AppState {
+  connected: boolean;
+  runtime: RuntimeState | null;
+  chats: ChatSummary[];
+  current: Chat | null;
+  settings: Settings | null;
+  notice: string | null; // a transient error to show the user
+}
+
+export const app: AppState = $state({
+  connected: false,
+  runtime: null,
+  chats: [],
+  current: null,
+  settings: null,
+  notice: null,
+});
+
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function notify(message: string): void {
+  app.notice = message;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => (app.notice = null), 6000);
+}
+
+async function refresh(): Promise<void> {
+  const state = await api<{ runtime: RuntimeState; chats: ChatSummary[]; settings: Settings }>("/state");
+  app.runtime = state.runtime;
+  app.chats = state.chats;
+  app.settings = state.settings;
+  if (app.current) {
+    try {
+      app.current = await api<Chat>(`/chats/${app.current.id}`);
+    } catch {
+      app.current = null;
+    }
+  }
+}
+
+function handle(event: AppEvent): void {
+  switch (event.type) {
+    case "runtime":
+      app.runtime = event.state;
+      break;
+    case "chats":
+      app.chats = event.chats;
+      break;
+    case "chat":
+      if (app.current?.id === event.chat.id) app.current = event.chat;
+      break;
+    case "delta": {
+      const message = app.current?.id === event.chat_id && app.current.messages.find((m) => m.id === event.message_id);
+      if (message) {
+        message.content += event.content;
+        message.reasoning += event.reasoning;
+      }
+      break;
+    }
+    case "message": {
+      if (app.current?.id !== event.chat_id) break;
+      const index = app.current.messages.findIndex((m) => m.id === event.message.id);
+      if (index >= 0) app.current.messages[index] = event.message;
+      break;
+    }
+  }
+}
+
+export function start(): () => void {
+  if (initialChat) openChat(initialChat).catch(() => undefined);
+  return connectEvents(
+    handle,
+    () => {
+      app.connected = true;
+      refresh().catch((error) => notify(String(error)));
+    },
+    () => (app.connected = false),
+  );
+}
+
+// -- commands ---------------------------------------------------------------
+
+export async function openChat(id: string): Promise<void> {
+  app.current = await api<Chat>(`/chats/${id}`);
+}
+
+export async function newChat(): Promise<void> {
+  app.current = await post<Chat>("/chats");
+}
+
+export async function deleteChat(id: string): Promise<void> {
+  await api(`/chats/${id}`, { method: "DELETE" });
+  if (app.current?.id === id) app.current = null;
+}
+
+export async function send(text: string): Promise<void> {
+  if (!app.current) await newChat();
+  const chat = app.current!;
+  await post(`/chats/${chat.id}/messages`, { text });
+}
+
+export async function stop(): Promise<void> {
+  if (app.current) await post(`/chats/${app.current.id}/stop`);
+}
+
+export async function chooseModel(id: string, quant: string): Promise<void> {
+  await post("/runtime/choose", { id, quant });
+}
+
+export async function retry(): Promise<void> {
+  await post("/runtime/retry");
+}
+
+export async function setThinking(thinking: boolean): Promise<void> {
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ thinking }) });
+}

@@ -7,13 +7,14 @@ import sys
 
 import httpx
 
-from meitapo.cli import engine_cmd, models_cmd, plan_cmd
+from meitapo.cli import app_cmd, engine_cmd, models_cmd, plan_cmd
 from meitapo.cli.common import CliError
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="meitapo", description="Local-first agent harness for local LLMs.")
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    app_cmd.register(commands)
     plan_cmd.register(commands)
     models_cmd.register(commands)
     engine_cmd.register(commands)
@@ -23,7 +24,8 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
     try:
-        return args.handler(args)
+        handler = getattr(args, "handler", app_cmd.run_app)  # no command: open the app
+        return handler(args)
     except CliError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

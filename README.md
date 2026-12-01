@@ -8,37 +8,37 @@ offline desktop GUI that shows every step.
 Meitapo adapts to the hardware it runs on, from a 2017 laptop with no usable
 GPU to multi-GPU workstations and Apple Silicon.
 
-> Status: early. Hardware detection, model planning, model downloads and
-> running models with llama.cpp work. The agent itself is next (roadmap below).
+> Status: early. The desktop app sets itself up and chats with a local model;
+> file access, web search and the agent's tools come next (roadmap below).
 
 ## Quick start
 
 ```bash
-python3 -m venv .venv
+python3 -m venv --system-site-packages .venv   # system GTK/WebKit for the window (Linux)
 .venv/bin/pip install -e ".[dev]"
-
-.venv/bin/meitapo hw                    # what this machine has
-.venv/bin/meitapo plan                  # which models to run here, and why
-.venv/bin/meitapo engine install        # llama.cpp build for this hardware
-.venv/bin/meitapo models pull --plan    # download the planned models
-.venv/bin/meitapo bench                 # measure real speed; plans use it from now on
-.venv/bin/meitapo serve                 # chat in the browser + OpenAI-compatible API
-.venv/bin/pytest
+.venv/bin/meitapo                              # opens the app
+.venv/bin/meitapo shortcut                     # adds Meitapo to the application menu
 ```
 
-Other useful commands:
+On first launch the app detects the hardware, recommends a model, and after
+you confirm, downloads llama.cpp and the model. Later launches start the
+model straight away. Closing the window stops the model and frees its memory.
+The first launch from a source checkout also builds the interface (needs
+Node.js); `npm --prefix frontend run build` rebuilds it after UI changes.
+
+Command line tools for the same pieces:
 
 ```bash
-meitapo plan --speed fast|balanced|quality       # trade model strength for speed
-meitapo plan --profile tests/fixtures/profiles/workstation_rtx4090_64gb.json
-meitapo models show unsloth/Qwen3.6-35B-A3B-GGUF # quants in any GGUF repo
-meitapo models show <repo> --quant Q4_K_M        # read the header remotely, print a catalog entry
-meitapo models import ~/Downloads/some-model.gguf
-meitapo serve --model qwen3-0.6b
+meitapo hw | plan [--speed fast|balanced|quality] [--profile F.json]
+meitapo models list | show REPO [--quant Q] | pull [--plan] | import FILE | rm ID
+meitapo engine install | status
+meitapo bench [--model ID]          # measure real speed; plans use it from then on
+meitapo serve [--model ID]          # llama.cpp's own test page + OpenAI-compatible API
+meitapo app --no-window             # the core without a window (prints its address)
 ```
 
 Data lives in `~/.local/share/meitapo` (Linux; set `MEITAPO_HOME` to move it):
-models, llama.cpp builds, logs and speed calibration.
+models, llama.cpp builds, chats, settings, logs and speed calibration.
 
 ## How planning works
 
@@ -67,7 +67,9 @@ hardware we do not own (`tests/fixtures/profiles/`).
 ## Layout
 
 ```
+frontend/       the interface: Svelte 5 + TypeScript, built into src/meitapo/app/static
 src/meitapo/
+  app/          desktop app: window, local API (FastAPI), model runtime, chats
   hardware/     detection: types.py (data), probes.py (parsers), detect.py
   catalog/      model specs, models.toml (seed data), memory estimates
   models/       GGUF header reader, Hugging Face client, local model store
@@ -83,11 +85,9 @@ tests/          unit tests, fixture hardware profiles, fake llama-server
 
 1. ✅ Hardware profile, model catalog, planner
 2. ✅ Model downloads and import, llama.cpp install and serving, benchmark
-3. Agent core: tool calls constrained by JSON schema, prompt-cache-friendly
-   context, event log, offline GUI
-4. Tools: web search and reading, files, sandboxed shell
+3. Desktop app (✅ window, automatic setup, chat), then the agent core: tool
+   calls constrained by JSON schema, file access with permissions, diffs and undo
+4. Web search and reading; context help (compaction, search in files)
 5. Guard (before actions) and review loop (after tasks)
-6. Context management, memory between sessions, document search
-7. Coding-agent toolset on the same core
-8. Evals to measure whether changes actually help; refresh the catalog with
-   current models
+6. Coding toolset (sandboxed shell, tests) and evals; engine flags tuned per machine
+7. Images (understanding and generation) and offline voice

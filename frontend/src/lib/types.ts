@@ -1,0 +1,96 @@
+// Mirrors of the Python models the core sends (meitapo/app/*.py, planner).
+
+export type Phase = "detecting" | "needs_setup" | "installing" | "loading" | "ready" | "error" | "stopped";
+
+export interface Assignment {
+  model_id: string;
+  model_name: string;
+  quant: string;
+  placement: "gpu" | "split" | "cpu";
+  backend: string | null;
+  gpu_layers: number;
+  total_layers: number;
+  context: number;
+  kv_cache_type: string;
+  gpu_bytes: number;
+  cpu_bytes: number;
+  est_decode_tps: number;
+  est_decode_tps_empty: number | null;
+  est_prefill_tps: number | null;
+}
+
+export interface ModelChoice {
+  id: string;
+  quant: string;
+  name: string;
+  installed: boolean;
+  recommended: boolean;
+  fits: boolean;
+  needed_bytes: number | null;
+  size_bytes: number;
+  context: number;
+  est_decode_tps: number;
+  est_decode_tps_empty: number | null;
+  est_prefill_tps: number | null;
+}
+
+export interface RuntimeState {
+  phase: Phase;
+  step: string;
+  hardware: { cpu: string; ram_bytes: number; gpus: string[] };
+  engine_installed: boolean;
+  calibrated: boolean;
+  choices: ModelChoice[];
+  disk_free_bytes: number | null;
+  progress: { label: string; done: number; total: number } | null;
+  model: Assignment | null;
+  error: string | null;
+}
+
+export interface Stats {
+  prompt_tokens: number;
+  cached_tokens: number;
+  generated_tokens: number;
+  prefill_tps: number | null;
+  decode_tps: number | null;
+  context_used: number;
+}
+
+export interface Message {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  reasoning: string;
+  status: "done" | "streaming" | "stopped" | "error";
+  error: string | null;
+  stats: Stats | null;
+  created: number;
+}
+
+export interface Chat {
+  id: string;
+  title: string;
+  messages: Message[];
+  created: number;
+  updated: number;
+}
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  updated: number;
+  messages: number;
+}
+
+export interface Settings {
+  thinking: boolean;
+  speed: string;
+  main_model: { id: string; quant: string } | null;
+}
+
+export type AppEvent =
+  | { type: "runtime"; state: RuntimeState }
+  | { type: "chats"; chats: ChatSummary[] }
+  | { type: "chat"; chat: Chat }
+  | { type: "delta"; chat_id: string; message_id: string; content: string; reasoning: string }
+  | { type: "message"; chat_id: string; message: Message };
