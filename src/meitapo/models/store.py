@@ -1,0 +1,253 @@
+"""Local model store: downloaded and imported GGUF files, with their specs.
+
+Layout under the models directory:
+    registry.json                 what is installed (specs are read from GGUF headers)
+    <org>--<repo>/<file>.gguf     downloads from Hugging Face
+Imported files stay where they are; the registry only points at them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx
+from pydantic import BaseModel, ConfigDict
+
+from meitapo.catalog import Catalog
+from meitapo.catalog.spec import ModelSpec, Role
+from meitapo.models.derive import (
+    SPLIT_RE,
+    merge_parts,
+    model_id_from_filename,
+    quant_from_filename,
+    spec_from_gguf,
+)
+from meitapo.models.gguf import GgufError, read_gguf_file
+from meitapo.models.hub import RemoteFile, RemoteQuant, file_url
+from meitapo.paths import models_dir, nearest_existing
+
+ProgressFn = Callable[[int, int], None]  # (bytes done, bytes total)
+DISK_MARGIN_BYTES = 512 * 1024**2
+
+
+class DownloadError(RuntimeError):
+    pass
+
+
+class InstalledModel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    spec: ModelSpec  # derived from the file's header
+    quant: str
+    files: tuple[Path, ...]  # part 1 first
+    source: str  # "hf:<repo>" or "local"
+    managed: bool  # the store owns the files and deletes them on removal
+
+    @property
+    def id(self) -> str:
+        return self.spec.id
+
+    @property
+    def path(self) -> Path:
+        return self.files[0]
+
+
+class _Registry(BaseModel):
+    models: list[InstalledModel] = []
+
+
+class ModelStore:
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = root or models_dir()
+        self.registry_path = self.root / "registry.json"
+
+    # -- registry ------------------------------------------------------------
+
+    def list(self) -> list[InstalledModel]:
+        if not self.registry_path.exists():
+            return []
+        return _Registry.model_validate_json(self.registry_path.read_text()).models
+
+    def find(self, model_id: str, quant: str | None = None) -> InstalledModel | None:
+        for model in self.list():
+            if model.id == model_id and (quant is None or model.quant == quant.upper()):
+                return model
+        return None
+
+    def _save(self, models: list[InstalledModel]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self.registry_path.with_suffix(".tmp")
+        tmp.write_text(_Registry(models=models).model_dump_json(indent=2))
+        tmp.replace(self.registry_path)
+
+    def _add(self, installed: InstalledModel) -> InstalledModel:
+        others = [m for m in self.list() if (m.id, m.quant) != (installed.id, installed.quant)]
+        self._save([*others, installed])
+        return installed
+
+    def remove(self, model_id: str, quant: str | None = None) -> InstalledModel:
+        matches = [m for m in self.list() if m.id == model_id and (quant is None or m.quant == quant.upper())]
+        if not matches:
+            raise KeyError(f"{model_id} {quant or ''} is not installed".strip())
+        if len(matches) > 1:
+            raise ValueError(f"{model_id} is installed in several quants; pick one: {[m.quant for m in matches]}")
+        target = matches[0]
+        if target.managed:
+            for file in target.files:
+                file.unlink(missing_ok=True)
+        self._save([m for m in self.list() if m != target])
+        return target
+
+    # -- adding models -------------------------------------------------------
+
+    def import_file(
+        self, path: Path, *, model_id: str | None = None, roles: tuple[Role, ...] = ("main", "reviewer")
+    ) -> InstalledModel:
+        """Register a GGUF file already on disk (no copy). Pass part 1 of a split model."""
+        files = _split_parts(path.resolve())
+        quant = quant_from_filename(path.name) or "CUSTOM"
+        spec = _spec_from_files(files, model_id or model_id_from_filename(path.name), quant, roles)
+        return self._add(InstalledModel(spec=spec, quant=quant, files=files, source="local", managed=False))
+
+    def pull(
+        self,
+        client: httpx.Client,
+        remote: RemoteQuant,
+        *,
+        identity: ModelSpec | None = None,
+        progress: ProgressFn | None = None,
+    ) -> InstalledModel:
+        """Download a quantisation from Hugging Face (resumable, checksum-verified).
+
+        `identity` (a catalog entry) supplies id, name, family and roles; the
+        architecture always comes from the downloaded header.
+        """
+        target_dir = self.root / remote.repo.replace("/", "--")
+        _check_disk_space(target_dir, remote.files)
+        files = tuple(target_dir / f.filename for f in remote.files)
+        done_before = 0
+        for remote_file, dest in zip(remote.files, files, strict=True):
+
+            def part_progress(done: int, _total: int, offset: int = done_before) -> None:
+                if progress:
+                    progress(offset + done, remote.size)
+
+            download_file(client, file_url(remote.repo, remote_file.path), dest, remote_file, part_progress)
+            done_before += remote_file.size
+
+        roles = identity.roles if identity else ("main", "reviewer")
+        spec = _spec_from_files(files, identity.id if identity else remote.model_id, remote.quant, roles)
+        spec = spec.model_copy(update={"gguf_repo": remote.repo})
+        if identity:
+            spec = spec.model_copy(
+                update={"name": identity.name, "family": identity.family, "quality": identity.quality}
+            )
+        return self._add(
+            InstalledModel(spec=spec, quant=remote.quant, files=files, source=f"hf:{remote.repo}", managed=True)
+        )
+
+
+def download_file(
+    client: httpx.Client, url: str, dest: Path, remote: RemoteFile, progress: ProgressFn | None = None
+) -> None:
+    """Download to `dest`, resuming a previous `.part` file and verifying sha256."""
+    if dest.exists() and dest.stat().st_size == remote.size:
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    start = part.stat().st_size if part.exists() else 0
+    if start > remote.size:
+        part.unlink()
+        start = 0
+    hasher = hashlib.sha256()
+    if start:
+        with part.open("rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                hasher.update(block)
+
+    headers = {"Range": f"bytes={start}-"} if start else {}
+    with client.stream("GET", url, headers=headers, follow_redirects=True) as response:
+        if start and response.status_code == 200:  # server ignored the range: start over
+            start, hasher = 0, hashlib.sha256()
+        elif response.status_code not in (200, 206):
+            raise DownloadError(f"{url}: HTTP {response.status_code}")
+        with part.open("ab" if start else "wb") as f:
+            done = start
+            for block in response.iter_bytes(1 << 20):
+                f.write(block)
+                hasher.update(block)
+                done += len(block)
+                if progress:
+                    progress(done, remote.size)
+
+    size = part.stat().st_size
+    if remote.size and size != remote.size:
+        raise DownloadError(f"{dest.name}: got {size} bytes, expected {remote.size}; run again to resume")
+    if remote.sha256 and hasher.hexdigest() != remote.sha256:
+        part.unlink()
+        raise DownloadError(f"{dest.name}: checksum mismatch, the partial file was deleted")
+    part.replace(dest)
+
+
+def with_installed(catalog: Catalog, installed: list[InstalledModel]) -> Catalog:
+    """The catalog plus installed models. For catalog models the header's
+    architecture and the exact file size replace the typed-in estimates."""
+    models = {m.id: m for m in catalog}
+    for inst in installed:
+        size_gb = inst.spec.file_size_gb[inst.quant]
+        base = models.get(inst.id)
+        if base is None:
+            models[inst.id] = inst.spec
+            continue
+        quants = base.quants if inst.quant in base.quants else (*base.quants, inst.quant)
+        merged = inst.spec.model_dump() | {
+            "name": base.name,
+            "family": base.family,
+            "roles": base.roles,
+            "quality": base.quality,
+            "quants": quants,
+            "file_size_gb": base.file_size_gb | {inst.quant: size_gb},
+            "gguf_repo": base.gguf_repo or inst.spec.gguf_repo,
+        }
+        models[inst.id] = ModelSpec.model_validate(merged)
+    return Catalog(models.values())
+
+
+def _split_parts(first: Path) -> tuple[Path, ...]:
+    if not first.is_file():
+        raise FileNotFoundError(first)
+    match = SPLIT_RE.search(first.name)
+    if not match:
+        return (first,)
+    total = int(match.group(2))
+    prefix = first.name[: match.start()]
+    parts = tuple(first.with_name(f"{prefix}-{i:05d}-of-{total:05d}.gguf") for i in range(1, total + 1))
+    missing = [p.name for p in parts if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(f"missing parts of a split model: {missing}")
+    return parts
+
+
+def _spec_from_files(files: tuple[Path, ...], model_id: str, quant: str, roles: tuple[Role, ...]) -> ModelSpec:
+    try:
+        info = merge_parts([read_gguf_file(f) for f in files])
+    except OSError as exc:
+        raise GgufError(f"cannot read {files[0]}: {exc}") from exc
+    size = sum(f.stat().st_size for f in files)
+    return spec_from_gguf(info, model_id=model_id, quant=quant, file_size=size, roles=roles)
+
+
+def _check_disk_space(target_dir: Path, files: tuple[RemoteFile, ...]) -> None:
+    needed = 0
+    for f in files:
+        dest = target_dir / f.filename
+        if dest.exists() and dest.stat().st_size == f.size:
+            continue
+        part = dest.with_name(dest.name + ".part")
+        needed += f.size - (part.stat().st_size if part.exists() else 0)
+    free = shutil.disk_usage(nearest_existing(target_dir)).free
+    if needed + DISK_MARGIN_BYTES > free:
+        raise DownloadError(f"not enough disk space: need {needed / 1e9:.1f} GB, {free / 1e9:.1f} GB free")
