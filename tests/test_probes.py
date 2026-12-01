@@ -56,7 +56,7 @@ def test_normalise_arch():
 
 def test_nvidia_smi_parses_rows_and_tolerates_missing_values():
     text = (
-        "00000000:01:00.0, NVIDIA GeForce RTX 3060, 12288, 11800, 580.95.05\n"
+        "00000000:01:00.0, NVIDIA GeForce RTX 3060, 12288, 11800, 580.95.05, 8.6\n"
         "00000000:02:00.0, NVIDIA GeForce RTX 3090, [N/A], [N/A], 580.95.05\n"
     )
     first, second = parse_nvidia_smi(text)
@@ -65,7 +65,9 @@ def test_nvidia_smi_parses_rows_and_tolerates_missing_values():
     assert first.vram_free_bytes == 11800 * MiB
     assert first.pci_slot == "0000:01:00.0"
     assert Backend.CUDA in first.backends
+    assert first.compute_capability == 8.6
     assert second.vram_bytes is None
+    assert second.compute_capability is None  # legacy query without compute_cap
 
 
 def test_lspci_names_prefer_bracketed_marketing_name():

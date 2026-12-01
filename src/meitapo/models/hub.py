@@ -9,6 +9,7 @@ from urllib.parse import quote
 import httpx
 
 from meitapo.catalog.spec import ModelSpec, Role
+from meitapo.download import RemoteFile
 from meitapo.models.derive import (
     AUX_FILE_RE,
     SPLIT_RE,
@@ -24,17 +25,6 @@ HF_URL = "https://huggingface.co"
 
 class HubError(RuntimeError):
     pass
-
-
-@dataclass(frozen=True)
-class RemoteFile:
-    path: str  # path inside the repo
-    size: int
-    sha256: str | None
-
-    @property
-    def filename(self) -> str:
-        return self.path.rsplit("/", 1)[-1]
 
 
 @dataclass(frozen=True)

@@ -11,8 +11,9 @@ from gguf_writer import dense_model, gguf_bytes
 from meitapo.catalog import Catalog
 from meitapo.catalog.spec import ModelSpec
 from meitapo.models.gguf import GgufError
-from meitapo.models.hub import HubError, RemoteFile, find_quant, list_quants, remote_spec
-from meitapo.models.store import DownloadError, ModelStore, download_file, with_installed
+from meitapo.download import DownloadError, RemoteFile, download_file
+from meitapo.models.hub import HubError, find_quant, list_quants, remote_spec
+from meitapo.models.store import ModelStore, with_installed
 from meitapo.planner import plan
 
 REPO = "org/Tiny-GGUF"

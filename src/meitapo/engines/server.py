@@ -1,0 +1,147 @@
+"""Run llama-server with the settings the planner chose."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+import httpx
+
+from meitapo.engines.llamacpp import EngineError
+from meitapo.planner import Assignment
+
+DEFAULT_HOST = "127.0.0.1"
+LOG_TAIL_LINES = 25
+
+
+def server_command(
+    server: Path,
+    model_path: Path,
+    a: Assignment,
+    *,
+    threads: int,
+    host: str = DEFAULT_HOST,
+    port: int,
+    webui: bool = True,
+) -> list[str]:
+    command = [
+        str(server),
+        "--model", str(model_path),
+        "--alias", a.model_id,
+        "--ctx-size", str(a.context),
+        "--n-gpu-layers", str(a.gpu_layers),
+        # Generation is memory-bound: one thread per physical core is the sweet spot.
+        "--threads", str(threads),
+        "--parallel", "1",  # one agent at a time; all of the context goes to it
+        "--host", host,
+        "--port", str(port),
+    ]  # fmt: skip
+    if a.kv_cache_type != "f16":
+        # A quantised V cache requires flash attention.
+        command += ["--cache-type-k", a.kv_cache_type, "--cache-type-v", a.kv_cache_type, "--flash-attn", "on"]
+    if not webui:
+        command.append("--no-webui")
+    return command
+
+
+def _die_with_parent() -> None:
+    """Linux: have the kernel send SIGTERM to the server if Meitapo dies,
+    even by SIGKILL, so a model never keeps holding RAM on its own."""
+    PR_SET_PDEATHSIG = 1
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
+def free_port(host: str = DEFAULT_HOST) -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return s.getsockname()[1]
+
+
+def port_is_free(port: int, host: str = DEFAULT_HOST) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind((host, port))
+        except OSError:
+            return False
+        return True
+
+
+class LlamaServer:
+    """A llama-server process: start, wait until the model is loaded, stop.
+
+    Use as a context manager so the process never outlives us.
+    """
+
+    def __init__(self, command: Sequence[str], *, host: str, port: int, log_path: Path) -> None:
+        self.command = list(command)
+        self.base_url = f"http://{host}:{port}"
+        self.log_path = log_path
+        self._process: subprocess.Popen[bytes] | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    def start(self, timeout: float = 600.0) -> None:
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.log_path.open("ab") as log:
+            self._process = subprocess.Popen(
+                self.command,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                # Ctrl-C reaches us, and we stop the server cleanly.
+                start_new_session=os.name == "posix",
+                preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None,
+            )
+        deadline = time.monotonic() + timeout
+        with httpx.Client(timeout=2.0) as client:
+            while time.monotonic() < deadline:
+                code = self._process.poll()
+                if code is not None:
+                    raise EngineError(f"llama-server exited with code {code}:\n{self.log_tail()}")
+                try:
+                    if client.get(f"{self.base_url}/health").status_code == 200:
+                        return
+                except httpx.TransportError:
+                    pass  # not listening yet
+                time.sleep(0.25)
+        self.stop()
+        raise EngineError(f"llama-server did not become ready in {timeout:.0f}s:\n{self.log_tail()}")
+
+    def wait(self) -> int:
+        """Block until the server exits on its own."""
+        assert self._process is not None
+        return self._process.wait()
+
+    def stop(self, timeout: float = 10.0) -> None:
+        if not self.running:
+            return
+        assert self._process is not None
+        self._process.terminate()
+        try:
+            self._process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+
+    def log_tail(self, lines: int = LOG_TAIL_LINES) -> str:
+        try:
+            text = self.log_path.read_text(errors="replace")
+        except OSError:
+            return "(no log)"
+        return "\n".join(text.splitlines()[-lines:])
+
+    def __enter__(self) -> LlamaServer:
+        self.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()

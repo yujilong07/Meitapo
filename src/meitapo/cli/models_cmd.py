@@ -12,7 +12,8 @@ from meitapo.cli.format import format_installed, gb, spec_toml
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.models.gguf import GgufError
 from meitapo.models.hub import HubError, RemoteQuant, find_quant, list_quants, remote_spec
-from meitapo.models.store import DownloadError, ModelStore
+from meitapo.download import DownloadError
+from meitapo.models.store import ModelStore
 
 DEFAULT_QUANT = "Q4_K_M"
 

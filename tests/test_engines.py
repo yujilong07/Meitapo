@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import sys
+import tarfile
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import load_profile
+
+from meitapo.catalog import Catalog
+from meitapo.engines import llamacpp
+from meitapo.engines.llamacpp import (
+    EngineError,
+    Variant,
+    choose_variant,
+    cudart_asset,
+    find_build,
+    install,
+    installed_engine,
+    select_asset,
+)
+from meitapo.engines.server import LlamaServer, free_port, server_command
+from meitapo.planner import Assignment, NoFeasiblePlan, Placement, assign
+
+FAKE_SERVER = Path(__file__).parent / "fake_llama_server.py"
+
+# Asset names of a real build (b12902), as published.
+ASSETS = [
+    "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "cudart-llama-bin-win-cuda-13.5-x64.zip",
+    "llama-b12902-bin-macos-arm64.tar.gz",
+    "llama-b12902-bin-macos-x64.tar.gz",
+    "llama-b12902-bin-ubuntu-arm64.tar.gz",
+    "llama-b12902-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "llama-b12902-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "llama-b12902-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+    "llama-b12902-bin-ubuntu-rocm-10.0-x64.tar.gz",
+    "llama-b12902-bin-ubuntu-vulkan-x64.tar.gz",
+    "llama-b12902-bin-ubuntu-x64.tar.gz",
+    "llama-b12902-bin-win-cpu-x64.zip",
+    "llama-b12902-bin-win-cuda-12.4-x64.zip",
+    "llama-b12902-bin-win-cuda-13.5-x64.zip",
+    "llama-b12902-bin-win-vulkan-x64.zip",
+    "llama-b12902-ui.tar.gz",
+]
+
+
+# --- choosing a build -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("os_name", "arch", "variant", "min_cc", "expected"),
+    [
+        ("linux", "x86_64", Variant.CPU, None, "llama-b12902-bin-ubuntu-x64.tar.gz"),
+        ("linux", "x86_64", Variant.VULKAN, None, "llama-b12902-bin-ubuntu-vulkan-x64.tar.gz"),
+        ("linux", "x86_64", Variant.CUDA, 8.9, "llama-b12902-bin-ubuntu-cuda-13.5-x64.tar.gz"),
+        ("linux", "x86_64", Variant.CUDA, 6.1, "llama-b12902-bin-ubuntu-cuda-12.8-x64.tar.gz"),  # Pascal
+        ("linux", "x86_64", Variant.CUDA, None, "llama-b12902-bin-ubuntu-cuda-13.5-x64.tar.gz"),
+        ("linux", "x86_64", Variant.ROCM, None, "llama-b12902-bin-ubuntu-rocm-10.0-x64.tar.gz"),
+        ("linux", "arm64", Variant.CPU, None, "llama-b12902-bin-ubuntu-arm64.tar.gz"),
+        ("darwin", "arm64", Variant.METAL, None, "llama-b12902-bin-macos-arm64.tar.gz"),
+        ("darwin", "x86_64", Variant.CPU, None, "llama-b12902-bin-macos-x64.tar.gz"),
+        ("windows", "x86_64", Variant.CPU, None, "llama-b12902-bin-win-cpu-x64.zip"),
+        ("windows", "x86_64", Variant.CUDA, 7.0, "llama-b12902-bin-win-cuda-12.4-x64.zip"),
+        ("linux", "arm64", Variant.ROCM, None, None),
+    ],
+)
+def test_select_asset(os_name, arch, variant, min_cc, expected):
+    assert select_asset(ASSETS, os_name, arch, variant, min_cc) == expected
+
+
+def test_unsupported_platforms_raise():
+    with pytest.raises(EngineError):
+        select_asset(ASSETS, "linux", "riscv64", Variant.CPU)
+    with pytest.raises(EngineError):
+        select_asset(ASSETS, "freebsd", "x86_64", Variant.CPU)
+
+
+def test_windows_cuda_needs_the_runtime_archive():
+    assert cudart_asset(ASSETS, "llama-b12902-bin-win-cuda-13.5-x64.zip") == "cudart-llama-bin-win-cuda-13.5-x64.zip"
+    assert cudart_asset(ASSETS, "llama-b12902-bin-ubuntu-x64.tar.gz") is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "variant"),
+    [
+        ("laptop_i7_mx150_nouveau", Variant.CPU),  # GPU unusable, iGPU ignored
+        ("laptop_i7_mx150_nvidia", Variant.CUDA),
+        ("workstation_rtx4090_64gb", Variant.CUDA),
+        ("macbook_m3_max_64gb", Variant.METAL),
+        ("laptop_cpu_only_8gb", Variant.CPU),
+    ],
+)
+def test_variant_follows_the_hardware(profile, variant):
+    assert choose_variant(load_profile(profile)) is variant
+
+
+# --- installing -------------------------------------------------------------------
+
+
+def _fake_archive() -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, body, mode in [
+            ("llama-b2/llama-server", b"#!/bin/sh\necho fake\n", 0o644),  # not executable in the archive
+            ("llama-b2/libllama.so", b"lib", 0o644),
+        ]:
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(body), mode
+            tar.addfile(info, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+ARCHIVE = _fake_archive()
+
+
+def _releases_api(request: httpx.Request) -> httpx.Response:
+    if request.url.host == "api.github.com":
+        page = int(request.url.params.get("page", 1))
+        releases = [
+            {"tag_name": "v1.1.0", "assets": [{"name": "nightly-tag.txt", "size": 1}]},  # not a build
+            {"tag_name": "b3", "assets": [{"name": "llama-b3-bin-macos-arm64.tar.gz", "size": 1}]},  # no linux CPU
+            {
+                "tag_name": "b2",
+                "assets": [
+                    {
+                        "name": "llama-b2-bin-ubuntu-x64.tar.gz",
+                        "size": len(ARCHIVE),
+                        "digest": "sha256:" + hashlib.sha256(ARCHIVE).hexdigest(),
+                        "browser_download_url": "https://github.com/dl/llama-b2-bin-ubuntu-x64.tar.gz",
+                    }
+                ],
+            },
+        ]
+        return httpx.Response(200, json=releases if page == 1 else [])
+    return httpx.Response(200, content=ARCHIVE)
+
+
+def test_find_build_skips_non_builds_and_builds_without_our_archive():
+    profile = load_profile("laptop_i7_mx150_nouveau")
+    with httpx.Client(transport=httpx.MockTransport(_releases_api)) as client:
+        build = find_build(client, profile, Variant.CPU)
+    assert build.tag == "b2"
+    assert build.assets[0].sha256 == hashlib.sha256(ARCHIVE).hexdigest()
+
+
+def test_install_extracts_flattens_and_records(tmp_path: Path):
+    profile = load_profile("laptop_i7_mx150_nouveau")
+    with httpx.Client(transport=httpx.MockTransport(_releases_api)) as client:
+        engine = install(client, profile, root=tmp_path)
+        again = install(client, profile, root=tmp_path)  # already there: no re-download
+
+    assert engine == again
+    assert (engine.tag, engine.variant) == ("b2", Variant.CPU)
+    assert engine.server == tmp_path / "b2-cpu" / "llama-server"
+    assert (tmp_path / "b2-cpu" / "libllama.so").exists()  # libraries next to the server
+    assert os.access(engine.server, os.X_OK)
+    assert not list((tmp_path / "downloads").iterdir())  # archive removed
+    assert installed_engine(tmp_path) == engine
+
+
+def test_installed_engine_falls_back_to_path(tmp_path: Path, monkeypatch):
+    fake = tmp_path / "bin" / "llama-server"
+    fake.parent.mkdir()
+    fake.write_text("")
+    monkeypatch.setattr(llamacpp.shutil, "which", lambda name: str(fake) if name == "llama-server" else None)
+    engine = installed_engine(tmp_path / "nothing-installed")
+    assert engine is not None and engine.variant is Variant.SYSTEM and engine.server == fake.resolve()
+
+    monkeypatch.setattr(llamacpp.shutil, "which", lambda name: None)
+    assert installed_engine(tmp_path / "nothing-installed") is None
+
+
+# --- running ------------------------------------------------------------------------
+
+
+def _assignment(**overrides) -> Assignment:
+    values = dict(
+        model_id="qwen3-4b", model_name="Qwen3 4B", quant="Q5_K_M", placement=Placement.CPU, backend=None,
+        gpu_layers=0, total_layers=36, context=16384, kv_cache_type="f16", gpu_bytes=0, cpu_bytes=1, est_decode_tps=8,
+    )  # fmt: skip
+    return Assignment(**(values | overrides))
+
+
+def test_server_command_carries_the_plan():
+    command = server_command(Path("/e/llama-server"), Path("/m/q.gguf"), _assignment(), threads=4, port=9000)
+    flags = dict(zip(command[1::2], command[2::2], strict=False))
+    assert command[0] == "/e/llama-server"
+    assert flags["--model"] == "/m/q.gguf"
+    assert flags["--ctx-size"] == "16384"
+    assert flags["--n-gpu-layers"] == "0"
+    assert flags["--threads"] == "4"
+    assert flags["--host"] == "127.0.0.1" and flags["--port"] == "9000"
+    assert "--cache-type-k" not in command and "--no-webui" not in command
+
+
+def test_quantised_kv_cache_turns_on_flash_attention():
+    a = _assignment(kv_cache_type="q8_0", placement=Placement.GPU, gpu_layers=36)
+    command = server_command(Path("s"), Path("m"), a, threads=8, port=1, webui=False)
+    joined = " ".join(command)
+    assert "--cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on" in joined
+    assert "--n-gpu-layers 36" in joined
+    assert command[-1] == "--no-webui"
+
+
+def _fake_server(tmp_path: Path, *extra: str) -> LlamaServer:
+    port = free_port()
+    command = [sys.executable, str(FAKE_SERVER), "--port", str(port), *extra]
+    return LlamaServer(command, host="127.0.0.1", port=port, log_path=tmp_path / "server.log")
+
+
+def test_server_waits_for_the_model_to_load_and_stops(tmp_path: Path):
+    server = _fake_server(tmp_path, "--load-seconds", "0.6")
+    with server:
+        assert server.running
+        assert httpx.get(f"{server.base_url}/health").status_code == 200
+    assert not server.running
+
+
+def test_server_crash_reports_the_log(tmp_path: Path):
+    server = _fake_server(tmp_path, "--crash")
+    with pytest.raises(EngineError, match="failed to load model"):
+        server.start(timeout=20)
+
+
+def test_server_that_never_loads_times_out_and_is_killed(tmp_path: Path):
+    server = _fake_server(tmp_path, "--load-seconds", "60")
+    with pytest.raises(EngineError, match="did not become ready"):
+        server.start(timeout=1.0)
+    assert not server.running
+
+
+# --- planning a single model ----------------------------------------------------------
+
+
+def test_assign_gives_a_lone_model_the_longest_context(catalog: Catalog):
+    a = assign(load_profile("laptop_i7_mx150_nouveau"), catalog, "qwen3-0.6b", "Q4_K_M")
+    assert (a.model_id, a.quant, a.placement, a.context) == ("qwen3-0.6b", "Q4_K_M", Placement.CPU, 32768)
+
+
+def test_assign_rejects_unknown_quant_and_models_that_do_not_fit(catalog: Catalog):
+    profile = load_profile("laptop_i7_mx150_nouveau")
+    with pytest.raises(NoFeasiblePlan):
+        assign(profile, catalog, "qwen3-0.6b", "Q2_K")
+    with pytest.raises(NoFeasiblePlan):
+        assign(profile, catalog, "gpt-oss-120b", "MXFP4")

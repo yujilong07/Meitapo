@@ -68,6 +68,7 @@ class GpuInfo(_Frozen):
     driver: str | None = None
     pci_slot: str | None = None  # "0000:01:00.0"; used to merge probe results
     backends: tuple[Backend, ...] = ()  # empty = not usable for inference
+    compute_capability: float | None = None  # NVIDIA only, e.g. 8.6
     spec_bandwidth_gbs: float | None = None  # from a spec table, when known
     notes: tuple[Note, ...] = ()
 

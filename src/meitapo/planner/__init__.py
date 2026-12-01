@@ -9,6 +9,7 @@ from meitapo.planner.planner import (
     ReviewerMode,
     RuntimePlan,
     SpeedPreference,
+    assign,
     plan,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "ReviewerMode",
     "RuntimePlan",
     "SpeedPreference",
+    "assign",
     "plan",
 ]

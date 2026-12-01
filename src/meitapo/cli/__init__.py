@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from meitapo.cli import models_cmd, plan_cmd
+from meitapo.cli import engine_cmd, models_cmd, plan_cmd
 from meitapo.cli.common import CliError
 
 
@@ -14,8 +14,12 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     plan_cmd.register(commands)
     models_cmd.register(commands)
+    engine_cmd.register(commands)
 
     args = parser.parse_args(argv)
+    # Print each line as it happens even when piped to a log or another program.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     try:
         return args.handler(args)
     except CliError as exc:

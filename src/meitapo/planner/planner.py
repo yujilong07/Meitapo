@@ -194,6 +194,30 @@ def plan(profile: HardwareProfile, catalog: Catalog, prefs: Preferences | None =
     )
 
 
+def assign(
+    profile: HardwareProfile, catalog: Catalog, model_id: str, quant: str, prefs: Preferences | None = None
+) -> Assignment:
+    """Settings for running one chosen model alone: the fastest placement and
+    the longest context (up to the maximum) that fit in free memory."""
+    prefs = prefs or Preferences()
+    model = catalog.get(model_id)
+    if quant not in model.quants:
+        raise NoFeasiblePlan(f"{model_id} has no quant {quant} (known: {', '.join(model.quants)})")
+    budget = _budget(profile, prefs, [])
+    options = _candidates(
+        [model.model_copy(update={"quants": (quant,)})],
+        budget,
+        top_context=prefs.max_context,
+        min_context=min(prefs.min_context, 2_048),
+        preferred_context=prefs.preferred_context,
+        speed_target=SPEED_TARGET_TPS[prefs.speed],
+    )
+    best = _best(options, 0.0)
+    if best is None:
+        raise NoFeasiblePlan(f"{model_id} {quant} does not fit in {_gib(budget.ram)} of free RAM")
+    return best.assignment
+
+
 # --------------------------------------------------------------------------
 # Memory budget
 

@@ -1,0 +1,249 @@
+"""Install prebuilt llama.cpp from GitHub releases, and find what is installed.
+
+llama.cpp publishes a build for every commit as a release tagged `bNNNNN`
+(marked prerelease), with archives per OS, CPU architecture and backend:
+    llama-b12902-bin-ubuntu-x64.tar.gz            CPU, Linux x86-64
+    llama-b12902-bin-ubuntu-vulkan-x64.tar.gz     Vulkan
+    llama-b12902-bin-ubuntu-cuda-13.5-x64.tar.gz  CUDA 13 (Turing and newer)
+    llama-b12902-bin-macos-arm64.tar.gz           Apple Silicon (Metal)
+    llama-b12902-bin-win-cpu-x64.zip              Windows
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import stat
+import tarfile
+import zipfile
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+import httpx
+from pydantic import BaseModel, ConfigDict
+
+from meitapo.download import ProgressFn, RemoteFile, download_file
+from meitapo.hardware.types import Backend, HardwareProfile
+from meitapo.paths import data_dir
+
+RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
+BUILD_TAG_RE = re.compile(r"^b\d+$")
+RELEASE_PAGES = 3  # builds land many times a day; the newest match is near the top
+# CUDA 13 dropped GPUs older than Turing (compute capability 7.5).
+CUDA13_MIN_COMPUTE_CAPABILITY = 7.5
+
+
+class Variant(StrEnum):
+    CPU = "cpu"
+    VULKAN = "vulkan"
+    CUDA = "cuda"
+    ROCM = "rocm"
+    METAL = "metal"
+    SYSTEM = "system"  # a llama-server found on PATH; its backend is unknown
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+class EngineInstall(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tag: str
+    variant: Variant
+    root: Path  # directory holding llama-server and its libraries
+    server: Path
+
+
+def engines_dir() -> Path:
+    return data_dir() / "engines" / "llama.cpp"
+
+
+# --------------------------------------------------------------------------
+# Choosing a build
+
+
+def choose_variant(profile: HardwareProfile) -> Variant:
+    """The backend that will use the best accelerator the planner can use."""
+    if profile.unified_memory and any(Backend.METAL in g.backends for g in profile.gpus):
+        return Variant.METAL
+    discrete = [g for g in profile.gpus if g.usable and not g.integrated]
+    for backend, variant in ((Backend.CUDA, Variant.CUDA), (Backend.ROCM, Variant.ROCM), (Backend.VULKAN, Variant.VULKAN)):
+        if any(backend in g.backends for g in discrete):
+            return variant
+    return Variant.CPU
+
+
+def _asset_regex(os_name: str, arch: str, variant: Variant) -> re.Pattern[str]:
+    a = {"x86_64": "x64", "arm64": "arm64"}.get(arch)
+    if a is None:
+        raise EngineError(f"no prebuilt llama.cpp for CPU architecture {arch!r}; build it from source")
+    if os_name == "darwin":
+        return re.compile(rf"^llama-b\d+-bin-macos-{a}\.tar\.gz$")
+    if os_name == "linux":
+        prefix, ext = "ubuntu", r"\.tar\.gz"
+        kinds = {
+            Variant.CPU: "", Variant.VULKAN: "vulkan-", Variant.CUDA: r"cuda-(?P<ver>[\d.]+)-",
+            Variant.ROCM: r"rocm-[\d.]+-",
+        }  # fmt: skip
+    elif os_name == "windows":
+        prefix, ext = "win", r"\.zip"
+        kinds = {
+            Variant.CPU: "cpu-", Variant.VULKAN: "vulkan-", Variant.CUDA: r"cuda-(?P<ver>[\d.]+)-",
+            Variant.ROCM: r"rocm-[\d.]+-",
+        }  # fmt: skip
+    else:
+        raise EngineError(f"no prebuilt llama.cpp for {os_name!r}")
+    if variant not in kinds:
+        raise EngineError(f"no {variant} build of llama.cpp for {os_name}")
+    return re.compile(rf"^llama-b\d+-bin-{prefix}-{kinds[variant]}{a}{ext}$")
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in text.split("."))
+
+
+def select_asset(
+    asset_names: list[str], os_name: str, arch: str, variant: Variant, min_compute_capability: float | None = None
+) -> str | None:
+    """Pick the archive for this machine from one release's asset names."""
+    pattern = _asset_regex(os_name, arch, variant)
+    matches = [(name, m) for name in asset_names if (m := pattern.match(name))]
+    if variant is not Variant.CUDA or not matches:
+        return matches[0][0] if matches else None
+    # Newest CUDA the GPUs support.
+    old_gpu = min_compute_capability is not None and min_compute_capability < CUDA13_MIN_COMPUTE_CAPABILITY
+    usable = [(name, _version(m.group("ver"))) for name, m in matches]
+    if old_gpu:
+        usable = [(name, v) for name, v in usable if v < (13,)]
+    return max(usable, key=lambda item: item[1])[0] if usable else None
+
+
+def cudart_asset(asset_names: list[str], cuda_asset: str) -> str | None:
+    """Windows CUDA builds ship the CUDA runtime as a separate archive."""
+    match = re.search(r"-win-cuda-([\d.]+)-(\w+)\.zip$", cuda_asset)
+    if not match:
+        return None
+    wanted = f"cudart-llama-bin-win-cuda-{match.group(1)}-{match.group(2)}.zip"
+    return wanted if wanted in asset_names else None
+
+
+@dataclass(frozen=True)
+class Build:
+    tag: str
+    assets: tuple[RemoteFile, ...]  # the archive, plus the CUDA runtime on Windows
+    urls: tuple[str, ...]
+
+
+def find_build(client: httpx.Client, profile: HardwareProfile, variant: Variant) -> Build:
+    """Newest build release that has an archive for this machine and variant."""
+    cuda_gpus = [g.compute_capability for g in profile.gpus if Backend.CUDA in g.backends and g.compute_capability]
+    min_cc = min(cuda_gpus) if cuda_gpus else None
+    for page in range(1, RELEASE_PAGES + 1):
+        response = client.get(RELEASES_API, params={"per_page": 30, "page": page})
+        response.raise_for_status()
+        for release in response.json():
+            if not BUILD_TAG_RE.match(release.get("tag_name", "")):
+                continue
+            by_name = {a["name"]: a for a in release.get("assets", [])}
+            chosen = select_asset(list(by_name), profile.os, profile.cpu.arch, variant, min_cc)
+            if chosen is None:
+                continue
+            names = [chosen]
+            if extra := cudart_asset(list(by_name), chosen):
+                names.append(extra)
+            assets = tuple(
+                RemoteFile(path=n, size=by_name[n]["size"], sha256=_sha256(by_name[n].get("digest"))) for n in names
+            )
+            return Build(release["tag_name"], assets, tuple(by_name[n]["browser_download_url"] for n in names))
+    raise EngineError(f"no llama.cpp {variant} build found for {profile.os}/{profile.cpu.arch}")
+
+
+def _sha256(digest: str | None) -> str | None:
+    return digest.removeprefix("sha256:") if digest and digest.startswith("sha256:") else None
+
+
+# --------------------------------------------------------------------------
+# Installing
+
+
+def install(
+    client: httpx.Client,
+    profile: HardwareProfile,
+    variant: Variant | None = None,
+    *,
+    root: Path | None = None,
+    progress: ProgressFn | None = None,
+) -> EngineInstall:
+    root = root or engines_dir()
+    variant = variant or choose_variant(profile)
+    build = find_build(client, profile, variant)
+    target = root / f"{build.tag}-{variant}"
+    if not (target / "manifest.json").exists():
+        staging = root / f".staging-{build.tag}-{variant}"
+        shutil.rmtree(staging, ignore_errors=True)
+        for asset, url in zip(build.assets, build.urls, strict=True):
+            archive = root / "downloads" / asset.filename
+            download_file(client, url, archive, asset, progress)
+            _extract(archive, staging)
+            archive.unlink()
+        server_name = _flatten_around_server(staging)
+        _make_executable(staging / server_name)
+        shutil.rmtree(target, ignore_errors=True)
+        staging.rename(target)
+        fresh = EngineInstall(tag=build.tag, variant=variant, root=target, server=target / server_name)
+        (target / "manifest.json").write_text(fresh.model_dump_json(indent=2))
+    installed = EngineInstall.model_validate_json((target / "manifest.json").read_text())
+    (root / "current.json").write_text(installed.model_dump_json(indent=2))
+    return installed
+
+
+def installed_engine(root: Path | None = None) -> EngineInstall | None:
+    """The engine `install` set up, else a llama-server on PATH, else None."""
+    current = (root or engines_dir()) / "current.json"
+    if current.exists():
+        engine = EngineInstall.model_validate_json(current.read_text())
+        if engine.server.exists():
+            return engine
+    on_path = shutil.which("llama-server")
+    if on_path:
+        server = Path(on_path).resolve()
+        return EngineInstall(tag="system", variant=Variant.SYSTEM, root=server.parent, server=server)
+    return None
+
+
+def _extract(archive: Path, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for member in z.namelist():
+                if member.startswith("/") or ".." in Path(member).parts:
+                    raise EngineError(f"unsafe path in archive: {member}")
+            z.extractall(dest)
+    else:
+        with tarfile.open(archive) as t:
+            t.extractall(dest, filter="data")  # refuses absolute paths, '..', device files
+
+
+def _flatten_around_server(staging: Path) -> str:
+    """Archives wrap files in a folder (llama-b12902/) or not; the CUDA runtime
+    archive never does. Move everything next to llama-server at the top level,
+    where its shared libraries are expected. Returns the server's file name."""
+    for name in ("llama-server", "llama-server.exe"):
+        found = sorted(staging.rglob(name))
+        if found:
+            server = found[0]
+            break
+    else:
+        raise EngineError("the llama.cpp archive has no llama-server")
+    folder = server.parent
+    if folder != staging:
+        for item in list(folder.iterdir()):
+            item.rename(staging / item.name)
+        folder.rmdir()
+    return server.name
+
+
+def _make_executable(path: Path) -> None:
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

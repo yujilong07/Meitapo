@@ -111,17 +111,23 @@ def normalise_arch(machine: str) -> str:
 # --------------------------------------------------------------------------
 # GPU: NVIDIA via nvidia-smi (Linux and Windows)
 
-NVIDIA_SMI_QUERY = [
-    "nvidia-smi",
-    "--query-gpu=pci.bus_id,name,memory.total,memory.free,driver_version",
-    "--format=csv,noheader,nounits",
-]
+_NVIDIA_FIELDS = "pci.bus_id,name,memory.total,memory.free,driver_version"
+NVIDIA_SMI_QUERY = ["nvidia-smi", f"--query-gpu={_NVIDIA_FIELDS},compute_cap", "--format=csv,noheader,nounits"]
+# Drivers older than ~510 do not know compute_cap.
+NVIDIA_SMI_QUERY_LEGACY = ["nvidia-smi", f"--query-gpu={_NVIDIA_FIELDS}", "--format=csv,noheader,nounits"]
 
 
 def _mib(value: str) -> int | None:
     try:
         return int(float(value)) * MiB
     except ValueError:  # "[N/A]" and friends
+        return None
+
+
+def _float(value: str) -> float | None:
+    try:
+        return float(value.strip())
+    except ValueError:
         return None
 
 
@@ -136,6 +142,7 @@ def parse_nvidia_smi(text: str) -> list[GpuInfo]:
         if len(row) < 5:
             continue
         bus_id, name, total, free, driver = (cell.strip() for cell in row[:5])
+        compute_capability = _float(row[5]) if len(row) > 5 else None
         gpus.append(
             GpuInfo(
                 vendor=GpuVendor.NVIDIA,
@@ -146,6 +153,7 @@ def parse_nvidia_smi(text: str) -> list[GpuInfo]:
                 driver=f"nvidia {driver}",
                 pci_slot=normalise_pci_slot(bus_id),
                 backends=(Backend.CUDA, Backend.VULKAN),
+                compute_capability=compute_capability,
             )
         )
     return gpus

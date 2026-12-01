@@ -12,6 +12,7 @@ import psutil
 
 from meitapo.hardware.probes import (
     NVIDIA_SMI_QUERY,
+    NVIDIA_SMI_QUERY_LEGACY,
     apple_chip_bandwidth_gbs,
     apple_gpu_working_set_bytes,
     merge_gpus,
@@ -140,7 +141,7 @@ def _detect_gpus(
         )
         return [apple_gpu], True
 
-    smi_output = run(NVIDIA_SMI_QUERY)
+    smi_output = run(NVIDIA_SMI_QUERY) or run(NVIDIA_SMI_QUERY_LEGACY)
     smi = parse_nvidia_smi(smi_output) if smi_output else []
     if os_name == "linux":
         lspci_output = run(["lspci", "-D", "-mm"])
