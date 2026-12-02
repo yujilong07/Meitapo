@@ -23,7 +23,7 @@
   }
 
   const toggle = (path: string) =>
-    save(folders.map((f) => (f.path === path ? { ...f, access: f.access === "read" ? "write" : "read" } : f)));
+    save(folders.map((f) => (f.path === path ? { ...f, access: f.access === "read" ? "auto" : "read" } : f)));
   const remove = (path: string) => save(folders.filter((f) => f.path !== path));
 </script>
 
@@ -37,7 +37,7 @@
       <Folder size={14} />
       <span class="name">{name(folder.path)}</span>
       <button class="access {folder.access}" title={t("ws.toggle")} onclick={() => toggle(folder.path)}>
-        {folder.access === "write" ? t("ws.write") : t("ws.read")}
+        {folder.access === "auto" ? t("ws.auto") : t("ws.read")}
       </button>
       <button class="icon-btn remove" title={t("ws.remove")} onclick={() => remove(folder.path)}><X size={13} /></button>
     </div>
@@ -96,7 +96,7 @@
     white-space: nowrap;
   }
 
-  .access.write {
+  .access.auto {
     background: color-mix(in srgb, var(--warn) 18%, transparent);
     color: var(--warn);
   }

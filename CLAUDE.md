@@ -28,6 +28,12 @@ Read README.md first (goal, layout, roadmap).
   English sentences, for anything the UI shows.
 - The local API is a security boundary (it will edit files): 127.0.0.1 only,
   session token on every request, Host and Origin checks, strict CSP.
+- File access follows Claude Code's model, see `agent/workspace.py`: the model
+  names any path; reads outside trusted folders ask (once/always), every write
+  is a diff the user approves (unless the folder is trusted "auto"), every
+  command is approved, secrets and Meitapo's own data are never reachable.
+- System prompts for small models: short, action-oriented, name the reply
+  language; nothing that changes mid-chat (it would break the prompt cache).
 - Child processes are started via `engines/server.py`'s spawner thread so
   PR_SET_PDEATHSIG does not fire when a worker thread ends.
 - Model data lives in `src/meitapo/catalog/models.toml`, not in code. Model

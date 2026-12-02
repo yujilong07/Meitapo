@@ -13,6 +13,7 @@ import secrets
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
@@ -64,7 +65,7 @@ class WorkspacesRequest(BaseModel):
 
 
 class DecisionRequest(BaseModel):
-    approve: bool
+    decision: Literal["approve", "reject", "always"]
 
 
 def new_token() -> str:
@@ -127,6 +128,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             checked.append(Workspace(path=str(path.resolve()), access=ws.access))
         settings = load_settings(ctx.settings_path).model_copy(update={"workspaces": tuple(checked)})
         save_settings(settings, ctx.settings_path)
+        ctx.bus.publish("settings", settings=settings.model_dump(mode="json"))
         return settings.model_dump(mode="json")
 
     # -- model runtime ------------------------------------------------------------
@@ -177,7 +179,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.post("/api/chats/{chat_id}/tools/{call_id}")
     def decide(chat_id: str, call_id: str, req: DecisionRequest) -> dict:
         try:
-            ctx.chats.decide(chat_id, call_id, req.approve)
+            ctx.chats.decide(chat_id, call_id, req.decision)
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"ok": True}

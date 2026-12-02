@@ -66,6 +66,20 @@ export interface ChangeView {
   status: "pending" | "applied" | "rejected" | "undone";
 }
 
+export interface AccessView {
+  folder: string;
+  allow_always: boolean;
+  status: "pending" | "once" | "always" | "denied";
+}
+
+export interface CommandView {
+  command: string;
+  cwd: string;
+  status: "pending" | "running" | "done" | "rejected" | "timeout";
+  exit_code: number | null;
+  output: string;
+}
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -73,11 +87,13 @@ export interface ToolCall {
   status: "running" | "awaiting" | "done" | "error" | "rejected";
   output: string;
   change: ChangeView | null;
+  access: AccessView | null;
+  command: CommandView | null;
 }
 
 export interface Workspace {
   path: string;
-  access: "read" | "write";
+  access: "read" | "auto";
 }
 
 export interface Message {
@@ -119,4 +135,5 @@ export type AppEvent =
   | { type: "chats"; chats: ChatSummary[] }
   | { type: "chat"; chat: Chat }
   | { type: "delta"; chat_id: string; message_id: string; content: string; reasoning: string }
-  | { type: "message"; chat_id: string; message: Message };
+  | { type: "message"; chat_id: string; message: Message }
+  | { type: "settings"; settings: Settings };

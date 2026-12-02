@@ -1,27 +1,55 @@
-"""Folders the user has shared with the model, and the rules for paths in them.
+"""Where the model may look and write, and when the user must be asked.
 
-The model only ever names paths; this module decides what they mean. A path
-must resolve — after following every symlink — to somewhere inside a shared
-folder, and writing needs a folder shared for writing. Version-control
-internals are never written.
+The model names any path (absolute, ~/..., or relative to the home folder);
+this module turns it into a real path, following every symlink, and decides:
+
+    secrets (~/.ssh, keyrings, browser profiles...)  never
+    Meitapo's own data (settings, chats)             never written
+    outside the home folder                          read only, after asking
+    reading in a trusted folder                      at once
+    reading anywhere else in home                    after asking (once / always)
+    writing                                          a diff the user approves,
+                                                     or at once in a folder
+                                                     trusted with "auto" access
+    version-control internals (.git)                 never written
+
+"Trusted folders" are what the user granted with "always" (or added in the
+sidebar); they persist in settings.
 """
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
-Access = Literal["read", "write"]
+# "read": the model reads here without asking; changes still need approval.
+# "auto": changes here are applied without asking too (they can be undone).
+Access = Literal["read", "auto"]
 PROTECTED_PARTS = {".git", ".hg", ".svn"}
+# Relative to the home folder: credentials and private data the model never sees.
+SECRET_PLACES = (
+    ".ssh", ".gnupg", ".password-store", ".local/share/keyrings", ".pki", ".aws", ".azure", ".kube",
+    ".docker/config.json", ".netrc", ".git-credentials", ".mozilla", ".thunderbird", ".config/google-chrome",
+    ".config/chromium", ".config/BraveSoftware", ".config/vivaldi", ".config/Signal", ".config/discord",
+    ".local/share/TelegramDesktop", ".var/app",
+)  # fmt: skip
 
 
 class Workspace(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    """A trusted folder."""
 
-    path: str  # absolute, as the user picked it
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    path: str  # absolute
     access: Access = "read"
+
+    @field_validator("access", mode="before")
+    @classmethod
+    def _old_values(cls, value: object) -> object:
+        return "read" if value == "write" else value  # settings from before "auto" existed
 
     @property
     def root(self) -> Path:
@@ -29,64 +57,70 @@ class Workspace(BaseModel):
 
 
 class PathError(ValueError):
-    """The model asked for a path it may not use (shown to the model as the tool result)."""
+    """The model asked for a path it may never use (shown to the model as the tool result)."""
 
 
-def names(workspaces: tuple[Workspace, ...]) -> dict[str, Workspace]:
-    """Short names the model uses: the folder name, made unique with a suffix."""
-    result: dict[str, Workspace] = {}
-    for ws in workspaces:
-        base = Path(ws.path).name or "root"
-        name, n = base, 2
-        while name in result:
-            name, n = f"{base}-{n}", n + 1
-        result[name] = ws
-    return result
+@dataclass(frozen=True)
+class AccessNeeded:
+    """Reading `folder` needs the user's permission first."""
+
+    folder: Path
+    allow_always: bool  # False for very broad folders (home, /): only "once"
 
 
-def resolve(workspaces: tuple[Workspace, ...], path: str, *, write: bool = False) -> tuple[Workspace, Path]:
-    """Map a model-given path to a real path inside a shared folder.
+@dataclass(frozen=True)
+class Policy:
+    home: Path
+    trusted: tuple[Workspace, ...] = ()
+    granted_once: frozenset[Path] = frozenset()  # folders allowed for this chat only
+    private: tuple[Path, ...] = ()  # e.g. Meitapo's own data folder: never written, never read
 
-    Accepted forms: "<folder name>/<relative path>", a path relative to the
-    only shared folder, or an absolute path inside a shared folder.
-    """
-    if not workspaces:
-        raise PathError("no folders are shared with you")
-    named = names(workspaces)
-    raw = path.strip().replace("\\", "/") or "."
-    candidate: Path | None = None
-    workspace: Workspace | None = None
-    if raw.startswith("/") or raw.startswith("~"):
-        target = Path(raw).expanduser().resolve()
-        for ws in workspaces:
-            if target == ws.root or target.is_relative_to(ws.root):
-                workspace, candidate = ws, target
-                break
-    else:
-        first, _, rest = raw.partition("/")
-        if first in named:
-            workspace, relative = named[first], rest or "."
-        elif len(workspaces) == 1:
-            workspace, relative = workspaces[0], raw
+    def locate(self, path: str) -> Path:
+        raw = path.strip() or "~"
+        if raw == "~" or raw.startswith("~/"):
+            candidate = self.home / raw[2:]
         else:
-            raise PathError(f"start the path with a shared folder name: {', '.join(named)}")
-        candidate = (workspace.root / relative).resolve()
-        if not (candidate == workspace.root or candidate.is_relative_to(workspace.root)):
-            candidate = None
-    if candidate is None or workspace is None:
-        raise PathError(f"{path!r} is outside the shared folders")
-    if write:
-        if workspace.access != "write":
-            raise PathError(f"{display(workspaces, candidate)} is in a read-only folder")
-        if PROTECTED_PARTS & set(candidate.relative_to(workspace.root).parts):
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = self.home / candidate
+        real = candidate.resolve()
+        if self._secret(real):
+            raise PathError(f"{path} holds private credentials; it is never accessible")
+        for private in self.private:
+            if real == private or real.is_relative_to(private):
+                raise PathError(f"{path} belongs to Meitapo itself")
+        return real
+
+    def check_read(self, real: Path) -> AccessNeeded | None:
+        if self._trusted(real) is not None or any(_inside(real, g) for g in self.granted_once):
+            return None
+        folder = real if real.is_dir() else real.parent
+        broad = folder == self.home or folder == Path(folder.anchor) or not _inside(folder, self.home)
+        return AccessNeeded(folder=folder, allow_always=not broad)
+
+    def check_write(self, real: Path) -> bool:
+        """Raise if writing here is never allowed; return True if it may skip approval."""
+        if not _inside(real, self.home) or real == self.home:
+            raise PathError("files can only be written inside the home folder")
+        if PROTECTED_PARTS & set(real.relative_to(self.home).parts):
             raise PathError("version-control internals cannot be changed")
-    return workspace, candidate
+        trusted = self._trusted(real)
+        return trusted is not None and trusted.access == "auto"
+
+    def show(self, real: Path) -> str:
+        """How a path is shown to the model and the user."""
+        if _inside(real, self.home):
+            rest = real.relative_to(self.home)
+            return "~" if not rest.parts else f"~/{rest.as_posix()}"
+        return str(real)
+
+    def _trusted(self, real: Path) -> Workspace | None:
+        matches = [ws for ws in self.trusted if _inside(real, ws.root)]
+        return max(matches, key=lambda ws: len(ws.root.parts), default=None)  # the most specific
+
+    def _secret(self, real: Path) -> bool:
+        return any(_inside(real, (self.home / place).resolve()) for place in SECRET_PLACES)
 
 
-def display(workspaces: tuple[Workspace, ...], path: Path) -> str:
-    """How a real path is shown to the model and the user: <folder name>/<relative>."""
-    for name, ws in names(workspaces).items():
-        if path == ws.root or path.is_relative_to(ws.root):
-            relative = path.relative_to(ws.root)
-            return str(PurePosixPath(name, *relative.parts))
-    return str(path)
+def _inside(path: Path, folder: Path) -> bool:
+    return path == folder or path.is_relative_to(folder)

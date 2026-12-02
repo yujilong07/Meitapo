@@ -1,27 +1,35 @@
-"""Tools the model can call on the shared folders.
+"""Tools the model can call: files anywhere the policy allows, and commands.
 
-Reading tools run at once. Writing tools only produce a proposed change
-(a diff) that waits for the user's approval. Every result is plain text for
-the model, kept short: a slow CPU reads ~15 tokens a second, so a whole
-large file in the context would cost minutes.
+A tool either answers at once, or says what it needs from the user first:
+    AccessNeeded   reading a folder that is not trusted yet
+    a Change       writing a file (a diff to approve)
+    a Command      running a shell command
+Results are plain text, kept short: a slow CPU reads ~15 tokens a second,
+so a whole large file in the context would cost minutes.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
+import platform
+import signal
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from meitapo.agent.changes import Change, ChangeLog
-from meitapo.agent.workspace import PathError, Workspace, display, names, resolve
+from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
 MAX_FILE_BYTES = 1_000_000
 READ_LINES = 300
 LIST_LIMIT = 200
 MATCH_LIMIT = 50
+FIND_LIMIT = 100
+OUTPUT_LIMIT = 4000  # characters of command output the model sees (the end, where errors are)
+COMMAND_TIMEOUT = 120
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
-WRITE_TOOLS = {"write_file", "edit_file"}
 
 
 def _fn(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -35,7 +43,7 @@ def _fn(name: str, description: str, properties: dict, required: list[str]) -> d
     }
 
 
-_PATH = {"type": "string", "description": "<folder>/<relative path>"}
+_PATH = {"type": "string", "description": "absolute path or ~/..."}
 TOOL_SPECS = [
     _fn("list_dir", "List files and folders.", {"path": _PATH}, ["path"]),
     _fn(
@@ -45,6 +53,12 @@ TOOL_SPECS = [
         ["path"],
     ),
     _fn(
+        "find_files",
+        "Find files by name pattern, e.g. *.py or **/test_*.py, under a folder.",
+        {"pattern": {"type": "string"}, "path": _PATH},
+        ["pattern", "path"],
+    ),
+    _fn(
         "search_files",
         "Find lines containing a text (case-insensitive) in files under a folder.",
         {"text": {"type": "string"}, "path": _PATH},
@@ -52,49 +66,80 @@ TOOL_SPECS = [
     ),
     _fn(
         "write_file",
-        "Create a file or replace its whole content. The user must approve.",
+        "Create a file (and its folders) or replace its whole content.",
         {"path": _PATH, "content": {"type": "string"}},
         ["path", "content"],
     ),
     _fn(
         "edit_file",
-        "Replace one exact, unique piece of text in a file. The user must approve.",
+        "Replace one exact, unique piece of text in a file.",
         {"path": _PATH, "old_text": {"type": "string"}, "new_text": {"type": "string"}},
         ["path", "old_text", "new_text"],
+    ),
+    _fn(
+        "run_command",
+        "Run a shell command (bash) in a folder and get its output, e.g. to run a script or tests.",
+        {"command": {"type": "string"}, "cwd": _PATH},
+        ["command", "cwd"],
     ),
 ]
 
 
-def system_prompt(workspaces: tuple[Workspace, ...]) -> str:
-    """Kept short and action-oriented: small models echo rule-like sentences
+LANGUAGES = {
+    "uk": "Ukrainian", "en": "English", "pl": "Polish", "de": "German", "fr": "French", "es": "Spanish",
+    "it": "Italian", "pt": "Portuguese", "cs": "Czech", "ro": "Romanian", "nl": "Dutch", "tr": "Turkish",
+}  # fmt: skip
+
+
+def system_language() -> str | None:
+    """The desktop's language, e.g. "Ukrainian" for uk_UA.UTF-8."""
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        code = os.environ.get(var, "").split("_")[0].split(".")[0].lower()
+        if code in LANGUAGES:
+            return LANGUAGES[code]
+    return None
+
+
+def system_prompt(policy: Policy, language: str | None = None) -> str:
+    """Short and action-oriented: small models echo rule-like sentences
     instead of following them (measured with Qwen3 1.7B)."""
-    named = names(workspaces)
-    folders = "\n".join(
-        f"- {name}/ ({'read and write' if ws.access == 'write' else 'read only'})" for name, ws in named.items()
-    )
-    example = f"{next(iter(named))}/notes.txt"
+    # Nothing that changes during a chat (like granted folders) goes in here:
+    # the prompt is the start of every request, and the prompt cache keys on it.
     return (
-        "You are Meitapo, a helpful assistant on the user's own computer. "
-        "You have tools for the files in these folders:\n"
-        f"{folders}\n"
-        f"Every path starts with the folder name, for example {example}. "
-        "When the user asks about files, call read_file, list_dir or search_files and answer from what you read. "
-        "When the user asks to change a file, call read_file first, then edit_file (or write_file for a new file). "
-        "The user sees each change and approves it; after that, tell them briefly what you changed. "
-        "Reply in the user's language."
+        "You are Meitapo, a helpful assistant running on the user's own computer "
+        f"({platform.system()}), with tools to work with their files and run commands.\n"
+        f"The user's home folder is {policy.home} (also written ~).\n"
+        "When the user mentions a file or folder, use the tools on it directly with its full path. "
+        "To create a script or any file, call write_file with the full path. To change a file, call "
+        "read_file, then edit_file. To run something, call run_command. "
+        "The app asks the user to approve changes and commands, so just call the tool; "
+        "after it is done, tell the user briefly what you did. "
+        # Small models ignore "the user's language"; naming it works (Qwen3 1.7B answered
+        # Ukrainian requests in English before).
+        + (f"Reply in {language} unless the user writes in another language." if language else "Reply in the user's language.")
     )
+
+
+@dataclass(frozen=True)
+class Command:
+    command: str
+    cwd: Path
+    shown_cwd: str
 
 
 @dataclass
 class ToolResult:
-    output: str  # what the model reads next
-    change: Change | None = None  # a proposed write, waiting for approval
+    output: str = ""  # what the model reads next
+    change: Change | None = None  # a write waiting for approval
+    applied: bool = False  # the change was applied at once (folder trusted with "auto")
+    access: AccessNeeded | None = None  # a folder the user must allow first
+    command: Command | None = None  # a command waiting for approval
     failed: bool = False
 
 
 class Toolbox:
-    def __init__(self, workspaces: tuple[Workspace, ...], changes: ChangeLog, chat_id: str) -> None:
-        self.workspaces = workspaces
+    def __init__(self, policy: Policy, changes: ChangeLog, chat_id: str) -> None:
+        self.policy = policy
         self.changes = changes
         self.chat_id = chat_id
 
@@ -110,42 +155,63 @@ class Toolbox:
         except (PathError, ValueError, TypeError, OSError) as exc:
             return ToolResult(f"Error: {exc}", failed=True)
 
+    def _readable(self, path: str) -> Path | ToolResult:
+        real = self.policy.locate(path)
+        needed = self.policy.check_read(real)
+        return ToolResult(access=needed) if needed else real
+
     # -- reading ----------------------------------------------------------------
 
-    def _list_dir(self, path: str = ".") -> ToolResult:
-        _, target = resolve(self.workspaces, path)
+    def _list_dir(self, path: str = "~") -> ToolResult:
+        target = self._readable(path)
+        if isinstance(target, ToolResult):
+            return target
         if not target.is_dir():
             raise ValueError(f"{path} is not a folder")
         entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-        lines = []
-        for entry in entries[:LIST_LIMIT]:
-            if entry.is_dir():
-                lines.append(f"{entry.name}/")
-            else:
-                lines.append(f"{entry.name}  ({_size(entry)})")
+        lines = [f"{e.name}/" if e.is_dir() else f"{e.name}  ({_size(e)})" for e in entries[:LIST_LIMIT]]
         more = f"\n… and {len(entries) - LIST_LIMIT} more" if len(entries) > LIST_LIMIT else ""
-        header = display(self.workspaces, target) + "/"
-        return ToolResult(f"{header}\n" + ("\n".join(lines) or "(empty)") + more)
+        return ToolResult(f"{self.policy.show(target)}/\n" + ("\n".join(lines) or "(empty)") + more)
 
     def _read_file(self, path: str, start_line: int = 1) -> ToolResult:
-        _, target = resolve(self.workspaces, path)
-        text = _text(target)
-        lines = text.splitlines()
+        target = self._readable(path)
+        if isinstance(target, ToolResult):
+            return target
+        lines = _text(target).splitlines()
         start = max(1, int(start_line))
         chunk = lines[start - 1 : start - 1 + READ_LINES]
         end = start + len(chunk) - 1
-        header = f"{display(self.workspaces, target)} — lines {start}-{end} of {len(lines)}"
+        header = f"{self.policy.show(target)} — lines {start}-{end} of {len(lines)}"
         more = f"\n[more: read_file with start_line={end + 1}]" if end < len(lines) else ""
         return ToolResult(header + "\n" + "\n".join(chunk) + more)
 
-    def _search_files(self, text: str, path: str = ".") -> ToolResult:
-        _, root = resolve(self.workspaces, path)
+    def _find_files(self, pattern: str, path: str = "~") -> ToolResult:
+        root = self._readable(path)
+        if isinstance(root, ToolResult):
+            return root
+        name_only = "/" not in pattern.replace("**/", "")
+        found: list[str] = []
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+            for file in sorted(files):
+                full = Path(folder) / file
+                relative = full.relative_to(root).as_posix()
+                if fnmatch.fnmatch(file if name_only else relative, pattern.replace("**/", "") if name_only else pattern):
+                    found.append(self.policy.show(full))
+                    if len(found) >= FIND_LIMIT:
+                        return ToolResult("\n".join(found) + f"\n[stopped at {FIND_LIMIT} files]")
+        return ToolResult("\n".join(found) or "no files found")
+
+    def _search_files(self, text: str, path: str = "~") -> ToolResult:
+        root = self._readable(path)
+        if isinstance(root, ToolResult):
+            return root
         needle = text.lower()
         if not needle:
             raise ValueError("empty search text")
         matches: list[str] = []
         for folder, dirs, files in os.walk(root):
-            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
             for file in sorted(files):
                 full = Path(folder) / file
                 try:
@@ -154,48 +220,94 @@ class Toolbox:
                     continue  # binary or too big
                 for number, line in enumerate(content.splitlines(), 1):
                     if needle in line.lower():
-                        matches.append(f"{display(self.workspaces, full)}:{number}: {line.strip()[:200]}")
+                        matches.append(f"{self.policy.show(full)}:{number}: {line.strip()[:200]}")
                         if len(matches) >= MATCH_LIMIT:
                             return ToolResult("\n".join(matches) + f"\n[stopped at {MATCH_LIMIT} matches]")
         return ToolResult("\n".join(matches) or "no matches")
 
-    # -- writing (proposals) ------------------------------------------------------------
+    # -- writing and commands (need the user) -----------------------------------------
 
     def _write_file(self, path: str, content: str) -> ToolResult:
-        _, target = resolve(self.workspaces, path, write=True)
+        target = self.policy.locate(path)
+        auto = self.policy.check_write(target)
         if target.is_dir():
             raise ValueError(f"{path} is a folder")
         if target.exists():
             _text(target)  # refuse to overwrite binary or huge files
-        return self._propose(target, content)
+        return self._propose(target, content, auto)
 
     def _edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
-        _, target = resolve(self.workspaces, path, write=True)
+        target = self.policy.locate(path)
+        auto = self.policy.check_write(target)
         current = _text(target)
         count = current.count(old_text) if old_text else 0
         if count != 1:
             found = "not found" if count == 0 else f"found {count} times; include more surrounding text"
             raise ValueError(f"old_text must appear exactly once in {path}: {found}")
-        return self._propose(target, current.replace(old_text, new_text, 1))
+        return self._propose(target, current.replace(old_text, new_text, 1), auto)
 
-    def _propose(self, target: Path, after: str) -> ToolResult:
-        change = self.changes.propose(self.chat_id, target, display(self.workspaces, target), after)
+    def _propose(self, target: Path, after: str, auto: bool) -> ToolResult:
+        change = self.changes.propose(self.chat_id, target, self.policy.show(target), after)
         if change.before == after:
             self.changes.reject(change.id)
             return ToolResult("No change: the file already has this content.")
-        return ToolResult("Waiting for the user's approval.", change=change)
+        if auto:
+            change = self.changes.apply(change.id)
+            return ToolResult(applied_message(change), change=change, applied=True)
+        return ToolResult(change=change)
+
+    def _run_command(self, command: str, cwd: str = "~") -> ToolResult:
+        if not command.strip():
+            raise ValueError("empty command")
+        folder = self.policy.locate(cwd)
+        if not folder.is_dir():
+            raise ValueError(f"{cwd} is not a folder")
+        return ToolResult(command=Command(command=command, cwd=folder, shown_cwd=self.policy.show(folder)))
+
+
+def applied_message(change: Change) -> str:
+    summary = change.summary()
+    verb = "Created" if summary["new_file"] else "Changed"
+    return f"{verb} {change.shown_path} (+{summary['added']} -{summary['removed']} lines)."
+
+
+def run_command(command: Command, timeout: float = COMMAND_TIMEOUT) -> tuple[int | None, str]:
+    """Run an approved command; returns (exit code or None on timeout, output tail)."""
+    process = subprocess.Popen(
+        ["bash", "-lc", command.command] if os.name == "posix" else command.command,
+        cwd=command.cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        start_new_session=os.name == "posix",
+        shell=os.name != "posix",
+    )
+    try:
+        out, _ = process.communicate(timeout=timeout)
+        code: int | None = process.returncode
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+        out, _ = process.communicate()
+        code = None
+    text = out.decode(errors="replace")
+    if len(text) > OUTPUT_LIMIT:
+        text = "[… earlier output cut]\n" + text[-OUTPUT_LIMIT:]
+    return code, text
 
 
 def _size(path: Path) -> str:
     try:
-        n = path.stat().st_size
+        n = float(path.stat().st_size)
     except OSError:
         return "?"
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
+    for unit in ("B", "KB", "MB"):
+        if n < 1024:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
-    return f"{n} B"
+    return f"{n:.1f} GB"
 
 
 def _text(path: Path) -> str:

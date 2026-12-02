@@ -51,6 +51,9 @@ function handle(event: AppEvent): void {
     case "chats":
       app.chats = event.chats;
       break;
+    case "settings":
+      app.settings = event.settings;
+      break;
     case "chat":
       if (app.current?.id === event.chat.id) app.current = event.chat;
       break;
@@ -116,8 +119,8 @@ export async function retry(): Promise<void> {
   await post("/runtime/retry");
 }
 
-export async function decide(callId: string, approve: boolean): Promise<void> {
-  if (app.current) await post(`/chats/${app.current.id}/tools/${callId}`, { approve });
+export async function decide(callId: string, decision: "approve" | "reject" | "always"): Promise<void> {
+  if (app.current) await post(`/chats/${app.current.id}/tools/${callId}`, { decision });
 }
 
 export async function undoChange(changeId: string): Promise<void> {

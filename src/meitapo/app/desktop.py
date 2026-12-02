@@ -22,7 +22,10 @@ from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import AppContext, create_app, new_token
 from meitapo.engines.server import DEFAULT_HOST, free_port
-from meitapo.settings import load_settings
+from meitapo.agent.tools import system_language
+from meitapo.agent.workspace import Policy, Workspace
+from meitapo.paths import data_dir
+from meitapo.settings import load_settings, save_settings
 
 STATIC_DIR = Path(__file__).parent / "static"
 # Present only in a source checkout: <repo>/frontend
@@ -54,7 +57,13 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     ensure_interface()
     bus = EventBus()
     runtime = ModelRuntime(bus)
-    chats = ChatService(bus, lambda: runtime.base_url, workspaces=lambda: load_settings().workspaces)
+    chats = ChatService(
+        bus,
+        lambda: runtime.base_url,
+        policy=_policy,
+        trust=lambda folder: _trust(bus, folder),
+        language=system_language(),
+    )
     port = port or free_port()
     token = new_token()
     app = create_app(AppContext(bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR))
@@ -85,6 +94,20 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         server.should_exit = True
         thread.join(timeout=5)
     return 0
+
+
+def _policy() -> Policy:
+    return Policy(home=Path.home().resolve(), trusted=load_settings().workspaces, private=(data_dir().resolve(),))
+
+
+def _trust(bus: EventBus, folder: Path) -> None:
+    """The user allowed a folder "always": remember it as trusted."""
+    settings = load_settings()
+    if any(Path(ws.path).resolve() == folder for ws in settings.workspaces):
+        return
+    settings = settings.model_copy(update={"workspaces": (*settings.workspaces, Workspace(path=str(folder)))})
+    save_settings(settings)
+    bus.publish("settings", settings=settings.model_dump(mode="json"))
 
 
 def _open_window(url: str, *, debug: bool) -> None:

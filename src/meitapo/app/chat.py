@@ -11,7 +11,8 @@ One user message can take several model calls:
     model answers ──► calls tools? ──no──► done
                           │yes
                           ▼
-         read tools run; write tools wait for the user's approval
+    reads in trusted folders run at once; other reads ask for folder access,
+    writes show a diff, commands show the command — each waits for the user
                           │
                           └──► results appended ──► model continues
 """
@@ -23,6 +24,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -30,8 +32,8 @@ import httpx
 from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import ChangeError, ChangeLog
-from meitapo.agent.tools import TOOL_SPECS, Toolbox, system_prompt
-from meitapo.agent.workspace import Workspace
+from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, run_command, system_prompt
+from meitapo.agent.workspace import Policy
 from meitapo.app.events import EventBus
 from meitapo.paths import data_dir
 
@@ -69,6 +71,22 @@ class ChangeView(BaseModel):
     status: Literal["pending", "applied", "rejected", "undone"]
 
 
+class AccessView(BaseModel):
+    """A folder the model wants to read."""
+
+    folder: str
+    allow_always: bool
+    status: Literal["pending", "once", "always", "denied"] = "pending"
+
+
+class CommandView(BaseModel):
+    command: str
+    cwd: str
+    status: Literal["pending", "running", "done", "rejected", "timeout"] = "pending"
+    exit_code: int | None = None
+    output: str = ""
+
+
 class ToolCall(BaseModel):
     id: str
     name: str
@@ -76,6 +94,11 @@ class ToolCall(BaseModel):
     status: Literal["running", "awaiting", "done", "error", "rejected"] = "running"
     output: str = ""  # what the model reads as the result
     change: ChangeView | None = None
+    access: AccessView | None = None
+    command: CommandView | None = None
+
+
+Decision = Literal["approve", "reject", "always"]
 
 
 class Message(BaseModel):
@@ -105,10 +128,11 @@ class ChatError(RuntimeError):
     pass
 
 
-def history(chat: Chat, workspaces: tuple[Workspace, ...]) -> list[dict]:
-    """The conversation in OpenAI format. Pure function of the stored chat, so
-    the same chat always produces the same prefix (and hits the cache)."""
-    out: list[dict] = [{"role": "system", "content": system_prompt(workspaces)}] if workspaces else []
+def history(chat: Chat, policy: Policy | None, language: str | None = None) -> list[dict]:
+    """The conversation in OpenAI format. Pure function of the stored chat
+    (the system prompt names only the home folder, never grants that change
+    mid-chat), so the same chat always produces the same prefix and hits the cache."""
+    out: list[dict] = [{"role": "system", "content": system_prompt(policy, language)}] if policy else []
     for m in chat.messages:
         if m.role == "user":
             out.append({"role": "user", "content": m.content})
@@ -133,18 +157,23 @@ class ChatService:
         base_url: Callable[[], str | None],
         root: Path | None = None,
         client_factory: Callable[[], httpx.AsyncClient] | None = None,
-        workspaces: Callable[[], tuple[Workspace, ...]] = lambda: (),
+        policy: Callable[[], Policy] | None = None,
+        trust: Callable[[Path], None] = lambda folder: None,
+        language: str | None = None,
         changes: ChangeLog | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
         self.root = root or data_dir() / "chats"
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None)))
-        self._workspaces = workspaces
+        self._policy = policy  # None: no tools at all
+        self._trust = trust  # remember a folder the user allowed "always"
+        self._language = language  # the language answers should be in
+        self._granted: dict[str, set[Path]] = {}  # chat id -> folders allowed once
         self.changes = changes or ChangeLog()
         self._chats: dict[str, Chat] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._approvals: dict[str, asyncio.Future[bool]] = {}  # tool call id -> user's decision
+        self._approvals: dict[str, asyncio.Future[Decision]] = {}  # tool call id -> user's decision
         self._load()
 
     # -- storage --------------------------------------------------------------
@@ -226,12 +255,12 @@ class ChatService:
         if task and not task.done():
             task.cancel()
 
-    def decide(self, chat_id: str, call_id: str, approve: bool) -> None:
-        """The user's answer to a proposed file change."""
+    def decide(self, chat_id: str, call_id: str, decision: Decision) -> None:
+        """The user's answer to a request: folder access, a file change, a command."""
         future = self._approvals.get(call_id)
         if future is None or future.done():
-            raise ChatError("this change is not waiting for a decision")
-        future.set_result(approve)
+            raise ChatError("this is not waiting for a decision")
+        future.set_result(decision)
 
     def undo(self, chat_id: str, change_id: str) -> None:
         chat = self.get(chat_id)
@@ -269,15 +298,15 @@ class ChatService:
             self.bus.publish("chats", chats=self.list())
 
     async def _stream(self, chat: Chat, answer: Message, thinking: bool) -> None:
-        workspaces = self._workspaces()
+        policy = self._policy_for(chat.id)
         payload: dict = {
-            "messages": history(chat, workspaces),
+            "messages": history(chat, policy, self._language),
             "stream": True,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": thinking},
             "stream_options": {"include_usage": True},
         }
-        if workspaces:
+        if policy:
             payload["tools"] = TOOL_SPECS
         pending_content: list[str] = []
         pending_reasoning: list[str] = []
@@ -350,47 +379,98 @@ class ChatService:
             self._save(chat)
             self._publish_message(chat, answer)
 
+    def _policy_for(self, chat_id: str) -> Policy | None:
+        if self._policy is None:
+            return None
+        return replace(self._policy(), granted_once=frozenset(self._granted.get(chat_id, ())))
+
+    async def _ask(self, chat: Chat, answer: Message, call: ToolCall) -> Decision:
+        """Show the request in the chat and wait for the user's decision."""
+        call.status = "awaiting"
+        self._save(chat)
+        self._publish_message(chat, answer)
+        future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
+        self._approvals[call.id] = future
+        try:
+            return await future
+        finally:
+            self._approvals.pop(call.id, None)
+
+    def _finish(self, chat: Chat, answer: Message, call: ToolCall, status: str, output: str) -> None:
+        call.status, call.output = status, output  # type: ignore[assignment]
+        self._save(chat)
+        self._publish_message(chat, answer)
+
     async def _run_tools(self, chat: Chat, answer: Message) -> None:
-        toolbox = Toolbox(self._workspaces(), self.changes, chat.id)
         for call in answer.tool_calls:
-            result = await asyncio.to_thread(toolbox.run, call.name, call.arguments)
-            if result.change is None:
-                call.output = result.output
-                call.status = "error" if result.failed else "done"
-                self._publish_message(chat, answer)
-                continue
-            change = result.change
-            call.status = "awaiting"
-            call.change = _view(change)
-            self._save(chat)
-            self._publish_message(chat, answer)
-            future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-            self._approvals[call.id] = future
             try:
-                approved = await future
+                await self._run_tool(chat, answer, call)
             except asyncio.CancelledError:
-                self.changes.reject(change.id)
-                call.status, call.output = "rejected", "The user stopped the task."
-                call.change = _view(self.changes.get(change.id))
-                self._save(chat)
-                self._publish_message(chat, answer)
+                if call.change and call.change.status == "pending":
+                    self.changes.reject(call.change.id)
+                    call.change = _view(self.changes.get(call.change.id))
+                if call.access and call.access.status == "pending":
+                    call.access = call.access.model_copy(update={"status": "denied"})
+                if call.command and call.command.status == "pending":
+                    call.command = call.command.model_copy(update={"status": "rejected"})
+                self._finish(chat, answer, call, "rejected", "The user stopped the task.")
                 raise
-            finally:
-                self._approvals.pop(call.id, None)
-            if approved:
-                try:
-                    applied = await asyncio.to_thread(self.changes.apply, change.id)
-                    summary = applied.summary()
-                    call.status = "done"
-                    call.output = f"Applied to {applied.shown_path} (+{summary['added']} -{summary['removed']} lines)."
-                except ChangeError as exc:
-                    call.status, call.output = "error", f"Error: {exc}"
+
+    async def _run_tool(self, chat: Chat, answer: Message, call: ToolCall) -> None:
+        while True:
+            policy = self._policy_for(chat.id)
+            assert policy is not None
+            toolbox = Toolbox(policy, self.changes, chat.id)
+            result = await asyncio.to_thread(toolbox.run, call.name, call.arguments)
+            if result.access is None:
+                break
+            folder = result.access.folder
+            call.access = AccessView(folder=policy.show(folder), allow_always=result.access.allow_always)
+            decision = await self._ask(chat, answer, call)
+            if decision == "reject":
+                call.access = call.access.model_copy(update={"status": "denied"})
+                return self._finish(chat, answer, call, "rejected", f"The user did not allow access to {call.access.folder}.")
+            self._granted.setdefault(chat.id, set()).add(folder)  # "always" covers this chat too
+            if decision == "always" and result.access.allow_always:
+                self._trust(folder)
+                call.access = call.access.model_copy(update={"status": "always"})
             else:
-                self.changes.reject(change.id)
-                call.status, call.output = "rejected", "The user rejected this change."
-            call.change = _view(self.changes.get(change.id))
-            self._save(chat)
+                call.access = call.access.model_copy(update={"status": "once"})
+            call.status = "running"
             self._publish_message(chat, answer)
+
+        if result.change is not None:
+            call.change = _view(result.change)
+            if result.applied:
+                return self._finish(chat, answer, call, "done", result.output)
+            if await self._ask(chat, answer, call) == "reject":
+                self.changes.reject(result.change.id)
+                call.change = _view(self.changes.get(result.change.id))
+                return self._finish(chat, answer, call, "rejected", "The user rejected this change.")
+            try:
+                applied = await asyncio.to_thread(self.changes.apply, result.change.id)
+                call.change = _view(applied)
+                return self._finish(chat, answer, call, "done", applied_message(applied))
+            except ChangeError as exc:
+                call.change = _view(self.changes.get(result.change.id))
+                return self._finish(chat, answer, call, "error", f"Error: {exc}")
+
+        if result.command is not None:
+            command = result.command
+            call.command = CommandView(command=command.command, cwd=command.shown_cwd)
+            if await self._ask(chat, answer, call) == "reject":
+                call.command = call.command.model_copy(update={"status": "rejected"})
+                return self._finish(chat, answer, call, "rejected", "The user did not allow this command.")
+            call.status = "running"
+            call.command = call.command.model_copy(update={"status": "running"})
+            self._publish_message(chat, answer)
+            code, output = await asyncio.to_thread(run_command, command)
+            status = "timeout" if code is None else "done"
+            call.command = call.command.model_copy(update={"status": status, "exit_code": code, "output": output})
+            summary = "timed out and was stopped" if code is None else f"exit code {code}"
+            return self._finish(chat, answer, call, "done" if code == 0 else "error", f"[{summary}]\n{output}")
+
+        self._finish(chat, answer, call, "error" if result.failed else "done", result.output)
 
     # -- events ---------------------------------------------------------------------
 
