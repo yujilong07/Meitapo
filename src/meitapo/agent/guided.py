@@ -70,8 +70,25 @@ _CREATE = re.compile(
 _PLACE = re.compile(r"[/~]|\.\w{1,5}\b|файл|тек|папк|каталог|директор|\bfile|\bfolder|\bdirectory", re.IGNORECASE)
 
 
+# Asked to repair what exists: then it is never a new project, whatever verbs it has
+# ("make test fails" has "make" and a folder).
+_REPAIR = re.compile(
+    r"виправ|полагод|відремонт|не працю|не проход|не компіл|не запуска|не збира|помилк|падає|зламал"
+    r"|\b(?:fix|repair|debug|broken|fails?|failing|failed|errors?|crash\w*|bug\w*|doesn't work|does not work)\b",
+    re.IGNORECASE,
+)
+_PATH = re.compile(r"(?:~|/)[^\s'\"`,;:()]*[^\s'\"`,;:().!?]")
+
+
 def wants_new_files(request: str) -> bool:
-    return bool(_CREATE.search(request) and _PLACE.search(request))
+    """A request to create something new, from its words alone. The caller also checks
+    the disk: a request that names an existing folder of code is about that code."""
+    return bool(_CREATE.search(request) and _PLACE.search(request) and not _REPAIR.search(request))
+
+
+def named_paths(request: str) -> list[str]:
+    """Paths the request names (`~/x/y`, `/x/y`), in order."""
+    return list(dict.fromkeys(m.group(0) for m in _PATH.finditer(request)))
 
 
 @dataclass(frozen=True)
@@ -168,10 +185,12 @@ async def verify_plan(
         [
             {
                 "role": "system",
-                "content": "You tell how a project is started. Answer with start — the shell command a user "
-                "runs in the project folder to start the program (for a web app or API, the command that "
-                "starts its server; empty if there is nothing to run, e.g. a library) — and kind: server (a "
-                "web app or API), program (runs and exits, or reads input) or library.",
+                "content": "You tell how to check that a project does what the request asks. Answer with "
+                "start — the shell command, run in the project folder, that shows it: the test or command the "
+                "request names, if it names one; otherwise the command a user runs to start the program (for "
+                "a web app or API, the one that starts its server; empty if there is nothing to run, e.g. a "
+                "library) — and kind: server (a web app or API), program (runs and exits, or reads input) or "
+                "library.",
             },
             {
                 "role": "user",
@@ -579,6 +598,7 @@ async def think_fix(
     files: dict[str, str],
     language: str | None,
     facts: str = "",
+    tried: tuple[str, ...] = (),  # earlier attempts in this check and how they ended
 ) -> Remedy:
     """Ask the model to explain the failure and choose one action. `cause` comes first in
     the answer on purpose: the model has to work out the problem before picking a fix.
@@ -605,7 +625,12 @@ async def think_fix(
             {
                 "role": "user",
                 "content": f"Task: {request}\nCommand: {command}\nOutput:\n{output[-3000:]}\n\n{facts}"
-                f"Project files:\n{evidence(f'{command} {output}', files)}",
+                + (
+                    "Already tried in this check (do not repeat these):\n" + "\n".join(f"- {t}" for t in tried) + "\n\n"
+                    if tried
+                    else ""
+                )
+                + f"Project files:\n{evidence(f'{command} {output}', files)}",
             },
         ],
         max_tokens=3000,

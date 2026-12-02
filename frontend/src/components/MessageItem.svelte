@@ -5,7 +5,7 @@
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import Copy from "@lucide/svelte/icons/copy";
   import { speed, tokens } from "../lib/format";
-  import { t, tf } from "../lib/i18n";
+  import { t, tf, tx } from "../lib/i18n";
   import { renderMarkdown } from "../lib/markdown";
   import { send } from "../lib/store.svelte";
   import type { Message } from "../lib/types";
@@ -38,10 +38,45 @@
 </script>
 
 {#if message.role === "note" && message.kind === "diagnosis"}
+  {@const d = message.detail ?? {}}
   <div class="diagnosis">
-    <strong>{t("message.diagnosis")}:</strong>
-    {#if message.content}{message.content}{:else if streaming}<span class="pending">{t("message.diagnosis.live")}</span>{:else}{t("message.diagnosis.none")}{/if}
+    <div>
+      <strong>{t("message.diagnosis")}</strong>
+      {#if d.round}<span class="faint">· {tf("message.diagnosis.round", d)}</span>{/if}
+    </div>
+    <div>
+      {#if message.content}{message.content}{:else if streaming}<span class="pending">{t("message.diagnosis.live")}</span>{:else}{t("message.diagnosis.none")}{/if}
+    </div>
+    {#if d.action}
+      <div><strong>{t("message.diagnosis.action")}:</strong> {tf(`message.diagnosis.action.${d.action}`, d)}</div>
+    {/if}
+    {#if d.outcome}<div class="outcome">{tx(`message.diagnosis.outcome.${d.outcome}`)}</div>{/if}
+    {#if d.command}
+      <details open={streaming}>
+        <summary>{t("message.diagnosis.details")}</summary>
+        <div class="label">{t("message.diagnosis.failed")}</div>
+        <pre>$ {d.command}{d.error ? `\n${d.error}` : ""}</pre>
+        <div class="label">{t("message.diagnosis.facts")}</div>
+        <pre>{d.facts || t("message.diagnosis.facts.none")}</pre>
+        <div class="label">{t("message.diagnosis.files")}</div>
+        <div class="mono">{d.files || "—"}</div>
+        {#if d.tried && d.tried !== "0"}<div class="label">{tf("message.diagnosis.tried", d)}</div>{/if}
+        {#if d.old || d.new}
+          <div class="label">{t("message.diagnosis.change")}</div>
+          {#if d.old}<pre class="old">{d.old}</pre>{/if}
+          {#if d.new}<pre class="new">{d.new}</pre>{/if}
+        {/if}
+      </details>
+    {/if}
   </div>
+{:else if message.role === "note" && message.kind === "handoff"}
+  {@const d = message.detail ?? {}}
+  <div class="diagnosis handoff">
+    <div>{tf("message.handoff", { reason: tx(`message.handoff.${d.reason}`) })}</div>
+    {#if d.command}<div>{t("message.handoff.check")} <code>{d.command}</code></div>{/if}
+  </div>
+{:else if message.role === "note" && message.kind === "stuck"}
+  <div class="note">{tf("message.stuck", { reason: tx(`message.stuck.${message.detail?.reason}`) })}</div>
 {:else if message.role === "note" && message.kind === "import_fix"}
   <div class="diagnosis"><strong>{t("message.diagnosis")}:</strong> {tf("message.import_fix", message.detail ?? {})}</div>
 {:else if message.role === "note" && message.kind === "run_hint"}
@@ -134,6 +169,64 @@
     border-left: 3px solid var(--warn);
     background: color-mix(in srgb, var(--warn) 8%, var(--surface));
     font-size: 13.5px;
+  }
+
+  .diagnosis {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .diagnosis.handoff {
+    border-left-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  }
+
+  .diagnosis .faint {
+    color: var(--faint);
+    font-size: 12.5px;
+  }
+
+  .diagnosis .outcome {
+    color: var(--warn);
+  }
+
+  .diagnosis details summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  .diagnosis .label {
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .diagnosis pre,
+  .diagnosis .mono,
+  .diagnosis code {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .diagnosis pre {
+    margin: 3px 0 0;
+    padding: 6px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .diagnosis pre.old {
+    background: var(--err-soft);
+  }
+
+  .diagnosis pre.new {
+    background: color-mix(in srgb, var(--ok) 12%, var(--surface));
   }
 
   .options {

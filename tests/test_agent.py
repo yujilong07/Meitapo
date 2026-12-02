@@ -419,6 +419,92 @@ def test_changed_code_is_checked_only_inside_a_project(home: Path):
     assert _project_root(home / "loose.py", home) is None  # never the home folder itself
 
 
+def test_a_repair_request_is_never_a_new_project(home: Path, tmp_path: Path):
+    from meitapo.agent.guided import named_paths, wants_new_files
+
+    request = "У теці ~/project є програма на C. Команда make test не проходить. Розберись і виправ."
+    assert not wants_new_files(request)  # "make" is there, but it asks for a repair
+    assert named_paths("тест у ~/project/src, а не в /tmp/x.") == ["~/project/src", "/tmp/x"]
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+    chat = service.create()
+    assert not service._wants_build(chat, "make a test file in ~/project")  # existing code: the free loop
+    assert service._wants_build(chat, "make a todo app in ~/todo")  # nothing there yet
+
+
+def test_the_diagnosis_sees_the_files_the_failure_names(tmp_path: Path):
+    from meitapo.app.chat import _diagnosis_files
+
+    (tmp_path / "main.c").write_text("int main() { return tolower(1); }\n")
+    (tmp_path / "other.c").write_text("int x;\n")
+    files = _diagnosis_files(tmp_path, {"notes.md": "old"}, "main.c:1:21: error: implicit declaration of 'tolower'")
+    assert list(files) == ["notes.md", "main.c"]  # what the task wrote, then what the error names
+    assert files["notes.md"] == "old"  # not on disk: as written
+
+
+def test_an_unsolved_check_goes_back_to_the_model(home: Path, tmp_path: Path):
+    """A "fix" that changes nothing is not applied; the model then debugs with its tools
+    and the task ends in words, never silently."""
+    import sys
+
+    program = "import sys\nsys.exit('boom')\n"
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{sys.executable} main.py", "kind": "program"}  # fmt: skip
+    same = {"cause": "It exits with boom.", "action": "edit_file", "path": "main.py", "old": "",
+            "new": program, "content": "", "command": ""}  # fmt: skip
+    replies = [json.dumps(plan), program, json.dumps(same)]
+    steps = [sse(call("answer", {})), sse({"content": "Програма завершується з помилкою boom; її треба прибрати."})]
+    seen: list[dict] = []
+
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        if body.get("stream"):
+            return httpx.Response(200, content=steps.pop(0))
+        return httpx.Response(200, json={"choices": [{"message": {"content": replies.pop(0)}}]})
+
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+
+    async def scenario() -> Chat:
+        chat = service.create()
+        service.send(chat.id, "створи програму у ~/tool")
+        task = service._tasks[chat.id]
+        while not task.done():  # the user approves everything
+            for call_id in list(service._approvals):
+                service.decide(chat.id, call_id, "approve")
+            await asyncio.sleep(0.01)
+        return chat
+
+    chat = asyncio.run(asyncio.wait_for(scenario(), 20))
+    diagnosis = next(m for m in chat.messages if m.kind == "diagnosis")
+    assert diagnosis.detail["action"] == "edit_file" and diagnosis.detail["outcome"] == "no_change"
+    assert "boom" in diagnosis.detail["error"] and diagnosis.detail["command"].endswith("main.py")
+    handoff = next(m for m in chat.messages if m.kind == "handoff")
+    assert handoff.detail["reason"] == "no_change"
+    step = next(r for r in seen if r.get("stream"))
+    assert step["messages"][-1]["content"] == handoff.content and "boom" in handoff.content
+    assert chat.messages[-1].content.startswith("Програма завершується")
+
+
+def test_running_a_check_again_after_a_fix_is_not_a_repeat(home: Path, tmp_path: Path):
+    check = call("read_file", {"path": "~/project/notes.txt"})  # commands ask; reads here do not
+    fix = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy milk", "new_text": "buy bread"})
+    chat, server = run_steps(
+        home, tmp_path, sse(check), sse(fix), sse(check), sse(call("answer", {})), sse({"content": "Готово."}),
+        trusted=[("project", "auto")],
+    )  # fmt: skip
+    calls = [c for m in chat.messages for c in m.tool_calls]
+    assert [c.status for c in calls] == ["done", "done", "done"]
+    assert "buy bread" in calls[2].output  # the second read sees the fix
+    assert not any(m.kind == "stuck" for m in chat.messages)
+
+
 def test_tools_include_the_control_actions():
     from meitapo.agent.tools import CONTROL_TOOLS, STEP_SPECS
 

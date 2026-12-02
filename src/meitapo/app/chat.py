@@ -25,7 +25,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -57,6 +57,27 @@ STUCK = (
     "[Meitapo] Note from the app: {reason}. Do not try the same again. Now either call answer (say "
     "what you did, what works and what is left) or call ask_user with one precise question."
 )
+# Why the app ends the attempts: the code is data for the UI, the text is for the model.
+STUCK_REASONS = {
+    "repeat": "the same step was tried again",
+    "failures": "several steps in a row failed",
+    "step_limit": "the step limit is reached",
+    "build_failed": "building the project failed",
+    "check_failed": "the check still fails after your own fixes",
+}
+MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
+HANDOFF = (
+    "[Meitapo] Note from the app: the automatic check could not finish the job ({reason}). The last "
+    "check was `{command}`:\n{output}\nWork it out yourself with the tools: read the files the error "
+    "names, run commands to test ideas, fix the cause with edit_file, then run `{command}` again. When it "
+    "passes call answer; if you cannot fix it, call answer and say what is left, or ask_user."
+)
+HANDOFF_REASONS = {
+    "same_failure": "the same failure came back after a fix",
+    "out_of_rounds": "it ran out of attempts",
+    "no_fix": "the model proposed no fix that could be applied",
+    "no_change": "the proposed fix would not change anything",
+}
 NUDGE = (
     "[Meitapo] Note from the app: in this chat you can use tools on the user's files and run commands. "
     "Earlier answers that said you have no access were wrong. Do the user's last request now, with the tools."
@@ -127,6 +148,18 @@ class Message(BaseModel):
     error: str | None = None
     stats: Stats | None = None
     created: float = Field(default_factory=_now)
+
+
+@dataclass
+class CheckResult:
+    """How a project check ended. `problem` is why it stopped unsolved ("" when it passed,
+    there was nothing to run, or the user said no); `command` and `output` are the last
+    failure, for whoever takes over."""
+
+    answer: Message  # the message the last steps went into
+    problem: str = ""
+    command: str = ""
+    output: str = ""
 
 
 class Chat(BaseModel):
@@ -310,18 +343,24 @@ class ChatService:
         precise question: never a silent stop."""
         nudged = False  # reminded once about a repeated answer
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
-        done: set[str] = set()  # calls already made in this task
+        done: set[str] = set()  # calls made since the files last changed
         failures = 0
-        stuck = ""  # why the model must finish now
-        changed: list[Path] = []  # files the task changed
+        stuck = ""  # why the model must finish now (a STUCK_REASONS code)
+        changed: list[Path] = []  # files the task changed since the last check
+        handoffs = 0  # unsolved checks handed back to the model
         try:
-            if self._policy is not None and guided.wants_new_files(request):
+            if self._policy is not None and self._wants_build(chat, request):
                 try:
-                    await self._guided(chat, answer, request)
-                    return
+                    result = await self._guided(chat, answer, request)
                 except guided.GuidedError:
                     # No usable plan: the general loop below takes the task.
                     answer.content, answer.tool_calls, answer.status = "", [], "streaming"
+                else:
+                    if not result.problem:
+                        return
+                    handoffs += 1  # built, but broken: the model debugs it with the tools
+                    self._handoff(chat, result)
+                    answer = self._next_answer(chat)
             for step in range(MAX_STEPS):
                 if step:
                     answer = Message(role="assistant", status="streaming")
@@ -345,31 +384,47 @@ class ChatService:
                 if control is not None and control.name == "build_project":
                     answer.tool_calls = []
                     try:
-                        await self._guided(chat, answer, _build_request(request, control))
-                        return
-                    except guided.GuidedError as exc:
-                        stuck = f"building the project failed ({exc})"
-                        chat.messages.append(Message(role="note", content=STUCK.format(reason=stuck)))
+                        result = await self._guided(chat, answer, _build_request(request, control))
+                    except guided.GuidedError:
+                        stuck = "build_failed"
+                        self._stuck(chat, stuck)
                         continue
+                    if not result.problem:
+                        return
+                    handoffs += 1
+                    self._handoff(chat, result)
+                    continue
                 if control is not None or not answer.tool_calls or final:
                     # Done, or out of moves: check what changed, then the words.
                     answer.tool_calls = []  # an `answer` call (or a forced end) becomes words
-                    checked = await self._verify(chat, answer, request, changed)
-                    if checked is not None:
+                    result = await self._verify(chat, answer, request, changed)
+                    changed = []  # checked: only later changes need another check
+                    if result is not None and result.problem:
+                        if not final and handoffs < MAX_HANDOFFS:
+                            # The check failed: not done yet. The model debugs it with the tools.
+                            handoffs += 1
+                            self._handoff(chat, result)
+                            continue
+                        self._stuck(chat, "check_failed", result.answer)  # the words must say so
+                    if result is not None:
                         answer = self._next_answer(chat)
-                    if checked is not None or not answer.content.strip():
+                    if result is not None or not answer.content.strip():
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
                     return
                 for call in answer.tool_calls:
                     key = f"{call.name}:{_normalized(call.arguments)}"
                     if key in done:
                         self._finish(chat, answer, call, "error", "Already done above, with the result shown there.")
-                        stuck = stuck or "the same step was tried again"
+                        stuck = stuck or "repeat"
                         continue
                     done.add(key)
                     await self._run_one(chat, answer, call)
                     failures = failures + 1 if call.status == "error" else 0
                     if call.change is not None and call.change.status == "applied":
+                        # The files changed: running the same check or reading the same file
+                        # again is progress now, not a repeat.
+                        done.clear()
+                        done.add(key)
                         path = _call_path(call)
                         policy = self._policy_for(chat.id)
                         if path and policy is not None:
@@ -378,11 +433,10 @@ class ChatService:
                             except PathError:
                                 pass
                 if failures >= MAX_FAILURES:
-                    stuck = stuck or f"{failures} steps in a row failed"
+                    stuck = stuck or "failures"
                 if stuck or step == MAX_STEPS - 2:
-                    reason = stuck or "the step limit is reached"
-                    stuck = reason
-                    chat.messages.append(Message(role="note", content=STUCK.format(reason=reason)))
+                    stuck = stuck or "step_limit"
+                    self._stuck(chat, stuck)
         except asyncio.CancelledError:
             if answer.status == "streaming":
                 answer.status = "stopped"  # _stream / _run_one recorded the rest
@@ -391,6 +445,42 @@ class ChatService:
             chat.updated = _now()
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
+
+    def _wants_build(self, chat: Chat, request: str) -> bool:
+        """A request to create a new project. The words say so, and the disk does not say
+        otherwise: a request that names an existing folder or file of code is about that
+        code, whatever verbs it uses ("make test fails in ~/x" is not "make me a project")."""
+        policy = self._policy_for(chat.id)
+        if policy is None or not guided.wants_new_files(request):
+            return False
+        for named in guided.named_paths(request):
+            try:
+                path = policy.locate(named)
+            except PathError:
+                continue
+            if path.is_file() or (path.is_dir() and path != policy.home and facts.code_files(path)):
+                return False
+        return True
+
+    def _stuck(self, chat: Chat, reason: str, after: Message | None = None) -> None:
+        """Tell the model to stop trying and finish: report or ask (see STUCK)."""
+        note = Message(role="note", kind="stuck", detail={"reason": reason}, content=STUCK.format(reason=STUCK_REASONS[reason]))
+        if after is not None:
+            self._add_note(chat, after, note)
+        else:
+            chat.messages.append(note)
+            self._touch(chat)
+
+    def _handoff(self, chat: Chat, result: CheckResult) -> None:
+        """An unsolved check goes back to the model, with the last failure, to debug with
+        the tools like a developer would (read, run, edit, run again)."""
+        output = "\n".join(result.output.strip().splitlines()[-25:])
+        reason = HANDOFF_REASONS.get(result.problem, result.problem)
+        note = Message(
+            role="note", kind="handoff", detail={"reason": result.problem, "command": result.command},
+            content=HANDOFF.format(reason=reason, command=result.command, output=output),
+        )  # fmt: skip
+        self._add_note(chat, result.answer, note)
 
     def _question(self, chat: Chat, answer: Message, call: ToolCall) -> None:
         """The model asks the user: the question becomes the message, with its options as
@@ -409,10 +499,11 @@ class ChatService:
         self._save(chat)
         self._publish_message(chat, answer)
 
-    async def _verify(self, chat: Chat, answer: Message, request: str, changed: list[Path]) -> Message | None:
+    async def _verify(self, chat: Chat, answer: Message, request: str, changed: list[Path]) -> CheckResult | None:
         """Check a project whose code the task changed, the same way a built project is
-        checked. None when there is nothing to check: no code changed, it is not inside a
-        project (no manifest, no .git), or no toolchain is known for it."""
+        checked. None when there is nothing to check: no code changed, or it is not inside
+        a project (no manifest, no .git). An unknown toolchain is checked too: the command
+        comes from the request or the files, and the trial run needs no recipe."""
         policy = self._policy_for(chat.id)
         base_url = self._base_url()
         code = [p for p in dict.fromkeys(changed) if p.suffix in facts.CODE_SUFFIXES or p.name in _manifests()]
@@ -422,8 +513,6 @@ class ChatService:
         if root is None:
             return None
         listing = _listing(root)
-        if toolchains.detect(listing) is None:
-            return None
         relative = [p.relative_to(root).as_posix() for p in code if p.is_relative_to(root)]
         async with self._client_factory() as client:
             try:
@@ -557,7 +646,7 @@ class ChatService:
         self._save(chat)
         self._publish_message(chat, answer)
 
-    async def _guided(self, chat: Chat, answer: Message, request: str) -> None:
+    async def _guided(self, chat: Chat, answer: Message, request: str) -> CheckResult:
         """Create files step by step, the app leading (see agent/guided.py)."""
         policy = self._policy_for(chat.id)
         base_url = self._base_url()
@@ -575,10 +664,11 @@ class ChatService:
                 content = await self._guided_write(chat, answer, client, base_url, request, plan, file, written)
                 if content is not None:
                     written[file.path] = content
-            answer = await self._guided_check(chat, answer, client, base_url, request, plan, written)
-        answer.status = "done"
+            result = await self._guided_check(chat, answer, client, base_url, request, plan, written)
+        result.answer.status = "done"
         self._save(chat)
-        self._publish_message(chat, answer)
+        self._publish_message(chat, result.answer)
+        return result
 
     async def _tool(self, chat: Chat, answer: Message, name: str, **arguments: str) -> ToolCall:
         """Add a tool call the app itself makes, and run it (with the usual approval)."""
@@ -610,17 +700,19 @@ class ChatService:
     async def _guided_check(
         self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
         plan: guided.Plan, written: dict[str, str],
-    ) -> Message:  # fmt: skip
+    ) -> CheckResult:  # fmt: skip
         """Check the written project the same way for every language, and debug it.
 
         Each round runs these steps until one fails: install the dependencies (when the
         manifest is new or changed), the toolchain's static check, then a trial run that
         starts the program as its user would and uses it (agent/trial.py). A failure gets
         an exact fix when there is one (install the missing package, correct an import of
-        the project's own code); otherwise the model reads it with facts about the project,
-        states the cause and picks one action. Stops when everything passes, the same
-        failure comes back, or FIX_ROUNDS run out. Returns the message the last steps went
-        into."""
+        the project's own code); otherwise the model reads it with facts about the project
+        and its earlier attempts, states the cause and picks one action. The diagnosis note
+        shows all of it: what failed, what Meitapo found itself, what the model saw and
+        chose. Stops when everything passes, or unsolved (CheckResult.problem) when the same
+        failure comes back, a fix would change nothing or cannot be applied, or FIX_ROUNDS
+        run out; the caller then hands the task to the model's own tool loop."""
         policy = self._policy_for(chat.id)
         assert policy is not None
         folder = plan.folder or "~"
@@ -631,6 +723,7 @@ class ChatService:
         seen: set[str] = set()
         setups: set[str] = set()  # manifest contents the setup ran with
         installs: set[str] = set()
+        tried: list[str] = []  # the model's earlier attempts and how they ended, for the next diagnosis
         for round_ in range(guided.FIX_ROUNDS + 1):
             failed: ToolCall | None = None
             outcome: trial.TrialResult | None = None
@@ -639,23 +732,23 @@ class ChatService:
                 setups.add(manifest)
                 call = await self._tool(chat, answer, "run_command", command=toolchains.fill(chain.setup, root, chain), cwd=folder)
                 if call.status == "rejected" or (call.command and call.command.status == "timeout"):
-                    return answer
+                    return CheckResult(answer)
                 failed = call if _failed(call) else None
             if failed is None and chain and chain.check:
                 command = toolchains.local_command(toolchains.fill(chain.check, root, chain), root, chain)
                 call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
                 if call.status == "rejected" or (call.command and call.command.status == "timeout"):
-                    return answer
+                    return CheckResult(answer)
                 failed = call if _failed(call) else None
             if failed is None and start and kind != "library":
                 outcome = await self._trial(chat, answer, start, root, chain, kind)
                 if outcome is None:
-                    return answer  # the user said no
+                    return CheckResult(answer)  # the user said no
                 if outcome.ok:
                     self._run_hint(chat, answer, folder, root, chain, start, outcome)
-                    return answer
+                    return CheckResult(answer)
             if failed is None and outcome is None:
-                return answer  # everything passed (or there is nothing to run)
+                return CheckResult(answer)  # everything passed (or there is nothing to run)
             if failed is not None:
                 assert failed.command is not None
                 command, output = failed.command.command, failed.command.output
@@ -674,7 +767,7 @@ class ChatService:
                 if install.status == "done":
                     continue
                 if not _failed(install):
-                    return answer  # the user said no, or it timed out
+                    return CheckResult(answer)  # the user said no, or it timed out
                 assert install.command is not None
                 command, output = install.command.command, install.command.output
                 signature = guided.error_signature(output)
@@ -685,21 +778,27 @@ class ChatService:
                 answer = self._next_answer(chat)
                 call = await self._tool(chat, answer, "write_file", path=_inside(folder, fix.path), content=fix.content)
                 if call.status != "done":
-                    return answer
+                    return CheckResult(answer)
                 written[fix.path] = fix.content
                 continue
 
-            if signature in seen or round_ == guided.FIX_ROUNDS:
-                return answer  # no progress, or out of rounds: the user takes it from here
+            if signature in seen:
+                return CheckResult(answer, "same_failure", command, output)
+            if round_ == guided.FIX_ROUNDS:
+                return CheckResult(answer, "out_of_rounds", command, output)
             seen.add(signature)
             # The diagnosis shows between the failure and the fix, from the moment the model
-            # starts on it (on a slow machine that takes minutes).
-            note = Message(role="note", kind="diagnosis", status="streaming")
-            self._add_note(chat, answer, note)
+            # starts on it (on a slow machine that takes minutes), with what it is given.
+            files = await asyncio.to_thread(_diagnosis_files, root, written, output)
             known = await asyncio.to_thread(lambda: facts.outline(root) + facts.definitions(output, root))
+            note = Message(role="note", kind="diagnosis", status="streaming", detail={
+                "round": str(round_ + 1), "rounds": str(guided.FIX_ROUNDS), "command": command,
+                "error": _tail(output, 15), "facts": known.strip(), "files": ", ".join(files), "tried": str(len(tried)),
+            })  # fmt: skip
+            self._add_note(chat, answer, note)
             try:
                 remedy = await guided.think_fix(
-                    client, base_url, request, command, output, dict(written), self._language, known
+                    client, base_url, request, command, output, files, self._language, known, tuple(tried)
                 )
             except (guided.GuidedError, httpx.HTTPError):
                 remedy = guided.Remedy(cause="", action="give_up")
@@ -707,24 +806,43 @@ class ChatService:
                 note.status = "done"  # also when stopped: no endless "working it out"
                 self._publish_message(chat, note)
             note.content = remedy.cause
+            target = remedy.command if remedy.action in ("run_command", "change_start") else remedy.path
+            note.detail |= {"action": remedy.action, "target": target, "old": remedy.old, "new": remedy.new}
             self._save(chat)
             self._publish_message(chat, note)
+            attempt = f"{remedy.action} {target}".strip() + (f" ({remedy.cause})" if remedy.cause else "")
             if remedy.action == "change_start" and remedy.command.strip():
                 start = remedy.command.strip()  # the next trial shows it
+                tried.append(f"{attempt}: then `{command}` was replaced")
                 answer = self._next_answer(chat)
                 continue
             content = self._remedy_content(policy, folder, remedy)
             if content is None and not (remedy.action == "run_command" and remedy.command):
-                return answer  # the model gave up, or its answer cannot be applied
+                note.detail |= {"outcome": "no_fix"}
+                self._publish_message(chat, note)
+                return CheckResult(answer, "no_fix", command, output)  # gave up, or it cannot be applied
+            if content is not None:
+                path = _inside(folder, remedy.path)
+                try:
+                    current = _read_text(policy.locate(path))
+                except PathError:
+                    current = None
+                if content == current:
+                    # Small models "fix" a file by writing it out unchanged; that is no fix.
+                    note.detail |= {"outcome": "no_change"}
+                    self._publish_message(chat, note)
+                    return CheckResult(answer, "no_change", command, output)
             answer = self._next_answer(chat)
             if content is not None:
-                call = await self._tool(chat, answer, "write_file", path=_inside(folder, remedy.path), content=content)
+                call = await self._tool(chat, answer, "write_file", path=path, content=content)
                 if call.status == "done":
                     written[remedy.path] = content
             else:
-                command = toolchains.local_command(remedy.command, root, chain)
-                await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-        return answer
+                call = await self._tool(
+                    chat, answer, "run_command", command=toolchains.local_command(remedy.command, root, chain), cwd=folder
+                )  # fmt: skip
+            tried.append(f"{attempt}: {'applied' if call.status == 'done' else 'failed: ' + _tail(call.output, 3)}")
+        return CheckResult(answer)
 
     async def _trial(
         self, chat: Chat, answer: Message, start: str, root: Path, chain: toolchains.Toolchain | None, kind: str
@@ -901,6 +1019,26 @@ def _listing(root: Path) -> list[str]:
         return [p.relative_to(root).as_posix() for p in [*root.glob("*"), *root.glob("*/*")] if p.is_file()][:500]
     except OSError:
         return []
+
+
+def _tail(text: str, lines: int) -> str:
+    return "\n".join((text or "").strip().splitlines()[-lines:])
+
+
+def _diagnosis_files(root: Path, written: dict[str, str], output: str) -> dict[str, str]:
+    """What the model sees when diagnosing: the files this task wrote and the project's
+    code files the failure names, as they are on disk now."""
+    paths = list(written)
+    for path in facts.code_files(root):
+        relative = path.relative_to(root).as_posix()
+        if relative not in paths and (relative in output or path.name in output):
+            paths.append(relative)
+    files = {}
+    for relative in paths[:8]:
+        text = _read_text(root / relative) if not relative.startswith(("/", "~")) else None
+        if text is not None or relative in written:
+            files[relative] = text if text is not None else written[relative]
+    return files
 
 
 def _failed(call: ToolCall) -> bool:
