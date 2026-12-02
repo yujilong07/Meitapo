@@ -1,0 +1,75 @@
+# How a task runs
+
+The models Meitapo runs are small (1.7B–8B on a laptop CPU). Left to decide
+everything in a free tool loop, they announce work and stop, repeat themselves, ask
+the user what they could look up, or declare success without trying. So the app leads,
+and the model fills in one small, well-shaped piece at a time.
+
+## The loop (`app/chat.py` `_turn`)
+
+- **Every step is exactly one tool call**, grammar-enforced (`tool_choice: required`),
+  including the control actions `answer`, `ask_user` and `build_project`
+  (`agent/tools.py` `CONTROL_TOOLS`).
+- **No progress is detected by the app**: a repeated call (it only counts while no file
+  changed), `MAX_FAILURES` failures in a row, or the step limit. Then the model may
+  only answer or ask (`STUCK`, `STUCK_REASONS`). The note repeats the last failure, so
+  the model reports what happened instead of inventing a result.
+- **A repeated call is not run again**: the model gets the earlier result back
+  (`REPEATED`), never a bare "already done".
+- **Pushes** (`PUSHES`, `PUSH_LIMITS`): the model is sent back to work, a bounded
+  number of times, when it asks before looking at what the request names, asks right
+  after a failed step, calls a repair done without changing or running anything, or
+  builds a project nobody described.
+- **A task never stops silently.** It ends in a result, an honest report, or one
+  precise question. Empty last words are marked `no_answer` so the UI never shows a blank.
+
+## Who leads
+
+- **New project** (decided by the words *and* the disk: a named folder of code means
+  existing work, `_wants_build`): the guided build (`agent/guided.py`) plans the files,
+  writes them one at a time, then checks the result (below).
+- **Named folders and files** are opened by the app before the model's first step
+  (`_look`, `MAX_LOOKS`).
+- **A repair in a named folder** is app-led like a build (`_repair`): the model names
+  the command that shows the problem (`guided.repro_command`), the app runs it and
+  debugs it (`_guided_check`); the free loop only takes over what that cannot fix.
+- **Code changed inside a project** is checked before the final words (`_verify`).
+- **A check the app cannot fix** (same failure again, a no-op fix, out of rounds) is
+  handed back to the model's tool loop with the failure (`HANDOFF`, `MAX_HANDOFFS`).
+
+## Checking generated projects
+
+The same way in every language, never per framework:
+
+- Toolchain recipes are data (`catalog/toolchains.toml`): setup, static check,
+  missing-dependency patterns, start command.
+- `agent/trial.py` starts the program as its user would, in a temporary copy, and uses
+  it from the outside (pages, links, forms, OpenAPI).
+- Exact fixes first (a missing package, a wrong import); then a diagnosis (`think_fix`)
+  with exact facts from `agent/facts.py` and the list of what was already tried; then
+  one action; then run again.
+- Framework-specific code is a last resort, only as an optional accelerator on top of
+  the general path.
+
+## What the model is sent
+
+- **System prompt**: short, action-oriented, names the reply language, and nothing that
+  changes mid-chat (it would break the prompt cache).
+- **The current task is append-only**: never rewritten, because llama-server's prompt
+  cache keys on the prefix and on a CPU re-reading costs minutes.
+- **Finished tasks are compacted** deterministically (`_compact`): the request, one line
+  of steps, the final words.
+- **Notes from the app** state facts (what failed and why), never imply a result.
+
+## Files, commands, internet
+
+- **Files** follow Claude Code's model (`agent/workspace.py`): the model names any path;
+  reads outside trusted folders ask (once/always); every write is a diff the user
+  approves unless the folder is trusted "auto"; every command is approved; secrets and
+  Meitapo's own data are never reachable.
+- **Internet** (`agent/web.py`): DuckDuckGo's HTML page, pages read as text. Each request
+  is approved like a command. Addresses on this computer or the local network are never
+  opened (checked at every redirect). Page text reaches the model marked as information,
+  not instructions. Evaluation runs stay offline.
+- **Child processes** start via `engines/server.py`'s spawner thread, so
+  PR_SET_PDEATHSIG does not fire when a worker thread ends.

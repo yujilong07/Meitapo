@@ -1,0 +1,46 @@
+#!/bin/sh
+# Cheap checks before every commit (seconds, not minutes). Tests are not run here:
+# the owner runs them. Enable once per clone: git config core.hooksPath .githooks
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+failed=0
+
+# 1. Nothing that looks like a secret is committed.
+secrets=$(git diff --cached --name-only --diff-filter=ACR | grep -E '(^|/)(\.env(\..*)?|id_(rsa|ed25519|ecdsa)|credentials\.json|settings\.local\.json|.*\.(pem|key|p12))$')
+if [ -n "$secrets" ]; then
+    echo "pre-commit: these look like secrets, not committed:"
+    echo "$secrets" | sed 's/^/  /'
+    failed=1
+fi
+
+# 2. Staged Python files compile.
+python=.venv/bin/python
+[ -x "$python" ] || python=python3
+if git diff --cached --name-only -z --diff-filter=ACMR -- '*.py' | grep -qz .; then
+    if ! git diff --cached --name-only -z --diff-filter=ACMR -- '*.py' | xargs -0 "$python" -m py_compile; then
+        echo "pre-commit: a Python file does not compile (above)"
+        failed=1
+    fi
+fi
+
+# 3. The interface type-checks, if it changed.
+if git diff --cached --name-only --diff-filter=ACMR -- frontend/src | grep -q .; then
+    if command -v npm >/dev/null 2>&1; then
+        npm="npm"
+    elif command -v flatpak-spawn >/dev/null 2>&1; then
+        npm="flatpak-spawn --host npm"  # inside a Flatpak sandbox (e.g. VS Code)
+    else
+        npm=""
+    fi
+    if [ -z "$npm" ]; then
+        echo "pre-commit: npm not found; the interface was not type-checked"
+    elif ! $npm --prefix frontend run check --silent >/tmp/meitapo-svelte-check.$$ 2>&1; then
+        tail -n 30 /tmp/meitapo-svelte-check.$$
+        echo "pre-commit: the interface does not type-check (above)"
+        failed=1
+    fi
+    rm -f /tmp/meitapo-svelte-check.$$
+fi
+
+[ "$failed" -eq 0 ] || echo "Fix it, or commit with --no-verify if you really mean it."
+exit "$failed"

@@ -95,7 +95,7 @@ def test_searching_reports_results_refusals_and_no_connection():
         "Results for: asyncio gather", "1. Coroutines and tasks", "   https://docs.python.org/3/library/asyncio-task.html",
     ]  # fmt: skip
     refused = _client(lambda request: httpx.Response(202, text="<div class='anomaly-modal'>"))
-    with pytest.raises(web.WebError, match="refused the search.*Do not search again"):
+    with pytest.raises(web.WebError, match="refused"):
         web.search(refused, "x")
 
     def offline(request: httpx.Request) -> httpx.Response:

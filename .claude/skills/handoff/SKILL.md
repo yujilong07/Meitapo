@@ -1,0 +1,41 @@
+---
+name: handoff
+description: How to hand a finished change in Meitapo to the owner for review (in Ukrainian), and when to offer a fresh reviewer. Use at the end of every change, before or right after committing.
+---
+
+# Handing a change to the owner
+
+The owner reviews every change and does not write code. The hand-off is what makes
+the review fast: they should understand what changed and why without reading the
+whole diff first.
+
+## Before the hand-off
+
+1. The change is small and coherent: one problem, its cause, its fix, its tests.
+2. Python compiles (the pre-commit hook checks staged files). If the frontend changed:
+   `npm --prefix frontend run check` (in the Flatpak sandbox: `flatpak-spawn --host`).
+3. Do not run `pytest` or `meitapo eval` unless the owner asked; say which tests to run.
+4. A new way the model misbehaved → an entry in `tests/test_misbehaviour.py` (test and
+   a line in the table). A new design choice → an entry in `docs/decisions.md`.
+5. Docs that describe what changed are updated (`CLAUDE.md`, `docs/`, README roadmap).
+6. Commit on the branch (message in English, ends with the attribution line); never
+   push or merge.
+
+## The hand-off message (Ukrainian)
+
+- **Problem**: what the owner saw (or what was planned), in one or two sentences.
+- **Cause**: why it happened, with evidence (a transcript line, an output).
+- **Fix**: what changed and why this way; the alternative that was rejected and why.
+  Name files as links: `[chat.py:560](src/meitapo/app/chat.py#L560)`.
+- **Check**: the test files to run, each command in its own code block.
+- **Not done / needs a decision**: anything left, and questions with a recommendation.
+
+Short sentences, no recap of the whole session.
+
+## A fresh reviewer
+
+Offer one (do not start it unasked) when the change touches a security boundary
+(`app/server.py`, `agent/workspace.py`, `agent/web.py`, approvals in `app/chat.py`,
+`agent/tools.py`), or is large (roughly 300+ changed lines). When the owner agrees,
+run `/code-review` on the branch: a reviewer with no memory of how the code was written.
+At most two review passes per change; fix what they confirm, then hand off again.

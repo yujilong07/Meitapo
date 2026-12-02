@@ -1,0 +1,35 @@
+# Testing and finding failures
+
+## Tests (`.venv/bin/pytest`)
+
+- Tests never touch the network or need a real model. Network code takes an
+  `httpx.Client`, so tests use `httpx.MockTransport`; `tests/fake_llama_server.py`
+  stands in for llama-server; `tests/scripted.py` is a model that replies with
+  prepared steps.
+- Hardware-dependent behaviour gets a fixture profile under `tests/fixtures/profiles/`.
+- **Tests pin behaviour, not wording.** Check what the app does (which tool ran, the
+  note's `kind` and `reason`, the `tool_choice` of the next step, the facts that reach
+  the model), not the phrasing of an instruction to the model. Wording changes as the
+  models are tuned; behaviour must not. (Older tests still check a few phrases; change
+  them to behaviour when you touch them.)
+- Who runs them: the owner. Agents check syntax only (the pre-commit hook does it)
+  unless the owner asks for a test run.
+
+## Failures come in batches
+
+Bugs are not chased one report at a time.
+
+1. **The misbehaviour catalogue** (`tests/test_misbehaviour.py`): every way a model was
+   seen to fail has a scripted test and a line in the table at the top of the file.
+   A new failure class from a real run gets an entry before (or with) its fix.
+2. **Scenarios** (`src/meitapo/eval/scenarios/<id>/`): `scenario.toml` (the request,
+   what is expected, an outside check, files it must not touch), `project/` (the
+   starting files), `fixed/` (a reference solution the check must accept).
+3. **`meitapo eval`** runs the scenarios with the real model, unattended, in bounded
+   sittings (`--minutes`, lowest CPU priority). A round continues across sittings, so a
+   laptop that is only on in the daytime can finish it. Results and transcripts go to
+   `~/.local/share/meitapo/eval/<model>-<quant>/<round>/`.
+4. **Reading a round**: see the `eval-report` skill (`.claude/skills/eval-report/`).
+   Fix whole classes of failure in the app, never one scenario.
+
+Real-model runs are started by the owner, or by an agent only after asking.

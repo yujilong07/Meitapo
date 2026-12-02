@@ -1,0 +1,64 @@
+# Decisions
+
+Why things are the way they are. One entry per decision: what, why, what was rejected.
+Add an entry when a choice would otherwise be re-argued later; never rewrite an old
+one, add a new entry that replaces it.
+
+## 1. A native window, never a browser tab (2026-12-01)
+
+The interface is bundled web code in the system's web view (pywebview). The owner does
+not want a browser-based UI, and a local server any browser tab could reach is a risk
+once the agent edits files. So: 127.0.0.1 only, a session token, Host and Origin
+checks, strict CSP, every asset bundled (works offline, no CDN).
+
+## 2. The app leads; the model fills in small pieces (2026-12-02)
+
+Seen with Qwen3 1.7B in a free tool loop: it announced work and stopped, listed a
+folder and stopped, asked the user what it could look up. Asked one narrow question
+at a time with the answer's shape fixed by a grammar, the same model does far better.
+So builds and repairs are app-led, every step is exactly one tool call, and the app
+(not the model) decides when there is no progress. Rejected: a longer system prompt
+with rules (small models do not follow long instructions, and it costs prefill time).
+
+## 3. Projects are checked from the outside, the same way in every language (2026-12-02)
+
+Per-framework code does not scale to "any scenario". Toolchains are data, and a trial
+run starts the program as its user would and uses it (pages, forms, OpenAPI).
+Framework-specific code only as an optional accelerator.
+
+## 4. The prompt cache decides how history is sent (2026-12-02)
+
+On a CPU, prompt processing is the bottleneck (~15 tok/s with a 4B model on the
+owner's 2017 laptop). llama-server reuses the cached prefix, so the current task is
+append-only and the system prompt never changes mid-chat; finished tasks are compacted
+deterministically. Rejected: summarising history with the model (slow, and it rewrites
+the prefix).
+
+## 5. Failures are found in batches (2026-12-02)
+
+The owner asked for things to work "out of the box" instead of one bug report at a
+time. So: a misbehaviour catalogue of scripted tests, and `meitapo eval` with real
+scenarios. The owner's laptop cannot run overnight, so runs are bounded (`--minutes`),
+resumable (rounds), and at the lowest CPU priority.
+
+## 6. Engine settings are measured, not assumed (2026-12-02)
+
+Flash attention and batch threads changed speed by ~50% on the owner's laptop, in
+either direction depending on the machine. `meitapo bench --tune` measures candidates
+and stores the fastest per machine and placement.
+
+## 7. Web search: DuckDuckGo's HTML page, each request approved (2026-12-02)
+
+No account or key needed. Each search or page read is approved like a command, local
+addresses are never opened, page text is marked as information, not instructions.
+Observed the same day: DuckDuckGo answers 202 with a bot check to automated searches
+from the owner's connection, even the first one. Meitapo never tries to get around a
+bot check; a refusal is reported to the model as "no results, do not retry".
+
+## 8. How the Claude docs are organised (2026-12-02)
+
+Modelled on the Delegatus repository: a short `CLAUDE.md` with the rules and the
+lessons that bit us, the details in `docs/`, recurring workflows as skills in
+`.claude/skills/`, cheap checks as a git hook in `.githooks/`. No custom subagents or
+orchestration: one developer and one reviewer (the owner). A fresh reviewer agent is
+used for large or security-relevant changes, when the owner agrees.

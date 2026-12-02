@@ -1,13 +1,40 @@
 # Meitapo — notes for agents
 
-Read README.md first (goal, layout, roadmap).
+Read README.md first (goal, layout, roadmap). The details live in `docs/`:
+
+| Read | When |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | before touching more than one module: layers, boundaries, where state lives |
+| [docs/agent-loop.md](docs/agent-loop.md) | before changing `app/chat.py`, `agent/guided.py`, `agent/tools.py`, `agent/web.py` |
+| [docs/testing.md](docs/testing.md) | before writing tests or reading an eval round |
+| [docs/decisions.md](docs/decisions.md) | before reversing a design choice; add an entry for a new one |
+
+Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
+`eval-report` (how to read a `meitapo eval` round and fix whole classes of failure).
 
 ## Working agreement
 - Claude writes the code; the project owner reviews every change. Keep each
   change small and coherent, with tests, and explain design decisions in the
-  hand-off so the review is easy.
+  hand-off so the review is easy (see the `handoff` skill).
 - Talk to the owner in Ukrainian. Code, comments, docs and commit messages are in English.
-- Never commit or push unless asked.
+- Commit finished changes on the branch; never push or merge unless asked.
+- The owner runs the tests and the real-model runs. Do not run `pytest` or
+  `meitapo eval` unless asked; the pre-commit hook checks that Python compiles.
+- Give shell commands for the owner one per code block (a pasted block runs them all).
+
+## Lessons that bit us
+- **A note that implies a result becomes a lie.** "Already done above" made a 1.7B
+  model report search results that never existed. Notes and tool errors state facts
+  (what failed, why) and what to do next; they never say "try again" for something
+  that will fail again.
+- **Small models take the easy exit**: asking the user, declaring it done, copying an
+  earlier answer. The app detects it and pushes back (bounded), never trusts it.
+- **Rewriting history costs minutes on a CPU** (the prompt cache keys on the prefix).
+- **A worker thread that ends kills its child processes** (PR_SET_PDEATHSIG): start
+  them via `engines/server.py`'s spawner thread.
+- **DuckDuckGo refuses automated searches from some connections.** Never try to get
+  around a bot check; report the refusal honestly.
+- **Per-framework fixes pile up and never cover the next case.** Fix the general path.
 
 ## Conventions
 - Python ≥ 3.11, src layout, pydantic v2 models (`frozen=True, extra="forbid"`) for data.
@@ -28,61 +55,25 @@ Read README.md first (goal, layout, roadmap).
   English sentences, for anything the UI shows.
 - The local API is a security boundary (it will edit files): 127.0.0.1 only,
   session token on every request, Host and Origin checks, strict CSP.
-- The internet (`agent/web.py`: DuckDuckGo's HTML page, pages as text) is approved
-  per request like a command; addresses on this computer or the local network are
-  never opened (checked at every redirect); page text reaches the model marked as
-  information, not instructions. Evaluation runs stay offline.
-- File access follows Claude Code's model, see `agent/workspace.py`: the model
-  names any path; reads outside trusted folders ask (once/always), every write
-  is a diff the user approves (unless the folder is trusted "auto"), every
-  command is approved, secrets and Meitapo's own data are never reachable.
-- System prompts for small models: short, action-oriented, name the reply
-  language; nothing that changes mid-chat (it would break the prompt cache).
-- History sent to the model: the current task is append-only (never rewrite it: the
-  prompt cache keys on the prefix); finished tasks are compacted deterministically
-  (`chat.py` `_compact`: request, one line of steps, final words).
-- The agent loop is app-led (`app/chat.py` `_turn`): every step is exactly one tool
-  call (grammar-enforced), including the control actions `answer`, `ask_user` and
-  `build_project`. The app detects no progress (a repeated call, failures in a row,
-  the step limit; a repeat only counts while no file changed) and then lets the model
-  only answer or ask; code changed inside a project is checked before the final words.
-  A check the app cannot fix itself (same failure, a no-op fix, out of rounds) is
-  handed back to the model's tool loop with the failure. A task never stops silently:
-  it ends in a result, an honest report, or one precise question. Whether a request
-  is a new project is decided by its words and the disk (a named folder of code means
-  existing work). Folders and files the request names are opened by the app before
-  the model's first step, and the model is sent back to work once if it asks the user
-  before looking at anything, or ends a repair without changing or running anything.
-  A repair in a named folder is app-led like a build: the model names the command
-  that shows the problem, the app runs it and debugs it (`_repair`), and the free loop
-  only takes over what that cannot fix.
-- Generated projects are checked the same way in every language, never per
-  framework: toolchain recipes are data (`catalog/toolchains.toml`: setup,
-  static check, missing-dependency patterns, start), and `agent/trial.py` starts
-  the program as its user would, in a temporary copy, and uses it from the
-  outside (pages, links, forms, OpenAPI). Exact facts for the model come from
-  `agent/facts.py`. Framework-specific code is a last resort, as an optional
-  accelerator on top of the general path.
-- Child processes are started via `engines/server.py`'s spawner thread so
-  PR_SET_PDEATHSIG does not fire when a worker thread ends.
+- The model's access (files, commands, internet) follows Claude Code's model: every
+  write, command and web request is approved; secrets and Meitapo's own data are never
+  reachable; local addresses are never opened. Details: docs/agent-loop.md.
+- The agent loop is app-led and a task never stops silently (result, honest report,
+  or one precise question). Generated projects are checked from the outside, the same
+  way in every language. Details: docs/agent-loop.md.
 - Model data lives in `src/meitapo/catalog/models.toml`, not in code. Model
   architecture is read from GGUF headers (`models/derive.py`), never guessed.
 - Speeds shown to the user are estimates unless `meitapo bench` measured the
-  machine; say which. On CPUs, generation slows sharply as context grows and
-  prompt processing is the bottleneck (a 2017 laptop reads ~15 tok/s with a
-  4B model), so agent designs must reuse the prompt cache.
-- Bugs are found in batches, not one report at a time. Each way a model misbehaves
-  gets a scripted test in `tests/test_misbehaviour.py` (the table at its top); each
-  kind of task gets a scenario under `src/meitapo/eval/scenarios/` (request, starting
-  files, an outside check, a reference solution). `meitapo eval` runs them with the
-  real model in bounded sittings; read its report, fix whole classes of failure.
+  machine; say which. Agent designs must reuse the prompt cache.
+- Each way a model misbehaves gets a scripted test in `tests/test_misbehaviour.py`;
+  each kind of task gets an eval scenario. Tests pin behaviour, not the wording of
+  instructions to the model. Details: docs/testing.md.
 - Network code takes an `httpx.Client` so tests use `httpx.MockTransport`;
-  tests never touch the network or need a real model (see
-  `tests/fake_llama_server.py`).
+  tests never touch the network or need a real model.
 
 ## Commands
 ```bash
-.venv/bin/pytest                          # tests
+.venv/bin/pytest                          # tests (the owner runs them)
 .venv/bin/meitapo                         # the desktop app
 npm --prefix frontend run check|build     # type-check / build the interface
 .venv/bin/meitapo hw                      # detect this machine
@@ -91,4 +82,5 @@ npm --prefix frontend run check|build     # type-check / build the interface
 .venv/bin/meitapo engine install|status
 .venv/bin/meitapo serve [--model ID] | bench [--model ID] [--tune]
 .venv/bin/meitapo eval [--minutes 30] [--only IDS] [--new-round] [--report]
+git config core.hooksPath .githooks       # once per clone: the pre-commit checks
 ```

@@ -1,0 +1,66 @@
+# Architecture
+
+Meitapo is one Python process (the core) plus a native window that shows a bundled
+web interface. The core starts llama.cpp's `llama-server` as a child process and talks
+to it over HTTP (OpenAI-compatible API). Nothing runs in a browser and nothing needs
+the internet except model downloads and, when the user approves it, web search.
+
+```
+ window (pywebview: WebKitGTK / WebView2 / WKWebView)
+   │  bundled Svelte UI (frontend/ → src/meitapo/app/static/)
+   │  REST + WebSocket, 127.0.0.1 only, session token, Host/Origin checks, strict CSP
+   ▼
+ app/server.py ──► app/runtime.py ──► engines/ (install llama.cpp, start llama-server)
+   │                     ▲                         ▲
+   │                     └── planner/ ◄── hardware/ + catalog/ + models/ + calibration.py
+   ├──► app/chat.py  (chats, the agent loop)
+   │       ├── agent/tools.py      the model's tools (files, commands, web)
+   │       ├── agent/workspace.py  where the model may read and write; when to ask
+   │       ├── agent/changes.py    proposed edits as diffs: approve, apply, undo
+   │       ├── agent/guided.py     app-led builds and repairs (narrow JSON questions)
+   │       ├── agent/trial.py      start a program like its user would and use it
+   │       ├── agent/toolchains.py recipes from catalog/toolchains.toml
+   │       ├── agent/facts.py      exact facts about a project (definitions, imports)
+   │       └── agent/web.py        search and page text, with the SSRF guard
+   └──► review/      code review of a git diff (exact checks first, then the model)
+
+ eval/  `meitapo eval`: the same ChatService, unattended, judged from outside
+ cli/   the same pieces from the command line
+```
+
+## Layers and their rules
+
+| Layer | What it does | Rule |
+|---|---|---|
+| `hardware/` | detects CPU, RAM, GPUs, drivers | probes = runner (OS) + parser (text → data); never raise, unknown + `Note` |
+| `catalog/`, `models/` | model specs, GGUF headers, downloads | model data in `models.toml`; architecture read from GGUF, never guessed |
+| `planner/` | picks model, quant, context, placement | a pure function: profile in, plan out; tested on fixture profiles |
+| `engines/` | llama.cpp install, server process, bench, tuning | children started via the spawner thread (PR_SET_PDEATHSIG) |
+| `calibration.py` | measured speeds and tuned flags per machine | speeds shown are estimates unless measured; say which |
+| `agent/` | tools, policy, changes, guided flows, trials, web | logic pure where possible; network takes an `httpx.Client` |
+| `app/` | API server, runtime state machine, chats and the loop | the API is a security boundary (it edits files) |
+| `review/` | code review | fresh context per file; fixes become proposed changes |
+| `eval/` | real-model scenarios | confined auto-decider; judged only from outside |
+| `frontend/` | Svelte 5 runes + TypeScript | all UI text via `lib/i18n.ts`; model output via DOMPurify |
+
+## Where state lives
+
+`~/.local/share/meitapo` (or `$MEITAPO_HOME`): `settings.json` (trusted folders,
+language), `chats/<id>.json`, `changes/` (diffs with before/after for undo),
+`calibration.json` (measured speeds, tuned engine flags), `models/`, `engines/`,
+`logs/`, `eval/<model>-<quant>/<round>/` (results.jsonl and transcripts).
+The model can never reach this folder (see `agent/workspace.py`).
+
+## Data flow of one chat message
+
+1. The UI posts the message; `ChatService.send` starts `_turn` as a task.
+2. `_turn` decides who leads (see [agent-loop.md](agent-loop.md)): a guided build,
+   an app-led repair, or the free loop of one tool call per step.
+3. Every tool call that touches the user (reads outside trusted folders, writes,
+   commands, web) waits for an approval the UI shows as a card.
+4. Events (`EventBus`) stream every change of a message to the UI's WebSocket.
+5. The chat is saved after every step; a finished task is later sent to the model
+   compacted.
+
+See also: [agent-loop.md](agent-loop.md) (how a task runs), [testing.md](testing.md)
+(how failures are found), [decisions.md](decisions.md) (why things are the way they are).
