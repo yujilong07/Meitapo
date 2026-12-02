@@ -103,6 +103,15 @@ def test_reading_in_a_trusted_folder(home: Path, tmp_path: Path):
     assert box.run("find_files", '{"pattern": "src/*.py", "path": "~/project"}').output == "~/project/src/app.py"
 
 
+def test_a_missed_edit_says_where_the_text_really_is(home: Path, tmp_path: Path):
+    (home / "project" / "src" / "app.h").write_text("int hello(void);\n")
+    box = toolbox(home, tmp_path, ("project", "auto"))
+    wrong = box.run("edit_file", '{"path": "~/project/src/app.h", "old_text": "def hello():", "new_text": "x"}')
+    assert wrong.failed and "That text is in ~/project/src/app.py (line 1)" in wrong.output  # the file mixed up
+    short = box.run("edit_file", '{"path": "~/project/notes.txt", "old_text": "buy eggs", "new_text": "x"}')
+    assert short.output.endswith("as it is now:\nbuy milk\ncall mom\n")  # a short file is shown whole
+
+
 def test_reading_elsewhere_asks_first(home: Path, tmp_path: Path):
     result = toolbox(home, tmp_path).run("read_file", '{"path": "~/Documents/diary.txt"}')
     assert result.access is not None and result.access.folder == home / "Documents" and not result.output
@@ -533,6 +542,22 @@ def test_a_repair_is_not_done_before_anything_was_changed_or_run(home: Path, tmp
     pushes = [m.detail["reason"] for m in chat.messages if m.kind == "push"]
     assert pushes == ["not_done"]  # once: the second time the model may answer
     assert server.requests[2]["tool_choice"] == "none"
+
+
+def test_asking_right_after_a_failed_step_sends_the_model_back(home: Path, tmp_path: Path):
+    miss = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy eggs", "new_text": "x"})
+    vague = call("ask_user", {"question": "Вибір: 1. Ви 2. Код", "options": ["Ви", "Код"]})
+    chat, server = run_steps(
+        home, tmp_path, sse(miss), sse(vague), sse(call("answer", {})), sse({"content": "Не знайшов рядка."}),
+        trusted=[("project", "auto")],
+    )  # fmt: skip
+    assert [m.detail["reason"] for m in chat.messages if m.kind == "push"] == ["after_failure"]
+    assert not any(m.kind == "question" for m in chat.messages)
+
+
+def test_leaked_think_tags_are_cut_from_answers(home: Path, tmp_path: Path):
+    chat, _ = run_steps(home, tmp_path, sse({"content": "Готово.</think>\n\n"}))
+    assert chat.messages[-1].content == "Готово."
 
 
 def test_tools_include_the_control_actions():

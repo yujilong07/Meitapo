@@ -10,6 +10,7 @@ so a whole large file in the context would cost minutes.
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import json
 import os
@@ -20,6 +21,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from meitapo.agent import facts
 from meitapo.agent.changes import Change, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
@@ -27,6 +29,7 @@ MAX_FILE_BYTES = 1_000_000
 READ_LINES = 300
 LIST_LIMIT = 200
 MATCH_LIMIT = 50
+EDIT_HELP_LINES = 60  # a file this short is shown whole when an edit misses
 FIND_LIMIT = 100
 OUTPUT_LIMIT = 4000  # characters of command output the model sees (the end, where errors are)
 COMMAND_TIMEOUT = 120
@@ -275,6 +278,32 @@ class Toolbox:
 
     # -- writing and commands (need the user) -----------------------------------------
 
+    def _edit_help(self, target: Path, old_text: str, current: str) -> str:
+        """Exact facts after old_text was not found, so the next call can be right: the
+        project file that does contain it (small models mix up which file a line is in),
+        else the file itself (short) or its lines most like old_text."""
+        needle = old_text.strip()
+        places = []
+        for path in facts.code_files(target.parent)[:100]:
+            if path == target or self.policy.check_read(path) is not None:
+                continue
+            try:
+                text = _text(path)
+            except (ValueError, OSError):
+                continue
+            if needle and text.count(needle) == 1:
+                places.append(f"{self.policy.show(path)} (line {text[: text.index(needle)].count(chr(10)) + 1})")
+        if places:
+            return f" That text is in {', '.join(places[:3])}: use that path if you meant it."
+        lines = current.splitlines()
+        if len(lines) <= EDIT_HELP_LINES:
+            return f" Copy old_text exactly from the file as it is now:\n{current}"
+        first = next((line for line in needle.splitlines() if line.strip()), "")
+        close = difflib.get_close_matches(first, lines, n=3, cutoff=0.5) if first else []
+        if close:
+            return " The most similar lines in the file:\n" + "\n".join(close)
+        return " Read the file first and copy old_text exactly."
+
     def _write_file(self, path: str, content: str) -> ToolResult:
         target = self.policy.locate(path)
         auto = self.policy.check_write(target)
@@ -291,7 +320,8 @@ class Toolbox:
         count = current.count(old_text) if old_text else 0
         if count != 1:
             found = "not found" if count == 0 else f"found {count} times; include more surrounding text"
-            raise ValueError(f"old_text must appear exactly once in {path}: {found}")
+            hint = self._edit_help(target, old_text, current) if count == 0 else ""
+            raise ValueError(f"old_text must appear exactly once in {path}: {found}.{hint}")
         return self._propose(target, current.replace(old_text, new_text, 1), auto)
 
     def _propose(self, target: Path, after: str, auto: bool) -> ToolResult:

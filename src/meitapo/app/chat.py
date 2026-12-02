@@ -73,7 +73,10 @@ PUSHES = {
     "and commands cannot answer",
     "not_done": "the request asks to fix something, and nothing has been changed or run yet. Run the failing "
     "command, read the error, fix the cause, then run it again. If it truly cannot be fixed, say why",
+    "after_failure": "your last step failed, and its result says why. Correct the step and try again (for a "
+    "file, use the path and text the result names). Ask the user only for a decision only they can make",
 }
+PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2}
 PUSH = "[Meitapo] Note from the app: {reason}."
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
 MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
@@ -361,7 +364,8 @@ class ChatService:
         handoffs = 0  # unsolved checks handed back to the model
         acted = False  # the model made a tool call of its own in this task
         worked = False  # it changed a file or ran a command
-        pushed: set[str] = set()  # PUSHES already used
+        pushed: dict[str, int] = {}  # PUSHES used so far
+        last_failed = False  # the model's last tool call failed
         try:
             if self._policy is not None and self._wants_build(chat, request):
                 try:
@@ -398,12 +402,14 @@ class ChatService:
                 push = ""
                 if control is not None and control.name == "ask_user" and not acted:
                     push = "look_first"
+                elif control is not None and control.name == "ask_user" and last_failed:
+                    push = "after_failure"
                 elif (control is None and not answer.tool_calls or control is not None and control.name == "answer") and (
                     not worked and guided.wants_repair(request)
                 ):
                     push = "not_done"
-                if push and push not in pushed and not final:
-                    pushed.add(push)
+                if push and pushed.get(push, 0) < PUSH_LIMITS[push] and not final:
+                    pushed[push] = pushed.get(push, 0) + 1
                     answer.tool_calls = []  # the call is not made; the note says why
                     self._add_note(chat, answer, Message(
                         role="note", kind="push", detail={"reason": push}, content=PUSH.format(reason=PUSHES[push]),
@@ -454,6 +460,7 @@ class ChatService:
                         call.change is not None and call.change.status == "applied"
                     )
                     failures = failures + 1 if call.status == "error" else 0
+                    last_failed = call.status == "error"
                     if call.change is not None and call.change.status == "applied":
                         # The files changed: running the same check or reading the same file
                         # again is progress now, not a repeat.
@@ -676,6 +683,9 @@ class ChatService:
             answer.error = str(exc) or type(exc).__name__
         finally:
             flush(force=True)
+            if _THINK_TAG.search(answer.content):
+                # Models trained to think leak the tags even with thinking off.
+                answer.content = _THINK_TAG.sub("", answer.content).strip()
             self._save(chat)
             self._publish_message(chat, answer)
 
@@ -1081,6 +1091,9 @@ def _listing(root: Path) -> list[str]:
         return [p.relative_to(root).as_posix() for p in [*root.glob("*"), *root.glob("*/*")] if p.is_file()][:500]
     except OSError:
         return []
+
+
+_THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
 
 
 def _tail(text: str, lines: int) -> str:
