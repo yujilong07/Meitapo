@@ -101,6 +101,7 @@ export interface Message {
   role: "user" | "assistant" | "note";
   repeat: boolean;
   kind: string;
+  detail: Record<string, string>;
   content: string;
   reasoning: string;
   tool_calls: ToolCall[];

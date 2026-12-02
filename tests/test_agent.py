@@ -510,9 +510,35 @@ def test_file_names_echoed_into_content_and_servers_as_checks():
     plan = Plan(folder="~/p", files=[PlannedFile("models/review.py", "m"), PlannedFile("requirements.txt", "r")],
                 run="python3 -m flask run --host=0.0.0.0 --port=5000")
     command = check_command(plan)
-    assert "flask run" not in command and "'models.review'" in command
+    assert "flask run" not in command and "smoke.py" in command and command.endswith(" models.review")
     assert check_command(Plan(folder="~", files=[], run="pytest -q")) == "pytest -q"
     assert diagnose("/usr/bin/python3: No module named flask", plan).missing_module == "flask"
+
+
+def test_content_written_as_a_diff_becomes_the_file():
+    from meitapo.agent.guided import strip_fences
+
+    mimic = "+10\n−0\n@@ -0,0 +1,10 @@\n from flask import Flask\n\n app = Flask(__name__)\n-old = 1\n+new = 2\n"
+    assert strip_fences(mimic, "app.py") == "from flask import Flask\n\napp = Flask(__name__)\nnew = 2\n"
+    assert strip_fences(" flask-sqlalchemy\n flask-login\n", "requirements.txt") == "flask-sqlalchemy\nflask-login\n"
+    assert strip_fences("x = 1\n- not a diff\n", "a.py") == "x = 1\n- not a diff\n"
+
+
+def test_a_test_runner_needs_tests_in_the_plan():
+    from meitapo.agent.guided import Plan, PlannedFile, check_command
+
+    app = [PlannedFile("app.py", "the app")]
+    assert "smoke.py" in check_command(Plan(folder="~/p", files=app, run="pytest"))
+    with_tests = [*app, PlannedFile("tests/test_app.py", "tests")]
+    assert check_command(Plan(folder="~/p", files=with_tests, run="pytest -q")) == "pytest -q"
+
+
+def test_an_empty_diagnosis_is_not_sent_to_the_model():
+    chat = Chat(id="c", title="t", created=0, updated=0, messages=[
+        Message(role="user", content="make it"),
+        Message(role="note", kind="diagnosis", content=""),
+    ])  # fmt: skip
+    assert [m["content"] for m in history(chat, None)] == ["make it"]
 
 
 def test_commands_use_the_project_venv():
@@ -565,3 +591,112 @@ def test_allow_everything_for_the_rest_of_the_task(home: Path, tmp_path: Path):
 
     asyncio.run(scenario())
     assert (home / "p" / "a.txt").read_text() == "a" and (home / "p" / "b.txt").read_text() == "b"
+
+
+# -- the smoke test (agent/smoke.py) runs in the project's own Python -----------------------
+
+BROKEN_FLASK = {
+    "models.py": "from flask_sqlalchemy import SQLAlchemy\ndb = SQLAlchemy()\n\n"
+    "class Note(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    text = db.Column(db.String(80))\n",
+    "app.py": "from flask import Flask, render_template_string, request, redirect\n"
+    "from flask_sqlalchemy import SQLAlchemy\nfrom models import Note\n\n"
+    "app = Flask(__name__)\napp.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///notes.db'\ndb = SQLAlchemy(app)\n\n"
+    "@app.route('/')\ndef index():\n    return render_template_string(PAGE, notes=Note.query.all())\n",
+}
+
+
+def _smoke(folder: Path, *modules: str):
+    import subprocess
+    import sys
+
+    from meitapo.agent.guided import SMOKE_SCRIPT
+
+    return subprocess.run(
+        [sys.executable, str(SMOKE_SCRIPT), *modules], cwd=folder, capture_output=True, text=True, timeout=60
+    )
+
+
+def test_smoke_imports_plain_modules(tmp_path: Path):
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    assert _smoke(tmp_path, "calc").stdout.startswith("ok")
+    (tmp_path / "calc.py").write_text("import nowhere_to_be_found\n")
+    run = _smoke(tmp_path, "calc")
+    assert run.returncode == 1 and "No module named 'nowhere_to_be_found'" in run.stderr
+
+
+def test_smoke_finds_two_databases(tmp_path: Path):
+    pytest.importorskip("flask_sqlalchemy")
+    for name, text in BROKEN_FLASK.items():
+        (tmp_path / name).write_text(text)
+    run = _smoke(tmp_path, "models", "app")
+    assert run.returncode == 1
+    assert "2 separate SQLAlchemy() objects" in run.stderr
+    assert f'File "{tmp_path}/app.py"' in run.stderr  # the project's paths, not the copy's
+
+
+def test_smoke_sends_forms_and_checks_routes(tmp_path: Path):
+    pytest.importorskip("flask_sqlalchemy")
+    page = (
+        "PAGE = '''{% for n in notes %}<p>{{ n.text }}</p>"
+        "<form method=\"POST\" action=\"/delete/{{ n.id }}\"><button>x</button></form>{% endfor %}"
+        "<form method=\"POST\" action=\"/add\"><input name=\"text\"></form>'''\n"
+    )
+    app = (
+        "from flask import Flask, render_template_string, request, redirect\n"
+        "from flask_sqlalchemy import SQLAlchemy\n\n"
+        f"{page}"
+        "app = Flask(__name__)\napp.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///notes.db'\ndb = SQLAlchemy(app)\n\n"
+        "class Note(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    text = db.Column(db.String(80))\n\n"
+        "@app.route('/')\ndef index():\n    return render_template_string(PAGE, notes=Note.query.all())\n\n"
+        "@app.route('/add', methods=['POST'])\ndef add():\n"
+        "    db.session.add(Note(text=request.form['text']))\n    db.session.commit()\n    return redirect('/')\n\n"
+        "@app.route('/delete/<int:note_id>')\ndef delete(note_id):\n    return redirect('/')\n\n"
+        "if __name__ == '__main__':\n    app.run()\n"
+    )
+    (tmp_path / "app.py").write_text(app)
+    run = _smoke(tmp_path, "app")
+    assert run.returncode == 1
+    # The form was sent (a note exists), so the per-note delete form showed up — and it
+    # POSTs to a GET-only route.
+    assert "sends POST to /delete/1, but that route accepts only GET" in run.stderr
+    assert "in delete" in run.stderr  # names the view behind the route
+    assert not list(tmp_path.rglob("notes.db"))  # the project folder was not touched
+
+    (tmp_path / "app.py").write_text(app.replace("@app.route('/delete/<int:note_id>')", "@app.route('/delete/<int:note_id>', methods=['POST'])"))
+    run = _smoke(tmp_path, "app")
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("ok:") and "2 forms work" in run.stdout
+
+
+def test_a_wrong_import_of_project_code_is_fixed_exactly(tmp_path: Path):
+    from meitapo.agent.guided import fix_import, module_facts, project_modules
+
+    (tmp_path / "models").mkdir()
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "models" / "review.py").write_text("db = object()\n\nclass Review:\n    pass\n")
+    (tmp_path / "routes" / "reviews.py").write_text("import os\nfrom models import db, Review as R\n\nx = 1\n")
+    output = (
+        f'  File "{tmp_path}/routes/reviews.py", line 2, in <module>\n    from models import db\n'
+        "ImportError: cannot import name 'db' from 'models' (unknown location)\n"
+    )
+    fix = fix_import(output, tmp_path)
+    assert fix is not None and fix.path == "routes/reviews.py" and fix.right == ("models.review",)
+    assert fix.content == "import os\nfrom models.review import db, Review as R\n\nx = 1\n"
+    assert "models.review (models/review.py): defines Review, db" in module_facts(project_modules(tmp_path))
+
+    # A missing third-party package is not ours to rewrite.
+    assert fix_import(output.replace("cannot import name 'db' from 'models' (unknown location)", "No module named 'flask'"), tmp_path) is None
+    # A name nobody defines: left to the model.
+    (tmp_path / "routes" / "reviews.py").write_text("import os\nfrom models import nothing_here\n")
+    assert fix_import(output, tmp_path) is None
+
+
+def test_model_edits_replace_a_few_lines():
+    from meitapo.agent.guided import apply_edit
+
+    current = "import os\n\ndef f():\n    return 1\n\ndef g():\n    return 2\n"
+    assert apply_edit(current, "    return 1\n", "    return 10\n") == current.replace("return 1\n", "return 10\n")
+    # Re-indented copy of the old lines still matches, line by line.
+    assert apply_edit(current, "def g():\nreturn 2", "def g():\n    return 20") == current.replace("return 2\n", "return 20\n")
+    assert apply_edit(current, "return", "x") is None  # not unique
+    assert apply_edit(current, "missing line", "x") is None

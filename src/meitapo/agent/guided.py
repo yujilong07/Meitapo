@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
+import shlex
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -143,7 +146,7 @@ def strip_fences(text: str, path: str = "") -> str:
     """Keep only the file's content: models wrap it in ``` fences and often put the
     file's name on the first line (seen: "requirements.txt" inside requirements.txt)."""
     match = re.search(r"```[\w+.-]*\n(.*?)```", text, re.DOTALL)
-    lines = (match.group(1) if match else text).strip("\n").splitlines()
+    lines = _undiff((match.group(1) if match else text).strip("\n").splitlines())
     name = path.rsplit("/", 1)[-1]
     # Leading junk: the file's name, separator lines ("====", "----"), blank lines.
     while lines:
@@ -153,8 +156,24 @@ def strip_fences(text: str, path: str = "") -> str:
         else:
             break
     if name == "requirements.txt":
-        lines = [line for line in lines if not line.strip() or line.lstrip().startswith("#") or _is_package(line.strip())]
+        lines = [line.strip() for line in lines if not line.strip() or line.lstrip().startswith("#") or _is_package(line.strip())]
     return "\n".join(lines) + "\n"
+
+
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+
+
+def _undiff(lines: list[str]) -> list[str]:
+    """A file written as a diff (seen after the user pasted Meitapo's own change cards
+    into the request: "+10", "−0", "@@ -0,0 +1,10 @@", then every line indented by one
+    space) becomes the file it describes: the new side of the hunk."""
+    header = next((i for i, line in enumerate(lines[:6]) if _HUNK.match(line)), None)
+    if header is None:
+        return lines
+    body = [line for line in lines[header + 1 :] if not _HUNK.match(line)]
+    if not all(not line or line[0] in " +-" for line in body):
+        return body  # only the header was copied; the rest is plain content
+    return [line[1:] for line in body if not line or line[0] in " +"]
 
 
 def _is_package(line: str) -> bool:
@@ -322,19 +341,34 @@ _LONG_RUNNING = re.compile(
 )
 
 
+_TEST_RUNNER = re.compile(r"\bpytest\b|\bunittest\b|\btox\b|\bnox\b", re.IGNORECASE)
+SMOKE_SCRIPT = Path(__file__).with_name("smoke.py")
+
+
 def check_command(plan: Plan) -> str:
-    """The plan's check, unless it would start a server (small models pick `flask run`
-    even when told not to): then import every planned Python module instead, which
-    exits at once and still catches missing packages and errors at import time."""
-    if plan.run and not _LONG_RUNNING.search(plan.run):
-        return plan.run
-    modules = [
-        f.path[:-3].replace("/", ".") for f in plan.files if f.path.endswith(".py") and not f.path.startswith(("/", "~"))
-    ]
-    if not modules:
-        return ""
-    names = ", ".join(repr(m) for m in modules)
-    return f'python3 -c "import importlib, sys; sys.path.insert(0, \'.\'); [importlib.import_module(m) for m in ({names},)]; print(\'ok\')"'
+    """How to check the written files. A Python project gets Meitapo's smoke test, which
+    imports every planned module and, for a Flask app, opens the pages and sends the
+    forms on a copy of the project (see smoke.py): it exits on its own and finds bugs an
+    import cannot. The plan's own command is kept only when it runs tests: anything else
+    a small model picks tends to start a server (`flask run`, or `python3 app.py` that
+    calls app.run()) and would hang until the timeout."""
+    modules = [m for m in (_module_name(f.path) for f in plan.files) if m]
+    has_tests = any(re.search(r"(^|/)(test_\w*|\w*_test)\.py$|(^|/)tests?/", f.path) for f in plan.files)
+    if has_tests and plan.run and _TEST_RUNNER.search(plan.run) and not _LONG_RUNNING.search(plan.run):
+        return plan.run  # seen: "pytest" for a project without tests, and pytest not installed
+    if modules:
+        return shlex.join(["python3", str(SMOKE_SCRIPT), *modules])
+    return plan.run if plan.run and not _LONG_RUNNING.search(plan.run) else ""
+
+
+def _module_name(path: str) -> str | None:
+    """`routes/notes.py` -> `routes.notes`; None for what cannot be imported by name."""
+    if not path.endswith(".py") or path.startswith(("/", "~")):
+        return None
+    parts = path[:-3].split("/")
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts) if parts and all(p.isidentifier() for p in parts) else None
 
 
 # -- the debug loop -------------------------------------------------------------------------
@@ -346,21 +380,26 @@ FIX_SCHEMA = {
     "type": "object",
     "properties": {
         "cause": {"type": "string"},
-        "action": {"type": "string", "enum": ["edit_file", "run_command", "give_up"]},
+        "action": {"type": "string", "enum": ["edit_file", "create_file", "run_command", "give_up"]},
         "path": {"type": "string"},
+        "old": {"type": "string"},
+        "new": {"type": "string"},
         "content": {"type": "string"},
         "command": {"type": "string"},
     },
-    "required": ["cause", "action", "path", "content", "command"],
+    "required": ["cause", "action", "path", "old", "new", "content", "command"],
 }
+ACTIONS = ("edit_file", "create_file", "run_command", "give_up")
 
 
 @dataclass(frozen=True)
 class Remedy:
     cause: str
-    action: str  # "edit_file" | "run_command" | "give_up"
+    action: str  # one of ACTIONS
     path: str = ""
-    content: str = ""
+    old: str = ""  # edit_file: the lines to replace, copied from the file
+    new: str = ""  # edit_file: what replaces them
+    content: str = ""  # create_file: the whole new file
     command: str = ""
 
 
@@ -386,6 +425,156 @@ def evidence(output: str, files: dict[str, str]) -> str:
     return "\n".join(parts)
 
 
+# -- facts the app establishes exactly ------------------------------------------------------
+
+_SKIP_DIRS = {".venv", "venv", "env", ".git", "node_modules", "__pycache__", "build", "dist"}
+MAX_SCANNED = 300  # Python files read to learn the project's modules
+
+
+def project_modules(root: Path) -> dict[str, tuple[str, frozenset[str]]]:
+    """import name -> (path relative to root, top-level names it defines), for the
+    project's Python files."""
+    found: dict[str, tuple[str, frozenset[str]]] = {}
+    for path in sorted(_python_files(root))[:MAX_SCANNED]:
+        relative = path.relative_to(root).as_posix()
+        name = _module_name(relative)
+        if name:
+            found[name] = (relative, _defined_names(_read(path)))
+    return found
+
+
+def _python_files(root: Path) -> list[Path]:
+    out: list[Path] = []
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".")]
+        out += [Path(folder) / n for n in names if n.endswith(".py")]
+        if len(out) > MAX_SCANNED:
+            break
+    return out
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _defined_names(source: str) -> frozenset[str]:
+    """What a module defines at the top level (classes, functions, variables)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return frozenset()
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return frozenset(names)
+
+
+def module_facts(modules: dict[str, tuple[str, frozenset[str]]]) -> str:
+    """The project's modules for the model: small models guess `from models import db`
+    when db lives in models/review.py."""
+    if not modules:
+        return ""
+    lines = [f"- {name} ({path}): defines {', '.join(sorted(names)[:15]) or 'nothing'}"
+             for name, (path, names) in modules.items()]  # fmt: skip
+    return (
+        "Python modules of the project (import a name from the module that defines it, "
+        "e.g. `from package.module import name`):\n" + "\n".join(lines) + "\n"
+    )
+
+
+@dataclass(frozen=True)
+class ImportFix:
+    path: str  # relative to the project folder
+    names: tuple[str, ...]
+    wrong: str  # where the code imported them from
+    right: tuple[str, ...]  # the modules that define them
+    content: str  # the file with the import corrected
+
+
+_BAD_IMPORT = re.compile(r"cannot import name '(\w+)' from '([\w.]+)'|No module named '([\w.]+)'")
+
+
+def fix_import(output: str, root: Path) -> ImportFix | None:
+    """An import of the project's own code from the wrong module, corrected exactly:
+    every imported name is looked up among the project's modules, and the import is
+    rewritten when each name is defined in exactly one of them."""
+    bad = _BAD_IMPORT.search(output)
+    if not bad:
+        return None
+    modules = project_modules(root)
+    missing = bad.group(3)
+    if missing and missing.split(".")[0] not in {m.split(".")[0] for m in modules}:
+        return None  # a third-party package, not our code
+    frame = _project_frame(output, root)
+    if frame is None:
+        return None
+    path, number = frame
+    source = _read(root / path)
+    lines = source.splitlines(keepends=True)
+    if not 0 < number <= len(lines):
+        return None
+    line = lines[number - 1]
+    try:
+        statement = ast.parse(line.strip()).body[0]
+    except (SyntaxError, IndexError):
+        return None
+    if not isinstance(statement, ast.ImportFrom) or statement.level or not statement.module:
+        return None
+    this = _module_name(path)
+    groups: dict[str, list[str]] = {}
+    for alias in statement.names:
+        owners = [m for m, (_, names) in modules.items() if alias.name in names and m != this]
+        if len(owners) != 1 or owners[0] == statement.module:
+            return None  # unknown, ambiguous, or already right (the failure is elsewhere)
+        groups.setdefault(owners[0], []).append(alias.name + (f" as {alias.asname}" if alias.asname else ""))
+    indent = line[: len(line) - len(line.lstrip())]
+    imports = [f"{indent}from {module} import {', '.join(names)}" for module, names in groups.items()]
+    lines[number - 1] = "\n".join(imports) + ("\n" if line.endswith("\n") else "")
+    return ImportFix(
+        path=path,
+        names=tuple(a.name for a in statement.names),
+        wrong=statement.module,
+        right=tuple(groups),
+        content="".join(lines),
+    )
+
+
+def _project_frame(output: str, root: Path) -> tuple[str, int] | None:
+    """The innermost traceback frame in the project's own files: (relative path, line)."""
+    base = str(root.resolve()) + os.sep
+    for path, number in reversed(re.findall(r'File "([^"]+)", line (\d+)', output)):
+        if path.startswith(base):
+            return path[len(base) :], int(number)
+    return None
+
+
+def apply_edit(current: str, old: str, new: str) -> str | None:
+    """Replace `old` with `new` in a file: exactly, or else line by line ignoring
+    indentation and trailing spaces (small models re-indent what they copy). None if
+    `old` is not found exactly once."""
+    if old and current.count(old) == 1:
+        return current.replace(old, new)
+    wanted = [line.strip() for line in old.strip("\n").splitlines()]
+    if not wanted or not any(wanted):
+        return None
+    lines = current.splitlines(keepends=True)
+    stripped = [line.strip() for line in lines]
+    starts = [i for i in range(len(lines) - len(wanted) + 1) if stripped[i : i + len(wanted)] == wanted]
+    if len(starts) != 1:
+        return None
+    start = starts[0]
+    replacement = new if new.endswith("\n") or not new else new + "\n"
+    return "".join(lines[:start]) + replacement + "".join(lines[start + len(wanted) :])
+
+
 async def think_fix(
     client: httpx.AsyncClient,
     base_url: str,
@@ -394,9 +583,12 @@ async def think_fix(
     output: str,
     files: dict[str, str],
     language: str | None,
+    facts: str = "",
 ) -> Remedy:
     """Ask the model to explain the failure and choose one action. `cause` comes first in
-    the answer on purpose: the model has to work out the problem before picking a fix."""
+    the answer on purpose: the model has to work out the problem before picking a fix.
+    An edit is a replacement of a few lines, not the whole file: rewriting a file, a small
+    model drops working code (seen: an import fix that also deleted the model class)."""
     reply = f" Write `cause` in {language}." if language else ""
     text = await _complete(
         client,
@@ -406,14 +598,17 @@ async def think_fix(
                 "role": "system",
                 "content": "You debug a small project. A command failed. First write `cause`: what went "
                 "wrong and why, in one or two sentences. Then pick ONE action: edit_file (path relative to the "
-                "project folder, and the file's complete new content), run_command (any bash command run in the "
-                "project folder, e.g. creating a virtual environment or installing a package), or give_up if it "
-                "cannot be fixed from here. Use only real package names. The project's .venv, if it exists, is "
-                "used for the next check automatically." + reply,
+                "project folder; `old`: the exact lines to change, copied from the file; `new`: the lines that "
+                "replace them; change only what the error needs), create_file (path and the complete `content` "
+                "of a file that does not exist yet), run_command (any bash command run in the project folder, "
+                "e.g. installing a package), or give_up if it cannot be fixed from here. Leave unused fields "
+                "empty. Use only real package names. The project's .venv, if it exists, is "
+                "used for the next check automatically. 'Smoke test:' lines come from a test that opened the "
+                "app's pages and sent its forms: fix the project's files, not the test." + reply,
             },
             {
                 "role": "user",
-                "content": f"Task: {request}\nCommand: {command}\nOutput:\n{output[-3000:]}\n\n"
+                "content": f"Task: {request}\nCommand: {command}\nOutput:\n{output[-3000:]}\n\n{facts}"
                 f"Project files:\n{evidence(f'{command} {output}', files)}",
             },
         ],
@@ -424,11 +619,13 @@ async def think_fix(
         data = json.loads(text)
     except ValueError:
         raise GuidedError("the diagnosis was not valid JSON") from None
-    action = data.get("action") if data.get("action") in ("edit_file", "run_command", "give_up") else "give_up"
+    action = data.get("action") if data.get("action") in ACTIONS else "give_up"
     return Remedy(
         cause=str(data.get("cause", "")).strip(),
         action=action,
         path=str(data.get("path", "")).strip(),
+        old=str(data.get("old", "")),
+        new=str(data.get("new", "")),
         content=str(data.get("content", "")),
         command=str(data.get("command", "")).strip(),
     )

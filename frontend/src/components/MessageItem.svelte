@@ -5,7 +5,7 @@
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import Copy from "@lucide/svelte/icons/copy";
   import { speed, tokens } from "../lib/format";
-  import { t } from "../lib/i18n";
+  import { t, tf } from "../lib/i18n";
   import { renderMarkdown } from "../lib/markdown";
   import type { Message } from "../lib/types";
   import ToolCallCard from "./ToolCallCard.svelte";
@@ -37,7 +37,12 @@
 </script>
 
 {#if message.role === "note" && message.kind === "diagnosis"}
-  <div class="diagnosis"><strong>{t("message.diagnosis")}:</strong> {message.content}</div>
+  <div class="diagnosis">
+    <strong>{t("message.diagnosis")}:</strong>
+    {#if message.content}{message.content}{:else if streaming}<span class="pending">{t("message.diagnosis.live")}</span>{:else}{t("message.diagnosis.none")}{/if}
+  </div>
+{:else if message.role === "note" && message.kind === "import_fix"}
+  <div class="diagnosis"><strong>{t("message.diagnosis")}:</strong> {tf("message.import_fix", message.detail ?? {})}</div>
 {:else if message.role === "note"}
   <div class="note">{t("message.note")}</div>
 {:else if message.role === "user"}
@@ -114,6 +119,17 @@
     border-left: 3px solid var(--warn);
     background: color-mix(in srgb, var(--warn) 8%, var(--surface));
     font-size: 13.5px;
+  }
+
+  .diagnosis .pending {
+    color: var(--muted);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes pulse {
+    50% {
+      opacity: 0.45;
+    }
   }
 
   .assistant.repeat .body > :not(.meta) {

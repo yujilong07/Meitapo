@@ -25,6 +25,9 @@ const uk = {
   "message.repeat": "Модель почала дослівно повторювати свою стару відповідь — перервано",
   "message.note": "Meitapo нагадав моделі, що вона має доступ до файлів і команд, і попросив спробувати ще раз",
   "message.diagnosis": "Діагноз",
+  "message.diagnosis.live": "модель аналізує помилку…",
+  "message.diagnosis.none": "модель не змогла запропонувати виправлення",
+  "message.import_fix": "{names} визначено в {right}, а не в {wrong}. Meitapo виправляє імпорт сам, без моделі.",
   "tool.allow_all": "Дозволяти все в цьому завданні",
   "tool.allow_all.hint": "Решту змін і команд цього завдання буде виконано без питань (зміни можна скасувати)",
   "message.copy": "Копіювати",
@@ -190,6 +193,9 @@ const en: Record<Key, string> = {
   "message.repeat": "The model started repeating an old answer word for word — cut off",
   "message.note": "Meitapo reminded the model it can use files and commands, and asked it to try again",
   "message.diagnosis": "Diagnosis",
+  "message.diagnosis.live": "the model is working out the error…",
+  "message.diagnosis.none": "the model could not suggest a fix",
+  "message.import_fix": "{names} is defined in {right}, not in {wrong}. Meitapo fixes the import itself, no model needed.",
   "tool.allow_all": "Allow everything in this task",
   "tool.allow_all.hint": "The rest of this task's changes and commands run without asking (changes can be undone)",
   "message.copy": "Copy",
@@ -348,6 +354,11 @@ export function toolText(name: string): string {
 }
 
 /** Any key built at runtime (severities, statuses...), falling back to the key itself. */
+/** A text with {placeholders} filled in. */
+export function tf(key: Key, values: Record<string, string>): string {
+  return table[key].replace(/\{(\w+)\}/g, (all, name: string) => values[name] ?? all);
+}
+
 export function tx(key: string): string {
   return key in table ? table[key as Key] : key;
 }

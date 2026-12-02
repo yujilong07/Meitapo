@@ -36,7 +36,7 @@ from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import guided
 from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, run_command, system_prompt
-from meitapo.agent.workspace import Policy
+from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
 from meitapo.paths import data_dir
 
@@ -126,7 +126,9 @@ class Message(BaseModel):
     tool_calls: list[ToolCall] = []
     status: Literal["done", "streaming", "stopped", "error"] = "done"
     repeat: bool = False  # cut off: it copied an earlier answer; left out of the history
-    kind: str = ""  # for notes: "" (a reminder to the model) or "diagnosis" (shown with its text)
+    kind: str = ""  # for notes: "" (a reminder to the model), "diagnosis" (shown with its text)
+    # or "import_fix" (Meitapo corrected an import itself; the UI words it from `detail`)
+    detail: dict[str, str] = {}
     error: str | None = None
     stats: Stats | None = None
     created: float = Field(default_factory=_now)
@@ -154,7 +156,8 @@ def history(chat: Chat, policy: Policy | None, language: str | None = None) -> l
     out: list[dict] = [{"role": "system", "content": system_prompt(policy, language)}] if policy else []
     for m in chat.messages:
         if m.role in ("user", "note"):
-            out.append({"role": "user", "content": m.content})
+            if m.content:  # an empty diagnosis (the model found no fix) says nothing
+                out.append({"role": "user", "content": m.content})
             continue
         if m.repeat:
             continue
@@ -546,6 +549,16 @@ class ChatService:
                 return answer  # passed, rejected or timed out
             assert run.command is not None
             output = run.command.output
+            fix = await asyncio.to_thread(guided.fix_import, output, root)
+            if fix is not None:  # exact, no model needed: import the names from where they live
+                detail = {"names": ", ".join(fix.names), "wrong": fix.wrong, "right": ", ".join(fix.right)}
+                self._add_note(chat, answer, Message(role="note", kind="import_fix", detail=detail))
+                answer = self._next_answer(chat)
+                call = await self._tool(chat, answer, "write_file", path=_inside(folder, fix.path), content=fix.content)
+                if call.status != "done":
+                    return answer
+                written[fix.path] = fix.content
+                continue
             found = guided.diagnose(output, plan)
             if found.missing_module:
                 requirements = _read_text(root / "requirements.txt")
@@ -564,34 +577,70 @@ class ChatService:
             if signature in seen or round_ == guided.FIX_ROUNDS:
                 return answer  # no progress, or out of rounds: the user takes it from here
             seen.add(signature)
-            files = {path: content for path, content in written.items()}
+            # The diagnosis shows between the failed check and the fix, from the moment the
+            # model starts on it (on a slow machine that takes minutes).
+            note = Message(role="note", kind="diagnosis", status="streaming")
+            self._add_note(chat, answer, note)
+            facts = await asyncio.to_thread(lambda: guided.module_facts(guided.project_modules(root)))
             try:
-                remedy = await guided.think_fix(client, base_url, request, command, output, files, self._language)
-            except guided.GuidedError:
-                return answer
-            if remedy.cause:
-                # The diagnosis shows between the failed check and the fix: the steps after it
-                # go into a new message.
-                answer.status = "done"
-                self._publish_message(chat, answer)
-                chat.messages.append(Message(role="note", kind="diagnosis", content=remedy.cause))
-                answer = Message(role="assistant", status="streaming")
-                chat.messages.append(answer)
-                self._touch(chat)
-            if remedy.action == "edit_file" and remedy.path and remedy.content.strip():
-                path = remedy.path if remedy.path.startswith(("/", "~")) else f"{folder.rstrip('/')}/{remedy.path}"
-                content = guided.strip_fences(remedy.content, remedy.path)
-                call = await self._tool(chat, answer, "write_file", path=path, content=content)
+                remedy = await guided.think_fix(
+                    client, base_url, request, command, output, dict(written), self._language, facts
+                )
+            except (guided.GuidedError, httpx.HTTPError):
+                remedy = guided.Remedy(cause="", action="give_up")
+            finally:
+                note.status = "done"  # also when stopped: no endless "working it out"
+                self._publish_message(chat, note)
+            note.content = remedy.cause
+            self._save(chat)
+            self._publish_message(chat, note)
+            content = self._remedy_content(policy, folder, remedy)
+            if content is None and not (remedy.action == "run_command" and remedy.command):
+                return answer  # the model gave up, or its answer cannot be applied
+            answer = self._next_answer(chat)
+            if content is not None:
+                call = await self._tool(chat, answer, "write_file", path=_inside(folder, remedy.path), content=content)
                 if call.status == "done":
                     written[remedy.path] = content
-            elif remedy.action == "run_command" and remedy.command:
+            else:
                 command = remedy.command
                 if (root / ".venv" / "bin" / "python").exists():
                     command = guided.in_venv(command)
                 await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-            else:
-                return answer  # the model gave up
         return answer
+
+    def _add_note(self, chat: Chat, answer: Message, note: Message) -> None:
+        """End the current message and show a note after it."""
+        answer.status = "done"
+        self._publish_message(chat, answer)
+        chat.messages.append(note)
+        self._touch(chat)
+
+    def _next_answer(self, chat: Chat) -> Message:
+        """A new message for the steps after a note."""
+        answer = Message(role="assistant", status="streaming")
+        chat.messages.append(answer)
+        self._touch(chat)
+        return answer
+
+    @staticmethod
+    def _remedy_content(policy: Policy, folder: str, remedy: guided.Remedy) -> str | None:
+        """The file content a remedy asks for, or None: a replacement of a few lines
+        (`old` -> `new`), or a whole file for a file that does not exist yet."""
+        if remedy.action not in ("edit_file", "create_file") or not remedy.path:
+            return None
+        try:
+            current = _read_text(policy.locate(_inside(folder, remedy.path)))
+        except PathError:
+            return None
+        if remedy.action == "create_file" or current is None:
+            body = remedy.content or remedy.new
+            return guided.strip_fences(body, remedy.path) if body.strip() else None
+        if remedy.old.strip():
+            return guided.apply_edit(current, remedy.old, remedy.new)
+        if remedy.new.strip():
+            return guided.strip_fences(remedy.new, remedy.path)  # no `old`: the model rewrote the file
+        return None
 
     async def _run_tools(self, chat: Chat, answer: Message) -> None:
         for call in answer.tool_calls:
@@ -677,6 +726,11 @@ class ChatService:
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))
+
+
+def _inside(folder: str, path: str) -> str:
+    """A path the model gave, relative to the project folder unless it is absolute."""
+    return path if path.startswith(("/", "~")) else f"{folder.rstrip('/')}/{path}"
 
 
 def _failed(call: ToolCall) -> bool:
