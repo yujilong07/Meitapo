@@ -371,7 +371,7 @@ def test_an_announced_but_skipped_action_is_pushed_into_a_tool_call(home: Path, 
 
     async def scenario() -> Chat:
         chat = service.create()
-        service.send(chat.id, "напиши простий crud на flask у ~/sublimeproj")
+        service.send(chat.id, "додай простий crud на flask у ~/sublimeproj")  # not "create": free loop
         for _ in range(300):
             if "call1" in service._approvals:
                 break
@@ -411,7 +411,7 @@ def test_a_file_task_that_only_looked_around_is_pushed_to_finish(home: Path, tmp
 
     async def scenario() -> Chat:
         chat = service.create()
-        service.send(chat.id, "напиши простий crud на flask у ~/project")
+        service.send(chat.id, "додай простий crud на flask у ~/project")  # not "create": free loop
         for _ in range(300):
             if "call1" in service._approvals and len(server.requests) == 3:
                 break
@@ -422,7 +422,7 @@ def test_a_file_task_that_only_looked_around_is_pushed_to_finish(home: Path, tmp
 
     asyncio.run(scenario())
     assert server.requests[2]["tool_choice"] == "required"
-    assert "напиши простий crud" in server.requests[2]["messages"][-1]["content"]  # the request is repeated
+    assert "додай простий crud" in server.requests[2]["messages"][-1]["content"]  # the request is repeated
     assert (home / "project" / "app.py").read_text() == "x"
 
 
@@ -433,3 +433,53 @@ def test_file_requests_are_recognised():
     assert _asks_for_file_work("create a script in ~/x")
     assert not _asks_for_file_work("напиши вірш про осінь")  # writing, but not into a file
     assert not _asks_for_file_work("що лежить у теці ~/x?")  # a question, not a task
+
+
+def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
+    """Plan -> each file in a fresh context -> repaired from an exact error -> approved -> run."""
+    from meitapo.agent.guided import wants_new_files
+
+    assert wants_new_files("спробуй написати простенький crud на фласк у /home/me/sublimeproj/")
+    assert not wants_new_files("виправ помилку у ~/project/app.py")  # edits stay in the free loop
+
+    plan = {"folder": "~/shop", "files": [{"path": "app.py", "purpose": "Flask CRUD"}], "run": "python app.py"}
+    replies = [
+        json.dumps(plan),
+        "```python\ndef create(:\n    pass\n```",  # a syntax error...
+        "```python\ndef create():\n    return 1\n```",  # ...fixed from the exact message
+    ]
+    seen: list[dict] = []
+
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        return httpx.Response(200, json={"choices": [{"message": {"content": replies.pop(0)}}]})
+
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+
+    async def scenario() -> Chat:
+        chat = service.create()
+        service.send(chat.id, "створи простий crud на flask у ~/shop")
+        for call_index in range(2):  # the file, then the command
+            for _ in range(300):
+                waiting = [k for k in service._approvals]
+                if waiting:
+                    break
+                await asyncio.sleep(0.01)
+            service.decide(chat.id, waiting[0], "approve")
+            await asyncio.sleep(0.05)
+        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 10)
+        return chat
+
+    chat = asyncio.run(scenario())
+    assert (home / "shop" / "app.py").read_text() == "def create():\n    return 1\n"
+    assert seen[0]["response_format"]["type"] == "json_schema"  # the plan's shape is enforced
+    assert "syntax error at line 1" in seen[2]["messages"][-1]["content"]  # repair got the exact error
+    assert all(len(r["messages"]) == 2 for r in seen)  # every step: a fresh, short context
+    answer = chat.messages[-1]
+    assert answer.content == "- app.py: Flask CRUD"
+    assert [c.name for c in answer.tool_calls] == ["write_file", "run_command"]

@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
+from meitapo.agent import guided
 from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, run_command, system_prompt
 from meitapo.agent.workspace import Policy
 from meitapo.app.events import EventBus
@@ -303,6 +304,13 @@ class ChatService:
         acted = False  # wrote, edited or ran something this turn
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
         try:
+            if self._policy is not None and guided.wants_new_files(request):
+                try:
+                    await self._guided(chat, answer, request)
+                    return
+                except guided.GuidedError:
+                    # No usable plan: fall back to the free tool loop below.
+                    answer.content, answer.tool_calls, answer.status = "", [], "streaming"
             for step in range(MAX_STEPS):
                 if step:
                     answer = Message(role="assistant", status="streaming")
@@ -332,7 +340,8 @@ class ChatService:
             chat.messages.append(Message(role="assistant", status="error", error=f"Stopped after {MAX_STEPS} steps."))
             self._touch(chat)
         except asyncio.CancelledError:
-            pass  # stop pressed: _stream / _run_tools already recorded where it stopped
+            if answer.status == "streaming":
+                answer.status = "stopped"  # _stream / _run_one recorded the rest
         finally:
             chat.updated = _now()
             self._save(chat)
@@ -452,20 +461,62 @@ class ChatService:
         self._save(chat)
         self._publish_message(chat, answer)
 
+    async def _guided(self, chat: Chat, answer: Message, request: str) -> None:
+        """Create files step by step, the app leading (see agent/guided.py)."""
+        policy = self._policy_for(chat.id)
+        base_url = self._base_url()
+        if policy is None or base_url is None:
+            raise guided.GuidedError("no model or tools")
+        async with self._client_factory() as client:
+            try:
+                plan = await guided.make_plan(client, base_url, request, str(policy.home), self._language)
+            except httpx.HTTPError as exc:
+                raise guided.GuidedError(str(exc)) from exc
+            answer.content = guided.outline(plan)
+            self._publish_message(chat, answer)
+            for file in plan.files:
+                path = guided.target_path(plan, file)
+                call = ToolCall(id=_id(), name="write_file", arguments=json.dumps({"path": path}, ensure_ascii=False))
+                answer.tool_calls.append(call)
+                self._publish_message(chat, answer)  # a "writing..." card while the model works
+                content = await guided.write_file(client, base_url, request, plan, file)
+                for _ in range(guided.REPAIRS):
+                    problem = guided.problems(file.path, content)
+                    if problem is None:
+                        break
+                    content = await guided.repair_file(client, base_url, file, content, problem)
+                call.arguments = json.dumps({"path": path, "content": content}, ensure_ascii=False)
+                await self._run_one(chat, answer, call)
+            if plan.run:
+                call = ToolCall(
+                    id=_id(),
+                    name="run_command",
+                    arguments=json.dumps({"command": plan.run, "cwd": plan.folder or "~"}, ensure_ascii=False),
+                )
+                answer.tool_calls.append(call)
+                await self._run_one(chat, answer, call)
+        answer.status = "done"
+        self._save(chat)
+        self._publish_message(chat, answer)
+
     async def _run_tools(self, chat: Chat, answer: Message) -> None:
         for call in answer.tool_calls:
-            try:
-                await self._run_tool(chat, answer, call)
-            except asyncio.CancelledError:
-                if call.change and call.change.status == "pending":
-                    self.changes.reject(call.change.id)
-                    call.change = _view(self.changes.get(call.change.id))
-                if call.access and call.access.status == "pending":
-                    call.access = call.access.model_copy(update={"status": "denied"})
-                if call.command and call.command.status == "pending":
-                    call.command = call.command.model_copy(update={"status": "rejected"})
-                self._finish(chat, answer, call, "rejected", "The user stopped the task.")
-                raise
+            await self._run_one(chat, answer, call)
+
+    async def _run_one(self, chat: Chat, answer: Message, call: ToolCall) -> None:
+        """Run one tool call; if the user presses stop, record what was left undone."""
+        try:
+            await self._run_tool(chat, answer, call)
+        except asyncio.CancelledError:
+            if call.change and call.change.status == "pending":
+                self.changes.reject(call.change.id)
+                call.change = _view(self.changes.get(call.change.id))
+            if call.access and call.access.status == "pending":
+                call.access = call.access.model_copy(update={"status": "denied"})
+            if call.command and call.command.status == "pending":
+                call.command = call.command.model_copy(update={"status": "rejected"})
+            self._finish(chat, answer, call, "rejected", "The user stopped the task.")
+            raise
 
     async def _run_tool(self, chat: Chat, answer: Message, call: ToolCall) -> None:
         while True:
