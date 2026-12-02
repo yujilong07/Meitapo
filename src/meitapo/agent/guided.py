@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
 from dataclasses import dataclass
 
 import httpx
@@ -152,8 +153,20 @@ def strip_fences(text: str, path: str = "") -> str:
         else:
             break
     if name == "requirements.txt":
-        lines = [line for line in lines if not line.strip() or line.lstrip().startswith("#") or _REQUIREMENT.match(line.strip())]
+        lines = [line for line in lines if not line.strip() or line.lstrip().startswith("#") or _is_package(line.strip())]
     return "\n".join(lines) + "\n"
+
+
+def _is_package(line: str) -> bool:
+    """A requirement line that pip can install: looks like one, and does not name a module
+    of Python's standard library (seen: "sqlite3", which makes the whole install fail)."""
+    if not _REQUIREMENT.match(line):
+        return False
+    name = re.split(r"[\[<>=!~;\s]", line, maxsplit=1)[0]
+    return name.lower().replace("-", "_") not in _STDLIB
+
+
+_STDLIB = {name.lower() for name in sys.stdlib_module_names}
 
 
 _SEPARATOR = re.compile(r"^\s*[=\-*#~_`]{3,}\s*$")
@@ -295,8 +308,10 @@ def setup_command(module: str, has_requirements: bool) -> str:
 
 
 def in_venv(command: str) -> str:
-    """Run a python command with the project's .venv interpreter."""
-    return re.sub(r"^(python3?|python3\.\d+)\b", VENV_PYTHON, command.strip())
+    """Run a python or pip command with the project's .venv (a bare `pip install` would hit
+    the system Python, which most distributions refuse to change)."""
+    command = re.sub(r"^pip3?\b", f"{VENV_PYTHON} -m pip", command.strip())
+    return re.sub(r"^(python3?|python3\.\d+)\b", VENV_PYTHON, command)
 
 
 # Commands that start something long-running instead of checking and exiting.
@@ -389,7 +404,7 @@ async def think_fix(
         [
             {
                 "role": "system",
-                "content": "You debug a small project. A check command failed. First write `cause`: what went "
+                "content": "You debug a small project. A command failed. First write `cause`: what went "
                 "wrong and why, in one or two sentences. Then pick ONE action: edit_file (path relative to the "
                 "project folder, and the file's complete new content), run_command (any bash command run in the "
                 "project folder, e.g. creating a virtual environment or installing a package), or give_up if it "
@@ -398,8 +413,8 @@ async def think_fix(
             },
             {
                 "role": "user",
-                "content": f"Task: {request}\nCheck command: {command}\nOutput:\n{output[-3000:]}\n\n"
-                f"Project files:\n{evidence(output, files)}",
+                "content": f"Task: {request}\nCommand: {command}\nOutput:\n{output[-3000:]}\n\n"
+                f"Project files:\n{evidence(f'{command} {output}', files)}",
             },
         ],
         max_tokens=3000,

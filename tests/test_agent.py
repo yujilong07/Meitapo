@@ -515,6 +515,15 @@ def test_file_names_echoed_into_content_and_servers_as_checks():
     assert diagnose("/usr/bin/python3: No module named flask", plan).missing_module == "flask"
 
 
+def test_commands_use_the_project_venv():
+    from meitapo.agent.guided import in_venv
+
+    assert in_venv("pip install flask-login") == ".venv/bin/python -m pip install flask-login"
+    assert in_venv("pip3 install -r requirements.txt") == ".venv/bin/python -m pip install -r requirements.txt"
+    assert in_venv("python3 app.py") == ".venv/bin/python app.py"
+    assert in_venv("rm -rf build") == "rm -rf build"
+
+
 def test_junk_lines_and_fake_requirements_are_cleaned():
     from meitapo.agent.guided import error_signature, strip_fences
 
@@ -522,6 +531,8 @@ def test_junk_lines_and_fake_requirements_are_cleaned():
     assert strip_fences("====================\n\n<!DOCTYPE html>\n", "templates/review.html") == "<!DOCTYPE html>\n"
     cleaned = strip_fences("flask\nThese packages are needed:\nwerkzeug==3.0.1\n", "requirements.txt")
     assert cleaned == "flask\nwerkzeug==3.0.1\n"  # prose dropped; real (even fake-named) specs kept for pip to judge
+    # Standard-library modules are not packages: pip fails the whole install on "sqlite3".
+    assert strip_fences("flask\nflask-sqlalchemy\nsqlite3\nJSON==1.0\n", "requirements.txt") == "flask\nflask-sqlalchemy\n"
     assert error_signature("Traceback...\nNameError: name 'x' is not defined at line 12") == error_signature(
         "other\nNameError: name 'x' is not defined at line 40"
     )

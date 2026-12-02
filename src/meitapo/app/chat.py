@@ -526,36 +526,44 @@ class ChatService:
         self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
         plan: guided.Plan, written: dict[str, str],
     ) -> Message:  # fmt: skip
-        """Run the check; when it fails, debug: a missing package gets a .venv set up once,
-        anything else goes to the model, which states the cause and picks one action (edit a
-        file or run any command). Check again until it passes, the same error repeats, or
-        FIX_ROUNDS run out. Returns the message the last steps went into."""
+        """Run the check; when it fails, debug: a missing package gets a .venv set up (again
+        whenever requirements.txt changed), anything else, including a failed setup, goes to
+        the model, which states the cause and picks one action (edit a file or run any
+        command). Check again until it passes, the same error repeats, or FIX_ROUNDS run
+        out. Returns the message the last steps went into."""
         policy = self._policy_for(chat.id)
         assert policy is not None
         folder = plan.folder or "~"
         root = policy.locate(folder)
         seen: set[str] = set()
-        set_up = False
+        setups: set[str] = set()  # module + requirements.txt each setup was tried with
         for round_ in range(guided.FIX_ROUNDS + 1):
             command = guided.check_command(plan)
             if (root / ".venv" / "bin" / "python").exists():
                 command = guided.in_venv(command)
             run = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-            if run.status != "error" or run.command is None or run.command.status != "done":
+            if not _failed(run):
                 return answer  # passed, rejected or timed out
+            assert run.command is not None
             output = run.command.output
+            found = guided.diagnose(output, plan)
+            if found.missing_module:
+                requirements = _read_text(root / "requirements.txt")
+                attempt = f"{found.missing_module}\n{requirements}"
+                if attempt not in setups:
+                    setups.add(attempt)
+                    command = guided.setup_command(found.missing_module, requirements is not None)
+                    setup = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
+                    if setup.status == "done":
+                        continue  # installed: the next check tells
+                    if not _failed(setup):
+                        return answer  # the user said no, or it timed out
+                    assert setup.command is not None
+                    output = setup.command.output  # pip failed: that is what needs fixing
             signature = guided.error_signature(output)
             if signature in seen or round_ == guided.FIX_ROUNDS:
                 return answer  # no progress, or out of rounds: the user takes it from here
             seen.add(signature)
-            found = guided.diagnose(output, plan)
-            if found.missing_module and not set_up:
-                set_up = True
-                await self._tool(
-                    chat, answer, "run_command",
-                    command=guided.setup_command(found.missing_module, (root / "requirements.txt").exists()), cwd=folder,
-                )  # fmt: skip
-                continue  # whatever the setup printed, the next check tells
             files = {path: content for path, content in written.items()}
             try:
                 remedy = await guided.think_fix(client, base_url, request, command, output, files, self._language)
@@ -577,7 +585,10 @@ class ChatService:
                 if call.status == "done":
                     written[remedy.path] = content
             elif remedy.action == "run_command" and remedy.command:
-                await self._tool(chat, answer, "run_command", command=remedy.command, cwd=folder)
+                command = remedy.command
+                if (root / ".venv" / "bin" / "python").exists():
+                    command = guided.in_venv(command)
+                await self._tool(chat, answer, "run_command", command=command, cwd=folder)
             else:
                 return answer  # the model gave up
         return answer
@@ -666,6 +677,18 @@ class ChatService:
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))
+
+
+def _failed(call: ToolCall) -> bool:
+    """The command ran and exited with an error (not rejected, not timed out)."""
+    return call.status == "error" and call.command is not None and call.command.status == "done"
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def _asks_for_file_work(request: str) -> bool:
