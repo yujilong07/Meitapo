@@ -2,21 +2,21 @@
 
 Steps of the agent loop are streamed (SSE); the guided flow's narrow questions (plan,
 file, diagnosis) are plain JSON completions. `run_task` runs one request through a real
-ChatService with every request approved and returns the chat and what the model was sent.
+ChatService with every request approved (or `decide`d) and returns the chat and what the model was sent.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import httpx
 
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy, Workspace
-from meitapo.app.chat import Chat, ChatService
+from meitapo.app.chat import Chat, ChatService, Decision
 from meitapo.app.events import EventBus
 
 
@@ -56,6 +56,7 @@ class Model:
 def run_task(
     home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str] = (),
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
+    internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
 ) -> tuple[Chat, Model]:  # fmt: skip
     model = Model(steps, guided)
     policy = Policy(
@@ -67,7 +68,8 @@ def run_task(
         EventBus(), lambda: "http://model", root=tmp_path / "chats",
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
         policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
-        auto_decide=lambda call: "approve",
+        auto_decide=lambda call: decide,
+        web_client=lambda: httpx.Client(transport=httpx.MockTransport(internet or _offline)),
     )  # fmt: skip
 
     async def scenario() -> Chat:
@@ -77,3 +79,7 @@ def run_task(
         return chat
 
     return asyncio.run(scenario()), model
+
+
+def _offline(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("tests never touch the network", request=request)

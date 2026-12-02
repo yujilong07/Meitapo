@@ -71,7 +71,7 @@ hardware we do not own (`tests/fixtures/profiles/`).
 frontend/       the interface: Svelte 5 + TypeScript, built into src/meitapo/app/static
 src/meitapo/
   app/          desktop app: window, local API (FastAPI), model runtime, chats
-  agent/        tools, access policy, proposed changes with approve/undo
+  agent/        tools, access policy, proposed changes with approve/undo, web search and pages
   review/       code review: git diff, exact checks, the model as reviewer
   eval/         `meitapo eval`: scenarios (data) run with a real model, judged from outside
   hardware/     detection: types.py (data), probes.py (parsers), detect.py
@@ -94,7 +94,8 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    calls constrained by JSON schema, file access with permissions, diffs and undo
 4. ✅ Code review: explains a change, finds problems (exact checks first, then
    the model), teaches better practice, suggests fixes to approve
-5. Web search and reading; context help (✅ finished tasks compacted, ✅ search in files)
+5. ✅ Web search and reading (DuckDuckGo, each request approved); context help (✅ finished tasks
+   compacted, ✅ search in files)
 6. Guard (before actions) and review loop (after tasks)
 7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine
 8. Images (understanding and generation) and offline voice

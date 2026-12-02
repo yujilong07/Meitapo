@@ -21,7 +21,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from meitapo.agent import facts
+from meitapo.agent import facts, web
 from meitapo.agent.changes import Change, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
@@ -87,6 +87,18 @@ TOOL_SPECS = [
         {"command": {"type": "string"}, "cwd": _PATH},
         ["command", "cwd"],
     ),
+    _fn(
+        "web_search",
+        "Search the internet. Returns titles, addresses and short excerpts.",
+        {"query": {"type": "string"}},
+        ["query"],
+    ),
+    _fn(
+        "read_page",
+        f"Read a web page as text, {web.PAGE_CHARS} characters at a time.",
+        {"url": {"type": "string"}, "start": {"type": "integer", "description": "first character to read, from 0"}},
+        ["url"],
+    ),
 ]
 
 
@@ -145,7 +157,8 @@ def system_prompt(policy: Policy, language: str | None = None) -> str:
         f"({platform.system()}), with tools to work with their files and run commands.\n"
         f"The user's home folder is {policy.home} (also written ~).\n"
         "Every reply is one tool call. Use the tools on files and folders directly, with full paths: "
-        "to change a file, call read_file, then edit_file; to run something, run_command. To fix a "
+        "to change a file, call read_file, then edit_file; to run something, run_command; to look "
+        "something up on the internet, web_search, then read_page. To fix a "
         "failing test or command, run it, read the error, and fix the code it tests, not the test. "
         "The app asks the user to approve changes and commands, so just call the tool. "
         "Call answer when the task is done or for a question you can answer now; ask_user when you "
@@ -187,6 +200,7 @@ class ToolResult:
     applied: bool = False  # the change was applied at once (folder trusted with "auto")
     access: AccessNeeded | None = None  # a folder the user must allow first
     command: Command | None = None  # a command waiting for approval
+    web: web.WebRequest | None = None  # a search or page read waiting for approval
     failed: bool = False
 
 
@@ -361,6 +375,20 @@ class Toolbox:
         if not folder.is_dir():
             raise ValueError(f"{cwd} is not a folder")
         return ToolResult(command=Command(command=command, cwd=folder, shown_cwd=self.policy.show(folder)))
+
+
+    # -- the internet (needs the user: it sends the query or address out) -----------------
+
+    def _web_search(self, query: str) -> ToolResult:
+        if not query.strip():
+            raise ValueError("empty query")
+        return ToolResult(web=web.WebRequest(kind="search", target=" ".join(query.split())))
+
+    def _read_page(self, url: str, start: int = 0) -> ToolResult:
+        url = url.strip()
+        if not url.startswith(("http://", "https://")):
+            raise ValueError(f"not a web address: {url} (it must start with http:// or https://)")
+        return ToolResult(web=web.WebRequest(kind="page", target=url, start=max(0, int(start))))
 
 
 def applied_message(change: Change) -> str:

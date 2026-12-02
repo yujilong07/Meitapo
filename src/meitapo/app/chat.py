@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
-from meitapo.agent import facts, guided, toolchains, trial
+from meitapo.agent import facts, guided, toolchains, trial, web
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
     STEP_SPECS,
@@ -136,6 +136,14 @@ class CommandView(BaseModel):
     output: str = ""
 
 
+class WebView(BaseModel):
+    """A search or page read: what goes out to the internet."""
+
+    kind: Literal["search", "page"]
+    target: str  # the query or the address
+    status: Literal["pending", "running", "done", "rejected", "error"] = "pending"
+
+
 class ToolCall(BaseModel):
     id: str
     name: str
@@ -145,6 +153,7 @@ class ToolCall(BaseModel):
     change: ChangeView | None = None
     access: AccessView | None = None
     command: CommandView | None = None
+    web: WebView | None = None
 
 
 Decision = Literal["approve", "reject", "always"]
@@ -263,7 +272,8 @@ def _step(call: ToolCall) -> str:
         args = {}
     if not isinstance(args, dict):
         args = {}
-    target = next((str(args[k]) for k in ("command", "path", "pattern", "text", "request", "question") if args.get(k)), "")
+    keys = ("command", "path", "pattern", "text", "query", "url", "request", "question")
+    target = next((str(args[k]) for k in keys if args.get(k)), "")
     target = " ".join(target.split())
     target = f" {target[:80]}{'…' if len(target) > 80 else ''}" if target else ""
     if call.status == "rejected":
@@ -291,6 +301,7 @@ class ChatService:
         language: str | None = None,
         changes: ChangeLog | None = None,
         auto_decide: Callable[[ToolCall], Decision] | None = None,
+        web_client: Callable[[], httpx.Client] | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -308,6 +319,8 @@ class ChatService:
         # Decides requests without a person: only for unattended evaluation runs (meitapo
         # eval), which confine it to their own folder. The app never sets it.
         self._auto_decide = auto_decide
+        # Searches and pages; redirects are followed by hand, each hop checked (agent/web.py).
+        self._web_client = web_client or (lambda: httpx.Client(timeout=httpx.Timeout(20.0), follow_redirects=False))
         self._load()
 
     # -- storage --------------------------------------------------------------
@@ -833,7 +846,7 @@ class ChatService:
         commands, "always" means: allow everything else in this task without asking."""
         if self._auto_decide is not None:
             return self._auto_decide(call)
-        acting = call.change is not None or call.command is not None
+        acting = call.change is not None or call.command is not None or call.web is not None
         if acting and chat.id in self._auto_approve:
             return "approve"
         call.status = "awaiting"
@@ -1202,6 +1215,25 @@ class ChatService:
             call.command = call.command.model_copy(update={"status": status, "exit_code": code, "output": output})
             summary = "timed out and was stopped" if code is None else f"exit code {code}"
             return self._finish(chat, answer, call, "done" if code == 0 else "error", f"[{summary}]\n{output}")
+
+        if result.web is not None:
+            request = result.web
+            call.web = WebView(kind=request.kind, target=request.target)
+            if await self._ask(chat, answer, call) == "reject":
+                call.web = call.web.model_copy(update={"status": "rejected"})
+                what = "search" if request.kind == "search" else "page"
+                return self._finish(chat, answer, call, "rejected", f"The user did not allow this {what}.")
+            call.status = "running"
+            call.web = call.web.model_copy(update={"status": "running"})
+            self._publish_message(chat, answer)
+            try:
+                with self._web_client() as client:
+                    output = await asyncio.to_thread(web.run, client, request)
+            except web.WebError as exc:
+                call.web = call.web.model_copy(update={"status": "error"})
+                return self._finish(chat, answer, call, "error", f"Error: {exc}")
+            call.web = call.web.model_copy(update={"status": "done"})
+            return self._finish(chat, answer, call, "done", output)
 
         self._finish(chat, answer, call, "error" if result.failed else "done", result.output)
 

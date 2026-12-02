@@ -98,7 +98,7 @@ def prepare(scenario: Scenario, root: Path) -> Path:
 
 def confined(workdir: Path, shown: str) -> Callable[[ToolCall], Decision]:
     """Decides requests for an unattended run: allows reads, changes and commands inside
-    the scenario folder, refuses everything else. Commands are allowed when they run there
+    the scenario folder, refuses everything else (the internet too). Commands are allowed when they run there
     and every path they name is inside it (or a device such as /dev/null), with no `..`
     and no sudo: enough to keep a confused model away from the user's files."""
     real = str(workdir)
@@ -107,6 +107,8 @@ def confined(workdir: Path, shown: str) -> Callable[[ToolCall], Decision]:
         return any(text == root or text.startswith(root.rstrip("/") + "/") for root in (shown, real))
 
     def decide(call: ToolCall) -> Decision:
+        if call.web is not None:
+            return "reject"  # scenarios run offline: the same result every time
         if call.access is not None:
             return "approve" if inside(call.access.folder) else "reject"
         if call.change is not None:

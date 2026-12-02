@@ -80,6 +80,12 @@ export interface CommandView {
   output: string;
 }
 
+export interface WebView {
+  kind: "search" | "page";
+  target: string;
+  status: "pending" | "running" | "done" | "rejected" | "error";
+}
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -89,6 +95,7 @@ export interface ToolCall {
   change: ChangeView | null;
   access: AccessView | null;
   command: CommandView | null;
+  web: WebView | null;
 }
 
 export interface Workspace {

@@ -6,9 +6,11 @@
   import FileText from "@lucide/svelte/icons/file-text";
   import FolderLock from "@lucide/svelte/icons/folder-lock";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import Globe from "@lucide/svelte/icons/globe";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Play from "@lucide/svelte/icons/play";
+  import Newspaper from "@lucide/svelte/icons/newspaper";
   import Search from "@lucide/svelte/icons/search";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import Undo2 from "@lucide/svelte/icons/undo-2";
@@ -30,6 +32,8 @@
     edit_file: Pencil,
     run_command: SquareTerminal,
     trial_run: Play,
+    web_search: Globe,
+    read_page: Newspaper,
   };
   const Icon = $derived(icons[call.name as keyof typeof icons] ?? FileText);
   const awaiting = $derived(call.status === "awaiting");
@@ -40,6 +44,8 @@
     try {
       const args = JSON.parse(call.arguments || "{}");
       if (args.command) return "";
+      if (args.query) return `"${args.query}"`;
+      if (args.url) return args.start ? `${args.url} · ${args.start}+` : args.url;
       if (args.pattern) return `${args.pattern} · ${args.path ?? ""}`;
       if (args.text) return `"${args.text}" · ${args.path ?? ""}`;
       return args.path ?? "";

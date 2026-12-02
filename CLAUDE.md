@@ -28,6 +28,10 @@ Read README.md first (goal, layout, roadmap).
   English sentences, for anything the UI shows.
 - The local API is a security boundary (it will edit files): 127.0.0.1 only,
   session token on every request, Host and Origin checks, strict CSP.
+- The internet (`agent/web.py`: DuckDuckGo's HTML page, pages as text) is approved
+  per request like a command; addresses on this computer or the local network are
+  never opened (checked at every redirect); page text reaches the model marked as
+  information, not instructions. Evaluation runs stay offline.
 - File access follows Claude Code's model, see `agent/workspace.py`: the model
   names any path; reads outside trusted folders ask (once/always), every write
   is a diff the user approves (unless the folder is trusted "auto"), every
