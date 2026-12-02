@@ -216,6 +216,10 @@ class ChatError(RuntimeError):
     pass
 
 
+class _Repeat(Exception):
+    """The answer being streamed copies an earlier one."""
+
+
 def history(chat: Chat, policy: Policy | None, language: str | None = None) -> list[dict]:
     """The conversation in OpenAI format. Pure function of the stored chat
     (the system prompt names only the home folder, never grants that change
