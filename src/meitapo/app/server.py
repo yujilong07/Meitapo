@@ -22,6 +22,8 @@ from pydantic import BaseModel
 
 from meitapo import __version__
 from meitapo.agent.workspace import Workspace
+from meitapo.review.service import ReviewService
+from meitapo.review.source import Mode, SourceError, Target
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
@@ -44,6 +46,7 @@ class AppContext:
     port: int
     static_dir: Path
     settings_path: Path | None = None
+    reviews: ReviewService | None = None
 
 
 class SendRequest(BaseModel):
@@ -62,6 +65,16 @@ class SettingsPatch(BaseModel):
 
 class WorkspacesRequest(BaseModel):
     workspaces: list[Workspace]
+
+
+class ReviewRequest(BaseModel):
+    folder: str
+    mode: Mode = "working"
+    base: str | None = None
+
+
+class FixDecision(BaseModel):
+    approve: bool
 
 
 class DecisionRequest(BaseModel):
@@ -106,6 +119,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "version": __version__,
             "runtime": ctx.runtime.state.model_dump(mode="json"),
             "chats": ctx.chats.list(),
+            "reviews": ctx.reviews.list() if ctx.reviews else [],
             "settings": settings.model_dump(mode="json"),
         }
 
@@ -196,6 +210,60 @@ def create_app(ctx: AppContext) -> FastAPI:
     def stop(chat_id: str) -> dict:
         ctx.chats.stop(chat_id)
         return {"ok": True}
+
+    # -- code review ----------------------------------------------------------------
+
+    def reviews() -> ReviewService:
+        if ctx.reviews is None:
+            raise HTTPException(404, "code review is not available")
+        return ctx.reviews
+
+    @app.post("/api/reviews")
+    async def start_review(req: ReviewRequest) -> dict:
+        try:
+            # Runs on the event loop: it starts the background review task (reading the diff is fast).
+            review = reviews().start(req.folder, Target(mode=req.mode, base=req.base or None))
+        except SourceError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return review.model_dump(mode="json")
+
+    @app.get("/api/reviews/{review_id}")
+    def get_review(review_id: str) -> dict:
+        try:
+            return reviews().get(review_id).model_dump(mode="json")
+        except SourceError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.delete("/api/reviews/{review_id}")
+    def delete_review(review_id: str) -> dict:
+        reviews().delete(review_id)
+        return {"ok": True}
+
+    @app.post("/api/reviews/{review_id}/stop")
+    def stop_review(review_id: str) -> dict:
+        reviews().stop(review_id)
+        return {"ok": True}
+
+    @app.post("/api/reviews/{review_id}/findings/{finding_id}/fix")
+    def propose_fix(review_id: str, finding_id: str) -> dict:
+        try:
+            return reviews().propose_fix(review_id, finding_id).model_dump(mode="json")
+        except SourceError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/reviews/{review_id}/findings/{finding_id}/fix/decision")
+    def decide_fix(review_id: str, finding_id: str, req: FixDecision) -> dict:
+        try:
+            return reviews().decide_fix(review_id, finding_id, req.approve).model_dump(mode="json")
+        except SourceError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/reviews/{review_id}/findings/{finding_id}/fix/undo")
+    def undo_fix(review_id: str, finding_id: str) -> dict:
+        try:
+            return reviews().undo_fix(review_id, finding_id).model_dump(mode="json")
+        except SourceError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     # -- events ---------------------------------------------------------------------
 

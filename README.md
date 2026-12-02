@@ -70,6 +70,8 @@ hardware we do not own (`tests/fixtures/profiles/`).
 frontend/       the interface: Svelte 5 + TypeScript, built into src/meitapo/app/static
 src/meitapo/
   app/          desktop app: window, local API (FastAPI), model runtime, chats
+  agent/        tools, access policy, proposed changes with approve/undo
+  review/       code review: git diff, exact checks, the model as reviewer
   hardware/     detection: types.py (data), probes.py (parsers), detect.py
   catalog/      model specs, models.toml (seed data), memory estimates
   models/       GGUF header reader, Hugging Face client, local model store
@@ -87,7 +89,9 @@ tests/          unit tests, fixture hardware profiles, fake llama-server
 2. ✅ Model downloads and import, llama.cpp install and serving, benchmark
 3. Desktop app (✅ window, automatic setup, chat), then the agent core: tool
    calls constrained by JSON schema, file access with permissions, diffs and undo
-4. Web search and reading; context help (compaction, search in files)
-5. Guard (before actions) and review loop (after tasks)
-6. Coding toolset (sandboxed shell, tests) and evals; engine flags tuned per machine
-7. Images (understanding and generation) and offline voice
+4. ✅ Code review: explains a change, finds problems (exact checks first, then
+   the model), teaches better practice, suggests fixes to approve
+5. Web search and reading; context help (compaction, search in files)
+6. Guard (before actions) and review loop (after tasks)
+7. Coding toolset (sandboxed shell, tests) and evals; engine flags tuned per machine
+8. Images (understanding and generation) and offline voice

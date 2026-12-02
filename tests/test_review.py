@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+
+from meitapo.agent.changes import ChangeLog
+from meitapo.agent.workspace import Policy
+from meitapo.app.events import EventBus
+from meitapo.review.checks import run_checks
+from meitapo.review.diff import parse_diff
+from meitapo.review.service import ReviewService
+from meitapo.review.source import SourceError, Target, diff_text, repo_root
+
+DIFF = """diff --git a/app.py b/app.py
+index 1111111..2222222 100644
+--- a/app.py
++++ b/app.py
+@@ -1,3 +1,4 @@
+ import os
+-x = 1
++x = 2
++y = eval(input())
+ print(x)
+diff --git a/package-lock.json b/package-lock.json
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1 +1 @@
+-{}
++{"a": 1}
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+"""
+
+
+def test_diffs_are_split_into_files_with_line_numbers():
+    app, lock, logo = parse_diff(DIFF)
+    assert (app.path, app.additions, app.deletions, app.skip_reason()) == ("app.py", 2, 1, None)
+    assert app.numbered().splitlines() == [
+        "@@ -1,3 +1,4 @@",
+        "   1   import os",
+        "     - x = 1",
+        "   2 + x = 2",
+        "   3 + y = eval(input())",
+        "   4   print(x)",
+    ]
+    assert lock.skip_reason() == "generated" and logo.skip_reason() == "binary"
+
+
+# --- git ----------------------------------------------------------------------------------
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "home" / "proj"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "T")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "first")
+    return repo
+
+
+def test_working_changes_include_new_files(repo: Path):
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (repo / "new.py").write_text("print('new')\n")
+    files = {f.path: f for f in parse_diff(diff_text(repo, Target(mode="working")))}
+    assert files["calc.py"].status == "modified" and files["calc.py"].additions == 1
+    assert files["new.py"].status == "added"
+    assert repo_root(repo / "sub" if (repo / "sub").exists() else repo) == repo.resolve()
+
+
+def test_branches_and_commits(repo: Path):
+    git(repo, "switch", "-q", "-c", "feature")
+    (repo / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+    git(repo, "commit", "-qam", "swap")
+    assert parse_diff(diff_text(repo, Target(mode="branch")))[0].path == "calc.py"  # against main
+    assert parse_diff(diff_text(repo, Target(mode="commit")))[0].additions == 1  # the last commit
+
+
+def test_not_a_repository(tmp_path: Path):
+    with pytest.raises(SourceError, match="git repository"):
+        repo_root(tmp_path)
+
+
+def test_classic_python_mistakes_are_found_without_a_model(repo: Path):
+    (repo / "bad.py").write_text(
+        "def add_item(item, items=[]):\n    items.append(item)\n    return items\n\n"
+        "def ask():\n    try:\n        return eval(input())\n    except:\n        return None\n"
+    )
+    found = [(f.line, f.severity, f.title) for f in run_checks(repo, ["bad.py"]) if f.source == "python"]
+    assert found == [
+        (1, "bug", "Mutable default argument in add_item()"),
+        (7, "security", "eval() runs arbitrary code"),
+        (8, "bug", "Bare except:"),
+    ]
+
+
+def test_unsound_fixes_are_dropped():
+    from meitapo.review.service import _fix_is_sound
+
+    code = "def f(x):\n    return x + 1\n"
+    assert _fix_is_sound("a.py", code, "x + 1", "x + 2")
+    assert not _fix_is_sound("a.py", code, "x + 3", "x")  # not in the file
+    assert not _fix_is_sound("a.py", code, "return x + 1", "return (x +")  # would not compile
+    assert not _fix_is_sound("a.py", code, "", "y")
+    assert not _fix_is_sound("a.py", code, "return x + 1", "return x + 1  # fixed!")  # a comment is not a fix
+
+
+def test_python_syntax_errors_are_found_without_a_model(repo: Path):
+    (repo / "broken.py").write_text("def f(:\n    pass\n")
+    found = run_checks(repo, ["broken.py", "calc.py"])
+    assert [(f.path, f.severity, f.source) for f in found if f.source == "python"] == [("broken.py", "bug", "python")]
+
+
+# --- the review service -------------------------------------------------------------------------
+
+
+VERDICT = {
+    "summary": "Changes add() to subtract, which breaks it.",
+    "findings": [
+        {
+            "severity": "bug",
+            "line": 2,
+            "title": "add() subtracts",
+            "explanation": "The name promises addition; callers will get wrong results.",
+            "old_code": "return a - b",
+            "new_code": "return a + b",
+        }
+    ],
+}
+
+
+def service(repo: Path, tmp_path: Path, requests: list) -> ReviewService:
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        reply = VERDICT if "Diff:" in body["messages"][-1]["content"] else {"overview": "One bug."}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply)}}]})
+
+    home = repo.parent
+    return ReviewService(
+        EventBus(),
+        lambda: "http://model",
+        policy=lambda: Policy(home=home),
+        changes=ChangeLog(tmp_path / "changes"),
+        root=tmp_path / "reviews",
+        language="Ukrainian",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+    )
+
+
+def run_review(svc: ReviewService, folder: str):
+    async def scenario():
+        review = svc.start(folder, Target(mode="working"))
+        await asyncio.wait_for(svc._tasks[review.id], 5)
+        return review
+
+    return asyncio.run(scenario())
+
+
+def test_a_review_explains_finds_and_fixes(repo: Path, tmp_path: Path):
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    requests: list = []
+    svc = service(repo, tmp_path, requests)
+    review = run_review(svc, "~/proj")
+
+    assert review.status == "done" and review.repo == "~/proj"
+    file = review.files[0]
+    assert file.state == "done" and file.summary.startswith("Changes add()")
+    finding = file.findings[0]
+    assert (finding.severity, finding.line, finding.source) == ("bug", 2, "model")
+    first = requests[0]
+    assert first["response_format"]["type"] == "json_schema"  # the answer's shape is enforced
+    assert "Ukrainian" in first["messages"][0]["content"] and "   2 + " in first["messages"][1]["content"]
+
+    change = svc.propose_fix(review.id, finding.id)
+    assert change.status == "pending" and (repo / "calc.py").read_text().endswith("a - b\n")  # not yet
+    svc.decide_fix(review.id, finding.id, approve=True)
+    assert (repo / "calc.py").read_text().endswith("a + b\n")
+    svc.undo_fix(review.id, finding.id)
+    assert (repo / "calc.py").read_text().endswith("a - b\n")
+
+    reloaded = ReviewService(EventBus(), lambda: None, lambda: Policy(home=repo.parent), ChangeLog(tmp_path / "changes"), root=tmp_path / "reviews")
+    assert reloaded.get(review.id).files[0].findings[0].change.status == "undone"
+
+
+def test_a_stale_fix_is_refused(repo: Path, tmp_path: Path):
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    svc = service(repo, tmp_path, [])
+    review = run_review(svc, "~/proj")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a * b\n")  # edited meanwhile
+    with pytest.raises(SourceError, match="no longer matches"):
+        svc.propose_fix(review.id, review.files[0].findings[0].id)
+
+
+def test_nothing_to_review(repo: Path, tmp_path: Path):
+    with pytest.raises(SourceError, match="no changes"):
+        service(repo, tmp_path, []).start("~/proj", Target())

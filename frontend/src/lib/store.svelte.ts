@@ -1,7 +1,17 @@
 // The app's state, kept in sync with the core through events.
 
 import { api, connectEvents, initialChat, post } from "./api";
-import type { AppEvent, Chat, ChatSummary, RuntimeState, Settings, Workspace } from "./types";
+import type {
+  AppEvent,
+  Chat,
+  ChatSummary,
+  Review,
+  ReviewMode,
+  ReviewSummary,
+  RuntimeState,
+  Settings,
+  Workspace,
+} from "./types";
 
 interface AppState {
   connected: boolean;
@@ -9,6 +19,9 @@ interface AppState {
   chats: ChatSummary[];
   current: Chat | null;
   settings: Settings | null;
+  mode: "chats" | "reviews";
+  reviews: ReviewSummary[];
+  review: Review | null; // the open review; null shows the "new review" form
   notice: string | null; // a transient error to show the user
 }
 
@@ -18,6 +31,9 @@ export const app: AppState = $state({
   chats: [],
   current: null,
   settings: null,
+  mode: "chats",
+  reviews: [],
+  review: null,
   notice: null,
 });
 
@@ -30,9 +46,12 @@ export function notify(message: string): void {
 }
 
 async function refresh(): Promise<void> {
-  const state = await api<{ runtime: RuntimeState; chats: ChatSummary[]; settings: Settings }>("/state");
+  const state = await api<{ runtime: RuntimeState; chats: ChatSummary[]; settings: Settings; reviews: ReviewSummary[] }>(
+    "/state",
+  );
   app.runtime = state.runtime;
   app.chats = state.chats;
+  app.reviews = state.reviews;
   app.settings = state.settings;
   if (app.current) {
     try {
@@ -53,6 +72,12 @@ function handle(event: AppEvent): void {
       break;
     case "settings":
       app.settings = event.settings;
+      break;
+    case "reviews":
+      app.reviews = event.reviews;
+      break;
+    case "review":
+      if (app.review?.id === event.review.id) app.review = event.review;
       break;
     case "chat":
       if (app.current?.id === event.chat.id) app.current = event.chat;
@@ -136,6 +161,39 @@ export async function pickFolder(): Promise<string | null> {
   const bridge = (window as unknown as { pywebview?: { api?: { pick_folder?: () => Promise<string | null> } } }).pywebview;
   if (bridge?.api?.pick_folder) return bridge.api.pick_folder();
   return window.prompt("Folder path") || null;
+}
+
+// -- code review ----------------------------------------------------------------
+
+export async function startReview(folder: string, mode: ReviewMode, base: string): Promise<void> {
+  app.review = await post<Review>("/reviews", { folder, mode, base: base.trim() || null });
+}
+
+export async function openReview(id: string): Promise<void> {
+  app.review = await api<Review>(`/reviews/${id}`);
+}
+
+export async function deleteReview(id: string): Promise<void> {
+  await api(`/reviews/${id}`, { method: "DELETE" });
+  if (app.review?.id === id) app.review = null;
+}
+
+export async function stopReview(): Promise<void> {
+  if (app.review) await post(`/reviews/${app.review.id}/stop`);
+}
+
+const findingPath = (findingId: string) => `/reviews/${app.review!.id}/findings/${findingId}/fix`;
+
+export async function proposeFix(findingId: string): Promise<void> {
+  await post(findingPath(findingId));
+}
+
+export async function decideFix(findingId: string, approve: boolean): Promise<void> {
+  await post(`${findingPath(findingId)}/decision`, { approve });
+}
+
+export async function undoFix(findingId: string): Promise<void> {
+  await post(`${findingPath(findingId)}/undo`);
 }
 
 export async function setThinking(thinking: boolean): Promise<void> {

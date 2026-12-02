@@ -131,7 +131,59 @@ export interface Settings {
   main_model: { id: string; quant: string } | null;
 }
 
+export type ReviewMode = "working" | "branch" | "commit";
+
+export interface Finding {
+  id: string;
+  severity: "bug" | "security" | "performance" | "style" | "suggestion";
+  line: number | null;
+  title: string;
+  explanation: string;
+  old_code: string;
+  new_code: string;
+  source: "model" | "python" | "ruff";
+  code: string;
+  change: ChangeView | null;
+}
+
+export interface FileReview {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+  state: "waiting" | "reviewing" | "done" | "skipped" | "error";
+  skipped: string | null;
+  summary: string;
+  findings: Finding[];
+  error: string | null;
+}
+
+export interface Review {
+  id: string;
+  repo: string;
+  repo_path: string;
+  target: { mode: ReviewMode; base: string | null };
+  status: "running" | "done" | "stopped" | "error";
+  created: number;
+  overview: string;
+  files: FileReview[];
+  error: string | null;
+}
+
+export interface ReviewSummary {
+  id: string;
+  repo: string;
+  target: { mode: ReviewMode; base: string | null };
+  status: Review["status"];
+  created: number;
+  files: number;
+  findings: number;
+}
+
 export type AppEvent =
+  | { type: "review"; review: Review }
+  | { type: "reviews"; reviews: ReviewSummary[] }
   | { type: "runtime"; state: RuntimeState }
   | { type: "chats"; chats: ChatSummary[] }
   | { type: "chat"; chat: Chat }

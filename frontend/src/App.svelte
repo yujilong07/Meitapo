@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import ChatView from "./components/ChatView.svelte";
+  import NewReview from "./components/NewReview.svelte";
+  import ReviewView from "./components/ReviewView.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import StatusBar from "./components/StatusBar.svelte";
@@ -26,8 +28,12 @@
 {:else}
   <div class="layout">
     <Sidebar onChangeModel={() => (pickingModel = true)} />
-    <main>
-      <ChatView />
+    <main class:scroll={app.mode === "reviews"}>
+      {#if app.mode === "reviews"}
+        {#if app.review}<ReviewView />{:else}<NewReview />{/if}
+      {:else}
+        <ChatView />
+      {/if}
     </main>
     <StatusBar onChangeModel={() => (pickingModel = true)} />
   </div>
@@ -51,6 +57,10 @@
   main {
     min-width: 0;
     min-height: 0;
+  }
+
+  main.scroll {
+    overflow-y: auto;
   }
 
   .splash {

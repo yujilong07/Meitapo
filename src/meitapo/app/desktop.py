@@ -22,7 +22,9 @@ from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import AppContext, create_app, new_token
 from meitapo.engines.server import DEFAULT_HOST, free_port
+from meitapo.agent.changes import ChangeLog
 from meitapo.agent.tools import system_language
+from meitapo.review.service import ReviewService
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.paths import data_dir
 from meitapo.settings import load_settings, save_settings
@@ -57,16 +59,22 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     ensure_interface()
     bus = EventBus()
     runtime = ModelRuntime(bus)
+    language = system_language()
+    changes = ChangeLog()
     chats = ChatService(
         bus,
         lambda: runtime.base_url,
         policy=_policy,
         trust=lambda folder: _trust(bus, folder),
-        language=system_language(),
+        language=language,
+        changes=changes,
     )
+    reviews = ReviewService(bus, lambda: runtime.base_url, policy=_policy, changes=changes, language=language)
     port = port or free_port()
     token = new_token()
-    app = create_app(AppContext(bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR))
+    app = create_app(
+        AppContext(bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews)
+    )
 
     server = uvicorn.Server(uvicorn.Config(app, host=DEFAULT_HOST, port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, name="meitapo-api", daemon=True)

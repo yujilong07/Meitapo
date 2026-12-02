@@ -1,0 +1,74 @@
+"""What to review: the changes in a git repository, read with git itself.
+
+    working   everything not committed yet (staged, unstaged, new files)
+    branch    the current branch against a base branch (default: main/master)
+    commit    one commit (default: the last one)
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+Mode = Literal["working", "branch", "commit"]
+MAX_NEW_FILE_BYTES = 200_000
+
+
+class SourceError(RuntimeError):
+    pass
+
+
+class Target(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mode: Mode = "working"
+    base: str | None = None  # branch to compare with, or the commit to review
+
+
+def _git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,)) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, check=False
+        )
+    except FileNotFoundError:
+        raise SourceError("git is not installed") from None
+    if result.returncode not in ok_codes:
+        raise SourceError(result.stderr.strip() or f"git {args[0]} failed")
+    return result.stdout
+
+
+def repo_root(path: Path) -> Path:
+    try:
+        return Path(_git(path, "rev-parse", "--show-toplevel").strip()).resolve()
+    except SourceError:
+        raise SourceError(f"{path} is not inside a git repository") from None
+
+
+def default_base(repo: Path) -> str:
+    for name in ("main", "master"):
+        if _git(repo, "rev-parse", "--verify", "--quiet", name, ok_codes=(0, 1)).strip():
+            return name
+    raise SourceError("no main or master branch; name the base branch")
+
+
+def diff_text(repo: Path, target: Target) -> str:
+    """The unified diff for the target, new untracked files included for 'working'."""
+    common = ("--no-color", "--no-ext-diff", "-M", "--unified=3")
+    if target.mode == "commit":
+        return _git(repo, "show", "--format=", *common, target.base or "HEAD")
+    if target.mode == "branch":
+        base = target.base or default_base(repo)
+        return _git(repo, "diff", *common, f"{base}...HEAD")
+    has_head = bool(_git(repo, "rev-parse", "--verify", "--quiet", "HEAD", ok_codes=(0, 1)).strip())
+    text = _git(repo, "diff", *common, "HEAD") if has_head else _git(repo, "diff", *common, "--cached")
+    for name in _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if not name:
+            continue
+        file = repo / name
+        if file.is_file() and file.stat().st_size <= MAX_NEW_FILE_BYTES:
+            # git prints a new-file diff for /dev/null -> file and exits 1 ("they differ")
+            text += _git(repo, "diff", *common, "--no-index", "--", "/dev/null", name, ok_codes=(0, 1))
+    return text

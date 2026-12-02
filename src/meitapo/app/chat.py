@@ -31,7 +31,8 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field
 
-from meitapo.agent.changes import ChangeError, ChangeLog
+from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
+from meitapo.agent.changes import view as _view
 from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, run_command, system_prompt
 from meitapo.agent.workspace import Policy
 from meitapo.app.events import EventBus
@@ -62,18 +63,6 @@ class Stats(BaseModel):
     prefill_tps: float | None = None
     decode_tps: float | None = None
     context_used: int = 0  # tokens in the context after this answer
-
-
-class ChangeView(BaseModel):
-    """What the UI shows for a proposed file change."""
-
-    id: str
-    path: str
-    diff: str
-    added: int
-    removed: int
-    new_file: bool
-    status: Literal["pending", "applied", "rejected", "undone"]
 
 
 class AccessView(BaseModel):
@@ -512,19 +501,6 @@ def _probe(text: str) -> str:
     """The start of a text, whitespace-insensitive; "" while shorter than the probe."""
     flat = " ".join(text.split())
     return flat[:REPEAT_PROBE] if len(flat) >= REPEAT_PROBE else ""
-
-
-def _view(change) -> ChangeView:
-    summary = change.summary()
-    return ChangeView(
-        id=change.id,
-        path=change.shown_path,
-        diff=change.diff,
-        added=summary["added"],
-        removed=summary["removed"],
-        new_file=summary["new_file"],
-        status=change.status,
-    )
 
 
 def _stats(timings: dict) -> Stats:

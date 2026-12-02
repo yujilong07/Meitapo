@@ -127,3 +127,28 @@ class ChangeLog:
             _write(path, change.before)
         change.status = "undone"
         return self.save(change)
+
+
+class ChangeView(BaseModel):
+    """What the UI shows for a proposed file change."""
+
+    id: str
+    path: str
+    diff: str
+    added: int
+    removed: int
+    new_file: bool
+    status: Status
+
+
+def view(change: Change) -> ChangeView:
+    summary = change.summary()
+    return ChangeView(
+        id=change.id,
+        path=change.shown_path,
+        diff=change.diff,
+        added=summary["added"],
+        removed=summary["removed"],
+        new_file=summary["new_file"],
+        status=change.status,
+    )
