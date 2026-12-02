@@ -242,11 +242,13 @@ class ModelRuntime:
             raise RuntimeError("llama.cpp or the model is missing; choose the model again to install it")
         settings = load_settings(self.deps.settings_path)
         prefs = Preferences(speed=settings.speed)
-        assignment = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
+        calibration = self._calibration(profile)
+        assignment = assign(profile, catalog, ref.id, ref.quant, prefs, calibration)
         port = free_port()
+        flags = calibration.flags_for(assignment.placement.value, assignment.kv_cache_type) if calibration else None
         command = server_command(
             engine.server, installed.path, assignment,
-            threads=profile.cpu.physical_cores, port=port, webui=False,
+            threads=profile.cpu.physical_cores, port=port, webui=False, flags=flags,
         )  # fmt: skip
         server = self.deps.make_server(command, port, self.deps.logs_dir / f"llama-server-{ref.id}.log")
         server.start()

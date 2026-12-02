@@ -9,18 +9,41 @@ and prompt speed gives the prefill rate (billion params x tokens/s).
 Those three numbers predict every other model on the same hardware.
 Measurements from bigger models take precedence: they are less distorted
 by fixed per-token overhead.
+
+`meitapo bench --tune` also finds the engine settings that are fastest here
+(EngineFlags; flash attention alone changes speed by ~50% on some CPUs, in
+either direction) and keeps them per kind of placement and KV cache.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from meitapo.hardware.types import GiB, HardwareProfile
 from meitapo.paths import data_dir
+
+
+class EngineFlags(BaseModel):
+    """llama-server settings whose best value depends on the machine."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    flash_attn: Literal["auto", "on", "off"] = "auto"
+    threads_batch: int | None = None  # threads for prompt processing; None: as many as for generation
+
+    def describe(self, threads: int) -> str:
+        return f"flash attention {self.flash_attn}, {self.threads_batch or threads} threads for prompts"
+
+
+def flags_key(placement: str, kv_cache_type: str) -> str:
+    """Tuned settings apply to runs like the one they were found with."""
+    return f"{placement}:{kv_cache_type}"
 
 
 class BenchResult(BaseModel):
@@ -41,6 +64,7 @@ class BenchResult(BaseModel):
     long_decode_tps: float
     prompt_tokens: int
     prefill_tps: float
+    flags: EngineFlags = EngineFlags()  # the settings it ran with
     measured_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @property
@@ -82,6 +106,10 @@ class Calibration(BaseModel):
     cpu_source_bytes: int = 0
     gpu_source_bytes: int = 0
     results: tuple[BenchResult, ...] = ()
+    flags: dict[str, EngineFlags] = {}  # the fastest settings found here, by flags_key
+
+    def flags_for(self, placement: str, kv_cache_type: str) -> EngineFlags | None:
+        return self.flags.get(flags_key(placement, kv_cache_type))
 
     def with_result(self, r: BenchResult) -> Calibration:
         """Add a result; it calibrates its pool unless a bigger model already did.
@@ -133,9 +161,16 @@ class CalibrationStore:
         return self._read().machines.get(fingerprint(profile))
 
     def add(self, profile: HardwareProfile, result: BenchResult) -> Calibration:
-        data = self._read()
         key = fingerprint(profile)
-        updated = data.machines.get(key, Calibration(fingerprint=key)).with_result(result)
+        return self._update(key, lambda c: c.with_result(result))
+
+    def set_flags(self, profile: HardwareProfile, placement: str, kv_cache_type: str, flags: EngineFlags) -> Calibration:
+        key = fingerprint(profile)
+        return self._update(key, lambda c: c.model_copy(update={"flags": c.flags | {flags_key(placement, kv_cache_type): flags}}))
+
+    def _update(self, key: str, change: Callable[[Calibration], Calibration]) -> Calibration:
+        data = self._read()
+        updated = change(data.machines.get(key, Calibration(fingerprint=key)))
         data.machines[key] = updated
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")

@@ -82,6 +82,19 @@ def test_store_keeps_one_calibration_per_machine(tmp_path: Path):
     assert store.load(other) is None
 
 
+def test_tuned_engine_settings_are_kept_per_kind_of_run(tmp_path: Path):
+    from meitapo.calibration import EngineFlags
+
+    store = CalibrationStore(tmp_path / "calibration.json")
+    laptop = load_profile("laptop_i7_mx150_nouveau")
+    store.add(laptop, _result())
+    store.set_flags(laptop, "cpu", "f16", EngineFlags(flash_attn="off", threads_batch=8))
+    calibration = CalibrationStore(store.path).load(laptop)
+    assert calibration.flags_for("cpu", "f16") == EngineFlags(flash_attn="off", threads_batch=8)
+    assert calibration.flags_for("cpu", "q8_0") is None and calibration.flags_for("gpu", "f16") is None
+    assert calibration.cpu_bandwidth_gbs == pytest.approx(WEIGHT_GBS)  # the measurements stay
+
+
 def test_store_survives_an_old_or_broken_file(tmp_path: Path):
     path = tmp_path / "calibration.json"
     path.write_text(json.dumps({"machines": {"abc": {"fingerprint": "abc", "bogus": 1}}}))

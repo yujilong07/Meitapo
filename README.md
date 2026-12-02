@@ -32,7 +32,7 @@ Command line tools for the same pieces:
 meitapo hw | plan [--speed fast|balanced|quality] [--profile F.json]
 meitapo models list | show REPO [--quant Q] | pull [--plan] | import FILE | rm ID
 meitapo engine install | status
-meitapo bench [--model ID]          # measure real speed; plans use it from then on
+meitapo bench [--model ID] [--tune] # measure real speed (--tune: also find the fastest engine settings)
 meitapo serve [--model ID]          # llama.cpp's own test page + OpenAI-compatible API
 meitapo app --no-window             # the core without a window (prints its address)
 meitapo eval [--minutes 30] [--model ID]  # real tasks, unattended, scored; continues next time
@@ -96,5 +96,5 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    the model), teaches better practice, suggests fixes to approve
 5. Web search and reading; context help (✅ finished tasks compacted, ✅ search in files)
 6. Guard (before actions) and review loop (after tasks)
-7. Coding toolset (sandboxed shell, tests) and evals; engine flags tuned per machine
+7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine
 8. Images (understanding and generation) and offline voice

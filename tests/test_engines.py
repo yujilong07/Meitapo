@@ -207,6 +207,40 @@ def test_quantised_kv_cache_turns_on_flash_attention():
     assert command[-1] == "--no-webui"
 
 
+def test_tuned_settings_reach_the_server_command():
+    from meitapo.calibration import EngineFlags
+
+    tuned = EngineFlags(flash_attn="off", threads_batch=8)
+    joined = " ".join(server_command(Path("s"), Path("m"), _assignment(), threads=4, port=1, flags=tuned))
+    assert "--flash-attn off" in joined and "--threads-batch 8" in joined
+    default = " ".join(server_command(Path("s"), Path("m"), _assignment(), threads=4, port=1, flags=EngineFlags()))
+    assert "--flash-attn" not in default and "--threads-batch" not in default  # llama.cpp decides
+    quantised = _assignment(kv_cache_type="q8_0")
+    joined = " ".join(server_command(Path("s"), Path("m"), quantised, threads=4, port=1, flags=tuned))
+    assert "--flash-attn on" in joined and "--flash-attn off" not in joined  # q8_0 needs it
+
+
+def test_tuning_tries_what_can_matter_and_keeps_the_fastest_agent_step():
+    from meitapo.calibration import EngineFlags
+    from meitapo.engines.bench import Speeds
+    from meitapo.engines.tuning import candidates, fastest, step_seconds
+
+    laptop = candidates("cpu", "f16", physical_cores=4, logical_cores=8)
+    assert [(f.flash_attn, f.threads_batch) for f in laptop] == [("off", None), ("off", 8), ("on", None), ("on", 8)]
+    assert [f.flash_attn for f in candidates("cpu", "q8_0", 4, 8)] == ["on", "on"]  # a quantised cache needs it
+    assert [f.threads_batch for f in candidates("gpu", "f16", 8, 16)] == [None, None]  # the GPU does the work
+
+    def speeds(prefill: float, decode: float) -> Speeds:
+        return Speeds(short_context=50, short_decode_tps=decode * 2, long_context=1100, long_decode_tps=decode,
+                      prompt_tokens=1024, prefill_tps=prefill)  # fmt: skip
+
+    # Measured on a 2017 laptop: flash attention reads prompts faster but writes slower.
+    off, on = EngineFlags(flash_attn="off"), EngineFlags(flash_attn="on")
+    assert step_seconds(speeds(15, 3.6)) == pytest.approx(800 / 15 + 80 / 3.6)
+    assert fastest([(off, speeds(15, 3.6)), (on, speeds(17.7, 2.3))]) == off  # slower writing costs more than faster reading saves
+    assert fastest([(off, speeds(10, 3.6)), (on, speeds(20, 3.0))]) == on
+
+
 def _fake_server(tmp_path: Path, *extra: str) -> LlamaServer:
     port = free_port()
     command = [sys.executable, str(FAKE_SERVER), "--port", str(port), *extra]

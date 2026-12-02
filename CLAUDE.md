@@ -85,6 +85,6 @@ npm --prefix frontend run check|build     # type-check / build the interface
 .venv/bin/meitapo plan [--profile F.json] [--speed fast|balanced|quality]
 .venv/bin/meitapo models list|show|pull|import|rm
 .venv/bin/meitapo engine install|status
-.venv/bin/meitapo serve [--model ID] | bench [--model ID]
+.venv/bin/meitapo serve [--model ID] | bench [--model ID] [--tune]
 .venv/bin/meitapo eval [--minutes 30] [--only IDS] [--new-round] [--report]
 ```

@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import signal
 import subprocess
+from pathlib import Path
 
 import httpx
 
-from meitapo.calibration import BenchResult, CalibrationStore
+from meitapo.calibration import BenchResult, CalibrationStore, EngineFlags
 from meitapo.catalog.estimate import active_bytes_per_token, kv_cost_bytes_per_token
 from meitapo.cli.common import (
     CliError,
@@ -25,6 +26,8 @@ from meitapo.download import DownloadError
 from meitapo.engines.bench import measure
 from meitapo.engines.llamacpp import EngineError, Variant, choose_variant, install, installed_engine
 from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, port_is_free, server_command
+from meitapo.engines.tuning import candidates, fastest, step_seconds
+from meitapo.hardware.types import HardwareProfile
 from meitapo.models.store import InstalledModel, ModelStore
 from meitapo.paths import data_dir
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, SpeedPreference, assign
@@ -60,6 +63,10 @@ def register(commands: argparse._SubParsersAction) -> None:
     bench.add_argument("--role", choices=["main", "guard", "reviewer"], default="main")
     bench.add_argument("--prompt-tokens", type=int, default=1024, help="long-context prompt length (default: 1024)")
     bench.add_argument("--generate", type=int, default=48, help="tokens generated per run (default: 48)")
+    bench.add_argument(
+        "--tune", action="store_true",
+        help="first try the engine settings that can matter here and keep the fastest (takes a few times longer)",
+    )  # fmt: skip
     add_speed_argument(bench)
     bench.set_defaults(handler=run_bench)
 
@@ -122,6 +129,48 @@ def resolve_target(args: argparse.Namespace) -> tuple[InstalledModel, Assignment
     return model, chosen
 
 
+def tuned_flags(profile: HardwareProfile, assignment: Assignment) -> EngineFlags | None:
+    """The engine settings `meitapo bench --tune` found fastest for runs like this one."""
+    calibration = calibration_for(profile)
+    return calibration.flags_for(assignment.placement.value, assignment.kv_cache_type) if calibration else None
+
+
+def _tune(
+    args: argparse.Namespace, server_path: Path, model_path: Path, assignment: Assignment, profile: HardwareProfile,
+    log: Path,
+) -> EngineFlags:  # fmt: skip
+    """Run each candidate setting once and keep the one with the fastest agent step."""
+    threads = profile.cpu.physical_cores
+    options = candidates(assignment.placement.value, assignment.kv_cache_type, threads, profile.cpu.logical_cores)
+    if len(options) == 1:
+        return options[0]
+    print(f"Trying {len(options)} engine settings (one measurement each):")
+    tried = []
+    for index, flags in enumerate(options, 1):
+        print(f"  [{index}/{len(options)}] {flags.describe(threads)}")
+        port = free_port()
+        command = server_command(server_path, model_path, assignment, threads=threads, port=port, webui=False, flags=flags)
+        try:
+            with LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log) as server, http_client() as client:
+                speeds = measure(client, server.base_url, long_prompt_tokens=args.prompt_tokens, generate=args.generate, rounds=1)
+        except (EngineError, httpx.HTTPError) as exc:
+            print(f"      did not run: {exc}")
+            continue
+        tried.append((flags, speeds))
+        print(
+            f"      prompts {speeds.prefill_tps:.1f} tok/s, generation {speeds.long_decode_tps:.1f} tok/s"
+            f" -> {step_seconds(speeds):.1f} s per agent step"
+        )
+    if not tried:
+        raise CliError("no engine setting ran; see the log: " + str(log))
+    best = fastest(tried)
+    slowest = max(step_seconds(speeds) for _, speeds in tried)
+    gain = 1 - step_seconds(dict(tried)[best]) / slowest
+    CalibrationStore().set_flags(profile, assignment.placement.value, assignment.kv_cache_type, best)
+    print(f"Fastest here: {best.describe(threads)} ({gain:.0%} faster than the slowest). Saved; the app uses it.")
+    return best
+
+
 def _raise_keyboard_interrupt(_signum: int, _frame: object) -> None:
     raise KeyboardInterrupt
 
@@ -134,8 +183,8 @@ def run_serve(args: argparse.Namespace) -> int:
     port = args.port if port_is_free(args.port, args.host) else free_port(args.host)
     profile = load_profile(None)
     command = server_command(
-        engine.server, model.path, assignment,
-        threads=profile.cpu.physical_cores, host=args.host, port=port, webui=not args.no_webui,
+        engine.server, model.path, assignment, threads=profile.cpu.physical_cores, host=args.host, port=port,
+        webui=not args.no_webui, flags=tuned_flags(profile, assignment),
     )  # fmt: skip
     log = data_dir() / "logs" / f"llama-server-{assignment.model_id}.log"
     server = LlamaServer(command, host=args.host, port=port, log_path=log)
@@ -168,14 +217,17 @@ def run_bench(args: argparse.Namespace) -> int:
     model, assignment = resolve_target(args)
     profile = load_profile(None)
     spec = full_catalog(ModelStore()).get(assignment.model_id)
-    port = free_port()
     threads = profile.cpu.physical_cores
-    command = server_command(engine.server, model.path, assignment, threads=threads, port=port, webui=False)
     log = data_dir() / "logs" / f"llama-server-{assignment.model_id}.log"
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
 
     print(f"Benchmarking {format_assignment(assignment)}")
     print("  Close heavy programs for steadier numbers. On a slow CPU this takes a few minutes.")
+    flags = tuned_flags(profile, assignment)
+    if args.tune:
+        flags = _tune(args, engine.server, model.path, assignment, profile, log)
+    port = free_port()
+    command = server_command(engine.server, model.path, assignment, threads=threads, port=port, webui=False, flags=flags)
     try:
         with LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log) as server, http_client() as client:
             speeds = measure(
@@ -204,6 +256,7 @@ def run_bench(args: argparse.Namespace) -> int:
         long_decode_tps=speeds.long_decode_tps,
         prompt_tokens=speeds.prompt_tokens,
         prefill_tps=speeds.prefill_tps,
+        flags=flags or EngineFlags(),
     )
     calibration = CalibrationStore().add(profile, result)
     print("Measured")

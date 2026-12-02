@@ -14,7 +14,7 @@ import signal
 import time
 
 from meitapo.cli.common import CliError, load_profile
-from meitapo.cli.engine_cmd import resolve_target
+from meitapo.cli.engine_cmd import resolve_target, tuned_flags
 from meitapo.cli.format import format_assignment
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.engines.llamacpp import EngineError, installed_engine
@@ -80,9 +80,11 @@ def run_eval(args: argparse.Namespace) -> int:
     if hasattr(os, "nice"):
         os.nice(19)  # the lowest priority, inherited by the model server: the laptop stays usable
     port = free_port()
+    profile = load_profile(None)
     command = server_command(
-        engine.server, model.path, assignment, threads=load_profile(None).cpu.physical_cores, port=port, webui=False
-    )
+        engine.server, model.path, assignment, threads=profile.cpu.physical_cores, port=port, webui=False,
+        flags=tuned_flags(profile, assignment),
+    )  # fmt: skip
     server = LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=data_dir() / "logs" / f"eval-{label}.log")
     signal.signal(signal.SIGTERM, _interrupt)
     print(f"Evaluating {format_assignment(assignment)}")

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 
+from meitapo.calibration import EngineFlags
 from meitapo.engines.llamacpp import EngineError
 from meitapo.planner import Assignment
 
@@ -34,7 +35,10 @@ def server_command(
     host: str = DEFAULT_HOST,
     port: int,
     webui: bool = True,
+    flags: EngineFlags | None = None,
 ) -> list[str]:
+    """The llama-server command line. `flags`: the settings `meitapo bench --tune` found
+    fastest on this machine (None: llama.cpp's defaults)."""
     command = [
         str(server),
         "--model", str(model_path),
@@ -50,6 +54,10 @@ def server_command(
     if a.kv_cache_type != "f16":
         # A quantised V cache requires flash attention.
         command += ["--cache-type-k", a.kv_cache_type, "--cache-type-v", a.kv_cache_type, "--flash-attn", "on"]
+    elif flags is not None and flags.flash_attn != "auto":
+        command += ["--flash-attn", flags.flash_attn]
+    if flags is not None and flags.threads_batch:
+        command += ["--threads-batch", str(flags.threads_batch)]
     if not webui:
         command.append("--no-webui")
     return command
