@@ -43,6 +43,12 @@
   </div>
 {:else if message.role === "note" && message.kind === "import_fix"}
   <div class="diagnosis"><strong>{t("message.diagnosis")}:</strong> {tf("message.import_fix", message.detail ?? {})}</div>
+{:else if message.role === "note" && message.kind === "run_hint"}
+  <div class="run-hint">
+    <span>{t("message.run_hint")}</span>
+    <code>cd {message.detail.folder} && {message.detail.command}</code>
+    <span>{t("message.run_hint.open")} <code>{message.detail.url}</code></span>
+  </div>
 {:else if message.role === "note"}
   <div class="note">{t("message.note")}</div>
 {:else if message.role === "user"}
@@ -119,6 +125,25 @@
     border-left: 3px solid var(--warn);
     background: color-mix(in srgb, var(--warn) 8%, var(--surface));
     font-size: 13.5px;
+  }
+
+  .run-hint {
+    margin-left: 42px;
+    padding: 9px 14px;
+    border-radius: var(--radius);
+    border-left: 3px solid var(--ok);
+    background: color-mix(in srgb, var(--ok) 8%, var(--surface));
+    font-size: 13.5px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .run-hint code {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    user-select: all;
+    overflow-wrap: anywhere;
   }
 
   .diagnosis .pending {

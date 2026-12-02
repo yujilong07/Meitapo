@@ -700,3 +700,49 @@ def test_model_edits_replace_a_few_lines():
     assert apply_edit(current, "def g():\nreturn 2", "def g():\n    return 20") == current.replace("return 2\n", "return 20\n")
     assert apply_edit(current, "return", "x") is None  # not unique
     assert apply_edit(current, "missing line", "x") is None
+
+
+def test_smoke_drives_a_fastapi_app_without_httpx(tmp_path: Path):
+    pytest.importorskip("fastapi")
+    broken = (
+        "from fastapi import FastAPI, Request\nfrom fastapi.responses import HTMLResponse\n\n"
+        "app = FastAPI()\nitems = []\n\n"
+        "@app.get('/', response_class=HTMLResponse)\ndef index(request):\n    return '<h1>hi</h1>'\n"
+    )
+    (tmp_path / "main.py").write_text(broken)
+    run = _smoke(tmp_path, "main")
+    assert run.returncode == 1 and "`request` has no type" in run.stderr and "in index" in run.stderr
+
+    (tmp_path / "main.py").write_text(broken.replace("def index(request):", "def index(request: Request):"))
+    run = _smoke(tmp_path, "main")
+    assert run.returncode == 0, run.stderr
+    assert "serve: asgi main:app -" in run.stdout
+
+
+def test_how_to_start_the_app_comes_from_the_smoke_test(tmp_path: Path):
+    from meitapo.agent.guided import serve_hint
+
+    assert serve_hint("ok: 1 pages open and 0 forms work\n", tmp_path) is None
+    hint = serve_hint("ok: 1 pages open\nserve: asgi app:app -\n", tmp_path)
+    assert hint is not None and hint.command == "python3 -m uvicorn app:app" and hint.url == "http://127.0.0.1:8000"
+
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / "python").write_text("")
+    hint = serve_hint("serve: asgi app:app -\n", tmp_path)
+    assert hint is not None and hint.command.startswith(".venv/bin/python -m pip install --quiet uvicorn && ")
+
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "routes" / "web.py").write_text("if __name__ == '__main__':\n    app.run(port=8080)\n")
+    hint = serve_hint("serve: flask routes.web:app main\n", tmp_path)
+    assert hint is not None and hint.command == ".venv/bin/python -m routes.web" and hint.url == "http://127.0.0.1:8080"
+
+
+def test_the_reply_language_is_named_at_the_end_of_each_message():
+    from meitapo.agent.tools import language_reminder
+
+    chat = Chat(messages=[Message(role="user", content="як запустити?"), Message(role="note", content="[Meitapo] x")])
+    sent = [m["content"] for m in history(chat, None, "Ukrainian")]
+    assert sent == ["як запустити?\n\n(Відповідай українською.)", "[Meitapo] x"]
+    assert language_reminder("Ukrainian", "how do I run it?") == ""  # wrote in English: answer in English
+    assert language_reminder("German", "wie?") == "(Reply in German.)"
+    assert language_reminder(None, "як?") == ""

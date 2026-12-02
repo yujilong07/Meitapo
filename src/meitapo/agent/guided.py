@@ -371,6 +371,39 @@ def _module_name(path: str) -> str | None:
     return ".".join(parts) if parts and all(p.isidentifier() for p in parts) else None
 
 
+@dataclass(frozen=True)
+class ServeHint:
+    command: str  # run in the project folder
+    url: str
+
+
+_SERVE = re.compile(r"^serve: (flask|asgi) ([\w.]+):(\S+) (main|-)$", re.M)
+
+
+def serve_hint(output: str, root: Path) -> ServeHint | None:
+    """How to start the app the smoke test found, for the user: exact, because small
+    models suggest `python3 app.py` for a file that never starts a server."""
+    found = _SERVE.search(output)
+    if not found:
+        return None
+    kind, module, app, main = found.groups()
+    venv = (root / ".venv" / "bin" / "python").exists()
+    python = VENV_PYTHON if venv else "python3"
+    source = _read(root / (module.replace(".", "/") + ".py"))
+    port = re.search(r"\bport\s*=\s*(\d{2,5})", source) if main == "main" else None
+    default = 5000 if kind == "flask" else 8000
+    url = f"http://127.0.0.1:{port.group(1) if port else default}"
+    if main == "main":
+        command = f"{python} -m {module}"
+    elif kind == "flask":
+        command = f"{python} -m flask --app {module}:{app} run"
+    else:
+        command = f"{python} -m uvicorn {module}:{app}"
+    if kind == "asgi" and venv and not (root / ".venv" / "bin" / "uvicorn").exists() and (main == "-" or "uvicorn" in source):
+        command = f"{python} -m pip install --quiet uvicorn && {command}"
+    return ServeHint(command=command, url=url)
+
+
 # -- the debug loop -------------------------------------------------------------------------
 
 FIX_ROUNDS = 4

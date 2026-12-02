@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import guided
-from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, run_command, system_prompt
+from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, language_reminder, run_command, system_prompt
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
 from meitapo.paths import data_dir
@@ -127,7 +127,8 @@ class Message(BaseModel):
     status: Literal["done", "streaming", "stopped", "error"] = "done"
     repeat: bool = False  # cut off: it copied an earlier answer; left out of the history
     kind: str = ""  # for notes: "" (a reminder to the model), "diagnosis" (shown with its text)
-    # or "import_fix" (Meitapo corrected an import itself; the UI words it from `detail`)
+    # "import_fix" (Meitapo corrected an import itself) or "run_hint" (how to start the app);
+    # the UI words those two from `detail`
     detail: dict[str, str] = {}
     error: str | None = None
     stats: Stats | None = None
@@ -157,7 +158,10 @@ def history(chat: Chat, policy: Policy | None, language: str | None = None) -> l
     for m in chat.messages:
         if m.role in ("user", "note"):
             if m.content:  # an empty diagnosis (the model found no fix) says nothing
-                out.append({"role": "user", "content": m.content})
+                reminder = language_reminder(language, m.content) if m.role == "user" else ""
+                # Every user message carries it (not just the last), so earlier turns stay
+                # byte-identical and the prompt cache still holds.
+                out.append({"role": "user", "content": f"{m.content}\n\n{reminder}" if reminder else m.content})
             continue
         if m.repeat:
             continue
@@ -545,8 +549,15 @@ class ChatService:
             if (root / ".venv" / "bin" / "python").exists():
                 command = guided.in_venv(command)
             run = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
+            if run.status == "done" and run.command is not None:
+                hint = await asyncio.to_thread(guided.serve_hint, run.command.output, root)
+                if hint is not None:  # passed: say how to start it for real
+                    detail = {"folder": folder, "command": hint.command, "url": hint.url}
+                    model_text = f"[Meitapo] To run it: cd {folder} && {hint.command}, then open {hint.url}."
+                    self._add_note(chat, answer, Message(role="note", kind="run_hint", content=model_text, detail=detail))
+                return answer
             if not _failed(run):
-                return answer  # passed, rejected or timed out
+                return answer  # rejected or timed out
             assert run.command is not None
             output = run.command.output
             fix = await asyncio.to_thread(guided.fix_import, output, root)

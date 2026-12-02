@@ -14,6 +14,7 @@ import fnmatch
 import json
 import os
 import platform
+import re
 import signal
 import subprocess
 from dataclasses import dataclass
@@ -118,6 +119,23 @@ def system_prompt(policy: Policy, language: str | None = None) -> str:
         # Ukrainian requests in English before).
         + (f"Reply in {language} unless the user writes in another language." if language else "Reply in the user's language.")
     )
+
+
+# Said in the language itself, at the end of the user's message: the only place a small
+# model reliably follows it (Qwen3 1.7B answered a Ukrainian question in English with the
+# language named in the system prompt).
+LANGUAGE_REMINDERS = {"Ukrainian": "(Відповідай українською.)"}
+_CYRILLIC_LANGUAGES = {"Ukrainian", "Russian", "Belarusian", "Bulgarian", "Serbian", "Macedonian"}
+
+
+def language_reminder(language: str | None, text: str) -> str:
+    """A line to append to a user's message, or "" when the user wrote in another script
+    (an English question on a Ukrainian desktop gets an English answer)."""
+    if not language:
+        return ""
+    if language in _CYRILLIC_LANGUAGES and not re.search(r"[\u0400-\u04ff]", text):
+        return ""
+    return LANGUAGE_REMINDERS.get(language, f"(Reply in {language}.)")
 
 
 @dataclass(frozen=True)
