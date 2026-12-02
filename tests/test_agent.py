@@ -355,3 +355,42 @@ def test_an_answer_copied_from_earlier_is_cut_and_the_model_reminded(home: Path,
     second = server.requests[1]["messages"]
     assert second[-1]["content"].startswith("[Meitapo]")  # the reminder went to the model
     assert sum(1 for m in second if m.get("content") == refusal) == 1  # the copy was left out
+
+
+def test_an_announced_but_skipped_action_is_pushed_into_a_tool_call(home: Path, tmp_path: Path):
+    server = Scripted(
+        sse({"content": "Я створюю простий CRUD для Flask у ~/sublimeproj/."}),  # says it, does nothing
+        sse(call("write_file", {"path": "~/sublimeproj/app.py", "content": "x"})),
+        sse({"content": "Готово."}),
+    )
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)),
+        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+
+    async def scenario() -> Chat:
+        chat = service.create()
+        service.send(chat.id, "напиши простий crud на flask у ~/sublimeproj")
+        for _ in range(300):
+            if "call1" in service._approvals:
+                break
+            await asyncio.sleep(0.01)
+        service.decide(chat.id, "call1", "approve")
+        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
+        return chat
+
+    chat = asyncio.run(scenario())
+    assert [m.role for m in chat.messages][1:4] == ["assistant", "note", "assistant"]
+    assert "tool_choice" not in server.requests[0]
+    assert server.requests[1]["tool_choice"] == "required"  # the retry must be a tool call
+    assert (home / "sublimeproj" / "app.py").read_text() == "x"
+
+
+def test_plain_answers_are_not_pushed():
+    from meitapo.app.chat import _announces_action
+
+    assert _announces_action("Зараз напишу скрипт.")
+    assert _announces_action("Let me create the file.")
+    assert not _announces_action("Привіт! Чим допомогти?")
+    assert not _announces_action("Зараз " + "дуже довга відповідь " * 40)  # long answers are real answers

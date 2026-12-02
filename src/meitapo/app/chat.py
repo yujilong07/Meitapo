@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -42,6 +43,18 @@ DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a s
 TITLE_LENGTH = 48
 MAX_STEPS = 16  # model calls per user message, so a confused model cannot loop forever
 REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
+ACT_NUDGE = (
+    "[Meitapo] Note from the app: you described what you would do, but you did not call any tool, "
+    "so nothing happened. Call the right tool now (for a new file: write_file with the full path and "
+    "the whole content)."
+)
+# A short answer that only announces an action ("I'm creating...", "Зараз напишу...").
+_ANNOUNCES = re.compile(
+    r"\b(створю|створюю|створимо|напишу|пишу|запишу|зараз|почну|починаю|виконаю|запущу|зроблю|додам|"
+    r"let me|i will|i'll|i am going to|i'm going to|i am creating|i'm creating|creating|writing)\b",
+    re.IGNORECASE,
+)
+ANNOUNCE_MAX_CHARS = 400
 NUDGE = (
     "[Meitapo] Note from the app: in this chat you can use tools on the user's files and run commands. "
     "Earlier answers that said you have no access were wrong. Do the user's last request now, with the tools."
@@ -275,22 +288,34 @@ class ChatService:
     # -- the agent loop -----------------------------------------------------------
 
     async def _turn(self, chat: Chat, answer: Message, thinking: bool) -> None:
-        nudged = False
+        nudged = False  # reminded once about a repeated answer
+        pushed = False  # reminded once to act instead of announcing
+        force_tool = False
+        used_tools = False
         try:
             for step in range(MAX_STEPS):
                 if step:
                     answer = Message(role="assistant", status="streaming")
                     chat.messages.append(answer)
                     self._touch(chat)
-                await self._stream(chat, answer, thinking, watch_repeats=not nudged)
+                await self._stream(chat, answer, thinking, watch_repeats=not nudged, force_tool=force_tool)
+                force_tool = False
                 if answer.repeat:
                     # Small models copy their own earlier answers (e.g. an old "I have no
                     # access" from before tools existed). Cut it, remind them, try once more.
                     nudged = True
                     chat.messages.append(Message(role="note", content=NUDGE))
                     continue
+                if answer.status == "done" and not answer.tool_calls and not used_tools and not pushed:
+                    if self._policy is not None and _announces_action(answer.content):
+                        # Small models often say "I'm creating the files..." and stop there.
+                        # Remind them, and make the next answer a tool call (grammar-enforced).
+                        pushed = force_tool = True
+                        chat.messages.append(Message(role="note", content=ACT_NUDGE))
+                        continue
                 if answer.status != "done" or not answer.tool_calls:
                     return
+                used_tools = True
                 await self._run_tools(chat, answer)
             chat.messages.append(Message(role="assistant", status="error", error=f"Stopped after {MAX_STEPS} steps."))
             self._touch(chat)
@@ -301,7 +326,9 @@ class ChatService:
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
 
-    async def _stream(self, chat: Chat, answer: Message, thinking: bool, watch_repeats: bool = True) -> None:
+    async def _stream(
+        self, chat: Chat, answer: Message, thinking: bool, watch_repeats: bool = True, force_tool: bool = False
+    ) -> None:
         policy = self._policy_for(chat.id)
         payload: dict = {
             "messages": history(chat, policy, self._language),
@@ -312,6 +339,8 @@ class ChatService:
         }
         if policy:
             payload["tools"] = TOOL_SPECS
+            if force_tool:
+                payload["tool_choice"] = "required"
         pending_content: list[str] = []
         pending_reasoning: list[str] = []
         last_flush = 0.0
@@ -491,6 +520,10 @@ class ChatService:
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))
+
+
+def _announces_action(text: str) -> bool:
+    return 0 < len(text.strip()) <= ANNOUNCE_MAX_CHARS and bool(_ANNOUNCES.search(text))
 
 
 class _Repeat(Exception):
