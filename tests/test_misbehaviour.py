@@ -27,6 +27,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     builds a project nobody described              sent back to ask what and where
     repeats a failed search, then invents results  the repeat gets the failure back; so does the
                                                    note that ends the attempts
+    looks at the results again to pick another     allowed once: the earlier result comes back,
+    page                                           the task goes on
+    ends with a tool call written as text only     asked once more to answer in words
 """
 
 from __future__ import annotations
@@ -90,13 +93,13 @@ def test_calls_a_repair_done_without_doing_anything(home: Path, tmp_path: Path):
 
 def test_repeats_the_same_step(home: Path, tmp_path: Path):
     look = call("list_dir", {"path": "~/project"})
-    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(look), sse(look), sse(look), words("Там src/.")])
+    steps = [sse(look)] * (1 + chat_module.MAX_REPEATS + 1) + [words("Там src/.")]
+    chat, model = run_task(home, tmp_path, "що в проекті?", steps)
     repeated = chat.messages[2].tool_calls[0]
     assert repeated.status == "error"
     assert "app.py" in repeated.output  # the earlier result is given back, not a claim that it worked
-    assert kinds(chat, "stuck") == ["repeat"]
-    assert "the same step was tried again" in model.stepped[2]["messages"][-1]["content"]
-    assert model.stepped[3]["tool_choice"] == "none"  # the last move: words
+    assert kinds(chat, "stuck") == ["repeat"]  # only after MAX_REPEATS
+    assert model.stepped[-1]["tool_choice"] == "none"  # the last move: words
     assert chat.messages[-1].content == "Там src/."
 
 
@@ -244,11 +247,41 @@ def test_repeats_a_failed_search_then_invents_results(home: Path, tmp_path: Path
     refused = lambda request: httpx.Response(202, text="<div class='anomaly-modal'>")  # noqa: E731
     chat, model = run_task(
         home, tmp_path, "знайди в інтернеті, чи актуальні RAG-системи",
-        [sse(search), sse(search), words("Пошук не вдався.")], internet=refused,
+        [sse(search)] * (1 + chat_module.MAX_REPEATS) + [words("Пошук не вдався.")], internet=refused,
     )  # fmt: skip
     first, again = chat.messages[1].tool_calls[0], chat.messages[2].tool_calls[0]
     failure = first.output.removeprefix("Error: ")[:60]
     assert first.status == "error" and "refused" in first.output
     assert failure in again.output  # the failure is given back, not "already done"
     assert kinds(chat, "stuck") == ["repeat"]
-    assert failure in model.stepped[2]["messages"][-1]["content"]  # the last note names it too
+    assert failure in model.stepped[-1]["messages"][-1]["content"]  # the last note names it too
+
+
+def test_looks_at_the_results_again_to_pick_another_page(home: Path, tmp_path: Path):
+    def internet(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "html.duckduckgo.com":
+            return httpx.Response(200, text='<a class="result__a" href="https://93.184.216.34/a">A</a>')
+        if request.url.path == "/a":
+            return httpx.Response(429)
+        return httpx.Response(200, text="<p>RAG is alive.</p>", headers={"content-type": "text/html"})
+
+    search = call("web_search", {"query": "RAG"})
+    steps = [
+        sse(search), sse(call("read_page", {"url": "https://93.184.216.34/a"})), sse(search),
+        sse(call("read_page", {"url": "https://93.184.216.34/b"})), sse(call("answer", {})), words("RAG живий."),
+    ]  # fmt: skip
+    chat, model = run_task(home, tmp_path, "чи актуальні RAG-системи?", steps, internet=internet)
+    again = chat.messages[3].tool_calls[0]
+    assert again.status == "error" and "93.184.216.34/a" in again.output  # the earlier results, given back
+    assert kinds(chat, "stuck") == []  # one repeat does not end the task
+    assert chat.messages[4].tool_calls[0].status == "done"
+    assert chat.messages[-1].content == "RAG живий."
+
+
+def test_ends_with_a_tool_call_written_as_text_only(home: Path, tmp_path: Path):
+    markup = '<tool_call>{"name": "read_page", "arguments": {"url": "https://example.org"}}</tool_call>'
+    steps = [sse(call("answer", {})), words(markup), words("Знайшла статтю.")]
+    chat, model = run_task(home, tmp_path, "що нового про RAG?", steps)
+    assert kinds(chat, "push") == ["words_only"]
+    assert [r["tool_choice"] for r in model.stepped[1:]] == ["none", "none"]
+    assert chat.messages[-1].content == "Знайшла статтю." and chat.messages[-1].kind != "no_answer"

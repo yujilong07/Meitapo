@@ -15,7 +15,10 @@ and the model fills in one small, well-shaped piece at a time.
   only answer or ask (`STUCK`, `STUCK_REASONS`). The note repeats the last failure, so
   the model reports what happened instead of inventing a result.
 - **A repeated call is not run again**: the model gets the earlier result back
-  (`REPEATED`), never a bare "already done".
+  (`REPEATED`), never a bare "already done". The first repeat lets the task go on (a
+  model often looks at results again to pick another one); `MAX_REPEATS` ends it.
+- **Last words that are only a tool call written as text** (tools are closed by then)
+  get one more chance in words (`words_only`), instead of a blank.
 - **Pushes** (`PUSHES`, `PUSH_LIMITS`): the model is sent back to work, a bounded
   number of times, when it asks before looking at what the request names, asks right
   after a failed step, calls a repair done without changing or running anything, or
@@ -71,7 +74,8 @@ The same way in every language, never per framework:
   Search (if the user saved a key), DuckDuckGo's HTML page, Wikipedia; the results say
   where they came from and which source refused. Pages are read as text. Each request
   is approved like a command. Addresses on this computer or the local network are never
-  opened (checked at every redirect). Page text reaches the model marked as information,
+  opened (checked at every redirect). Meitapo names itself in every request
+  (`USER_AGENT`): sites ask programs to, and one that refuses programs is not fooled. Page text reaches the model marked as information,
   not instructions. Evaluation runs stay offline.
 - **Child processes** start via `engines/server.py`'s spawner thread, so
   PR_SET_PDEATHSIG does not fire when a worker thread ends.

@@ -26,9 +26,10 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 import httpx
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
-# A common browser's: DuckDuckGo's HTML page refuses unknown clients, and nothing here
-# identifies the user.
-USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+# Meitapo says what it is: sites ask programs to (Wikipedia answers 429 to a program
+# posing as a browser), and a site that refuses programs is not to be fooled. Nothing
+# here identifies the user.
+USER_AGENT = "Meitapo/0.1 (a local desktop assistant)"
 MAX_RESULTS = 8
 PAGE_CHARS = 4000  # characters of a page per read
 MAX_BYTES = 2_000_000  # of a page downloaded
@@ -266,8 +267,6 @@ def brave_results(data: dict) -> list[Hit]:
 
 
 WIKIPEDIA_API = "https://{code}.wikipedia.org/w/api.php"
-# Wikipedia asks programs to name themselves; nothing here identifies the user.
-WIKIPEDIA_AGENT = "Meitapo/0.1 (a local desktop assistant)"
 
 
 def _wikipedia(client: httpx.Client, query: str, language: str) -> list[Hit]:
@@ -277,7 +276,7 @@ def _wikipedia(client: httpx.Client, query: str, language: str) -> list[Hit]:
     for wiki in dict.fromkeys((code, "en")):
         params = {"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": MAX_RESULTS}
         url = WIKIPEDIA_API.format(code=wiki)
-        response = _get(client, "Wikipedia", "GET", url, params=params, headers={"User-Agent": WIKIPEDIA_AGENT})
+        response = _get(client, "Wikipedia", "GET", url, params=params, headers={"User-Agent": USER_AGENT})
         if response.status_code != 200:
             raise WebError(f"answered HTTP {response.status_code}")
         try:

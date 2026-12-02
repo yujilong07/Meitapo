@@ -56,6 +56,8 @@ TITLE_LENGTH = 48
 MAX_STEPS = 16  # model calls per user message, so a confused model cannot loop forever
 REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
 MAX_FAILURES = 3  # failed tool calls in a row before the model must answer or ask
+MAX_REPEATS = 2  # repeated calls per task before the model must answer or ask (the first
+# gets the earlier result back: a model often looks at results again to pick another one)
 STUCK = (
     "[Meitapo] Note from the app: {reason}. Do not try the same again. Now either call answer (say "
     "what you did, what works and what is left) or call ask_user with one precise question. Say only "
@@ -86,8 +88,10 @@ PUSHES = {
     "file, use the path and text the result names). Ask the user only for a decision only they can make",
     "ask_where": "the user has not said what to build or where. Call ask_user with one question that gets what "
     "is missing: what the program should do, and in which folder",
+    "words_only": "tools are closed now, and what you wrote was a tool call, which the user does not see. Write "
+    "your answer to the user in plain words: what you found, what failed and why, what is left",
 }
-PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1}
+PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1}
 PUSH = "[Meitapo] Note from the app: {reason}."
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
 COMPACT_STEPS = 12  # steps listed for a finished task in the history
@@ -324,6 +328,7 @@ class ChatService:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._approvals: dict[str, asyncio.Future[Decision]] = {}  # tool call id -> user's decision
         self._auto_approve: set[str] = set()  # chats where the user allowed everything for this task
+        self._markup_only: set[str] = set()  # answers whose words were only a tool call written as text
         # Decides requests without a person: only for unattended evaluation runs (meitapo
         # eval), which confine it to their own folder. The app never sets it.
         self._auto_decide = auto_decide
@@ -451,6 +456,7 @@ class ChatService:
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
+        repeats = 0
         last_error = ""  # what the last failed call gave, for the note that ends the attempts
         stuck = ""  # why the model must finish now (a STUCK_REASONS code)
         changed: list[Path] = []  # files the task changed since the last check
@@ -555,6 +561,18 @@ class ChatService:
                         answer = self._next_answer(chat)
                     if result is not None or not answer.content.strip():
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
+                    markup_only = answer.id in self._markup_only
+                    self._markup_only.discard(answer.id)
+                    if markup_only and pushed.get("words_only", 0) < PUSH_LIMITS["words_only"]:
+                        # Its words were a tool call written as text: nothing to show. Once
+                        # more, in words (a blank is worse than one more short answer).
+                        pushed["words_only"] = 1
+                        self._add_note(chat, answer, Message(
+                            role="note", kind="push", detail={"reason": "words_only"},
+                            content=PUSH.format(reason=PUSHES["words_only"]),
+                        ))  # fmt: skip
+                        answer = self._next_answer(chat)
+                        await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
                     if answer.status == "done" and not answer.content.strip() and not answer.tool_calls:
                         answer.kind = "no_answer"  # said nothing: the UI says so, never a blank
                         self._save(chat)
@@ -565,7 +583,9 @@ class ChatService:
                     if key in done:
                         earlier = done[key]
                         self._finish(chat, answer, call, "error", REPEATED.format(earlier=earlier))
-                        stuck = stuck or "repeat"
+                        repeats += 1
+                        if repeats >= MAX_REPEATS:
+                            stuck = stuck or "repeat"
                         continue
                     acted = True
                     await self._run_one(chat, answer, call)
@@ -849,7 +869,10 @@ class ChatService:
         finally:
             flush(force=True)
             if "think>" in answer.content or "<tool_call>" in answer.content:
-                answer.content = _clean(answer.content)
+                said = answer.content
+                answer.content = _clean(said)
+                if "<tool_call>" in said and not answer.content and not answer.tool_calls:
+                    self._markup_only.add(answer.id)  # it wrote only a tool call, as text
             self._save(chat)
             self._publish_message(chat, answer)
 
