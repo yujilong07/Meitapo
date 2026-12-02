@@ -7,10 +7,13 @@ folder and stopped). Asked one narrow question at a time, with the answer's
 shape fixed, the same model does far better. So for "create/write ... in a
 folder" requests:
 
-    plan (JSON: folder, files and their purpose, a command to run)
-      -> each file: write its whole content, in a fresh short context
+    plan (JSON: folder, files and their purpose, a quick check command)
+      -> each file: write its whole content, in a fresh short context that
+         holds the files written so far (so imports and names agree)
       -> exact checks (syntax, classic mistakes) -> repair from the error, ≤ 2 times
-      -> the user approves each file as a diff -> optionally the command
+      -> the user approves each file as a diff -> the check command
+      -> run-and-fix: a missing package -> set up .venv and install it;
+         a traceback in a written file -> repair that file; then run again
 
 No step sees the chat history, so earlier refusals cannot be copied.
 """
@@ -105,8 +108,11 @@ async def make_plan(client: httpx.AsyncClient, base_url: str, request: str, home
                 "content": "You plan small software tasks. Given the user's request, answer with: folder — "
                 f"the absolute folder to work in (the user's home is {home}); files — the few files to create, "
                 "with paths relative to that folder and one sentence on each file's purpose; run — one shell "
-                "command to try the result, or an empty string. Keep it minimal: the fewest files that do the "
-                "job." + reply,
+                "command that quickly checks the result and exits (for example importing the module or running "
+                "tests), never a command that starts a server or waits for input; empty if there is nothing to "
+                "check. Rules: the fewest files that do the job; follow the framework's usual layout (Flask "
+                "templates go in templates/); list files so that a file comes after the files it imports; if "
+                "third-party packages are needed, include requirements.txt." + reply,
             },
             {"role": "user", "content": request},
         ],
@@ -138,7 +144,34 @@ def strip_fences(text: str) -> str:
     return body.strip("\n") + "\n"
 
 
-async def write_file(client: httpx.AsyncClient, base_url: str, request: str, plan: Plan, file: PlannedFile) -> str:
+WRITTEN_BUDGET = 6000  # characters of already-written files shown to the model
+
+
+def _written_section(written: dict[str, str]) -> str:
+    if not written:
+        return ""
+    parts, used = [], 0
+    for path, content in written.items():
+        piece = content if used + len(content) <= WRITTEN_BUDGET else content[: max(0, WRITTEN_BUDGET - used)] + "\n[…]\n"
+        used += len(piece)
+        parts.append(f"--- {path} ---\n{piece}")
+        if used >= WRITTEN_BUDGET:
+            break
+    return (
+        "\nFiles already written — use their names, imports and routes; do not define again what they define:\n"
+        + "\n".join(parts)
+        + "\n"
+    )
+
+
+async def write_file(
+    client: httpx.AsyncClient,
+    base_url: str,
+    request: str,
+    plan: Plan,
+    file: PlannedFile,
+    written: dict[str, str] | None = None,
+) -> str:
     text = await _complete(
         client,
         base_url,
@@ -150,7 +183,8 @@ async def write_file(client: httpx.AsyncClient, base_url: str, request: str, pla
             },
             {
                 "role": "user",
-                "content": f"Task: {request}\nAll files of the project:\n{outline(plan)}\n\n"
+                "content": f"Task: {request}\nAll files of the project:\n{outline(plan)}\n"
+                f"{_written_section(written or {})}\n"
                 f"Write the complete content of {file.path} ({file.purpose}).",
             },
         ],
@@ -207,3 +241,43 @@ def target_path(plan: Plan, file: PlannedFile) -> str:
     if file.path.startswith(("/", "~")):
         return file.path
     return f"{(plan.folder or '~').rstrip('/')}/{file.path}"
+
+
+# -- run and fix ------------------------------------------------------------------------
+
+# Import name -> package name, where they differ.
+PACKAGES = {
+    "flask_sqlalchemy": "Flask-SQLAlchemy", "yaml": "PyYAML", "cv2": "opencv-python", "PIL": "Pillow",
+    "sklearn": "scikit-learn", "bs4": "beautifulsoup4", "dotenv": "python-dotenv", "jwt": "PyJWT",
+}  # fmt: skip
+VENV_PYTHON = ".venv/bin/python"
+
+
+@dataclass(frozen=True)
+class Diagnosis:
+    missing_module: str | None = None  # an import that failed
+    file: PlannedFile | None = None  # a written file the traceback points into
+    error: str = ""  # the end of the output, for the model
+
+
+def diagnose(output: str, plan: Plan) -> Diagnosis:
+    """What a failed check run says: a missing package, or an error in one of our files."""
+    tail = output[-2500:]
+    missing = re.search(r"No module named '([\w.]+)'", output)
+    if missing:
+        return Diagnosis(missing_module=missing.group(1).split(".")[0], error=tail)
+    for path in reversed(re.findall(r'File "([^"]+)", line \d+', output)):  # the innermost frame first
+        for file in plan.files:
+            if path.endswith("/" + file.path) or path == file.path:
+                return Diagnosis(file=file, error=tail)
+    return Diagnosis(error=tail)
+
+
+def setup_command(module: str, has_requirements: bool) -> str:
+    install = "-r requirements.txt" if has_requirements else PACKAGES.get(module, module)
+    return f"python3 -m venv .venv && {VENV_PYTHON} -m pip install --quiet {install}"
+
+
+def in_venv(command: str) -> str:
+    """Run a python command with the project's .venv interpreter."""
+    return re.sub(r"^(python3?|python3\.\d+)\b", VENV_PYTHON, command.strip())

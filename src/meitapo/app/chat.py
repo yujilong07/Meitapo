@@ -474,30 +474,74 @@ class ChatService:
                 raise guided.GuidedError(str(exc)) from exc
             answer.content = guided.outline(plan)
             self._publish_message(chat, answer)
+            written: dict[str, str] = {}
             for file in plan.files:
-                path = guided.target_path(plan, file)
-                call = ToolCall(id=_id(), name="write_file", arguments=json.dumps({"path": path}, ensure_ascii=False))
-                answer.tool_calls.append(call)
-                self._publish_message(chat, answer)  # a "writing..." card while the model works
-                content = await guided.write_file(client, base_url, request, plan, file)
-                for _ in range(guided.REPAIRS):
-                    problem = guided.problems(file.path, content)
-                    if problem is None:
-                        break
-                    content = await guided.repair_file(client, base_url, file, content, problem)
-                call.arguments = json.dumps({"path": path, "content": content}, ensure_ascii=False)
-                await self._run_one(chat, answer, call)
+                content = await self._guided_write(chat, answer, client, base_url, request, plan, file, written)
+                if content is not None:
+                    written[file.path] = content
             if plan.run:
-                call = ToolCall(
-                    id=_id(),
-                    name="run_command",
-                    arguments=json.dumps({"command": plan.run, "cwd": plan.folder or "~"}, ensure_ascii=False),
-                )
-                answer.tool_calls.append(call)
-                await self._run_one(chat, answer, call)
+                await self._guided_check(chat, answer, client, base_url, plan, written)
         answer.status = "done"
         self._save(chat)
         self._publish_message(chat, answer)
+
+    async def _tool(self, chat: Chat, answer: Message, name: str, **arguments: str) -> ToolCall:
+        """Add a tool call the app itself makes, and run it (with the usual approval)."""
+        call = ToolCall(id=_id(), name=name, arguments=json.dumps(arguments, ensure_ascii=False))
+        answer.tool_calls.append(call)
+        await self._run_one(chat, answer, call)
+        return call
+
+    async def _guided_write(
+        self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
+        plan: guided.Plan, file: guided.PlannedFile, written: dict[str, str],
+    ) -> str | None:  # fmt: skip
+        """Write one planned file: generate, check, repair, then the approval card.
+        Returns the content if it was written."""
+        path = guided.target_path(plan, file)
+        call = ToolCall(id=_id(), name="write_file", arguments=json.dumps({"path": path}, ensure_ascii=False))
+        answer.tool_calls.append(call)
+        self._publish_message(chat, answer)  # a "writing..." card while the model works
+        content = await guided.write_file(client, base_url, request, plan, file, written)
+        for _ in range(guided.REPAIRS):
+            problem = guided.problems(file.path, content)
+            if problem is None:
+                break
+            content = await guided.repair_file(client, base_url, file, content, problem)
+        call.arguments = json.dumps({"path": path, "content": content}, ensure_ascii=False)
+        await self._run_one(chat, answer, call)
+        return content if call.status == "done" else None
+
+    async def _guided_check(
+        self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str,
+        plan: guided.Plan, written: dict[str, str],
+    ) -> None:  # fmt: skip
+        """Run the plan's check; on failure set up packages or repair the file it points to,
+        then run again — at most REPAIRS rounds."""
+        folder = plan.folder or "~"
+        command = plan.run
+        for _ in range(guided.REPAIRS + 1):
+            run = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
+            if run.status != "error" or run.command is None or run.command.status != "done":
+                return  # passed, rejected or timed out: nothing to fix automatically
+            found = guided.diagnose(run.command.output, plan)
+            if found.missing_module:
+                setup = await self._tool(
+                    chat, answer, "run_command",
+                    command=guided.setup_command(found.missing_module, "requirements.txt" in written), cwd=folder,
+                )  # fmt: skip
+                if setup.status != "done":
+                    return
+                command = guided.in_venv(command)
+            elif found.file is not None and found.file.path in written:
+                fixed = await guided.repair_file(client, base_url, found.file, written[found.file.path], found.error)
+                path = guided.target_path(plan, found.file)
+                call = await self._tool(chat, answer, "write_file", path=path, content=fixed)
+                if call.status != "done":
+                    return
+                written[found.file.path] = fixed
+            else:
+                return
 
     async def _run_tools(self, chat: Chat, answer: Message) -> None:
         for call in answer.tool_calls:

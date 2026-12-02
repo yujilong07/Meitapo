@@ -483,3 +483,17 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
     answer = chat.messages[-1]
     assert answer.content == "- app.py: Flask CRUD"
     assert [c.name for c in answer.tool_calls] == ["write_file", "run_command"]
+
+
+def test_a_failed_check_is_diagnosed():
+    from meitapo.agent.guided import Plan, PlannedFile, diagnose, in_venv, setup_command
+
+    plan = Plan(folder="~/shop", files=[PlannedFile("models.py", "m"), PlannedFile("app.py", "a")], run="python3 app.py")
+    missing = diagnose("Traceback...\nModuleNotFoundError: No module named 'flask_sqlalchemy'", plan)
+    assert missing.missing_module == "flask_sqlalchemy"
+    assert setup_command("flask_sqlalchemy", False).endswith("pip install --quiet Flask-SQLAlchemy")
+    assert setup_command("flask", True).endswith("-r requirements.txt")
+    assert in_venv("python3 -c 'import app'") == ".venv/bin/python -c 'import app'"
+    crash = diagnose('File "/home/me/shop/app.py", line 3, in <module>\nNameError: name \'db\' is not defined', plan)
+    assert crash.file.path == "app.py" and "NameError" in crash.error
+    assert diagnose("Segmentation fault", plan).file is None
