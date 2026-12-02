@@ -35,7 +35,15 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, toolchains, trial
-from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, language_reminder, run_command, system_prompt
+from meitapo.agent.tools import (
+    CONTROL_TOOLS,
+    STEP_SPECS,
+    Toolbox,
+    applied_message,
+    language_reminder,
+    run_command,
+    system_prompt,
+)
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
 from meitapo.paths import data_dir
@@ -44,27 +52,11 @@ DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a s
 TITLE_LENGTH = 48
 MAX_STEPS = 16  # model calls per user message, so a confused model cannot loop forever
 REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
-ACT_NUDGE = (
-    "[Meitapo] Note from the app: the user's request is not done yet — nothing was written or run. "
-    'The request: "{request}". Do it now with the tools: for new files call write_file with the full '
-    "path and the complete content, one file per call."
+MAX_FAILURES = 3  # failed tool calls in a row before the model must answer or ask
+STUCK = (
+    "[Meitapo] Note from the app: {reason}. Do not try the same again. Now either call answer (say "
+    "what you did, what works and what is left) or call ask_user with one precise question."
 )
-MAX_PUSHES = 2  # reminders per turn to finish a file task; then the model's answer stands
-ACTING_TOOLS = {"write_file", "edit_file", "run_command"}
-# The user asks for work on files: an action verb plus a path or a file word.
-_ASKS_VERB = re.compile(
-    r"\b(напиши|створи|зроби|додай|зміни|виправ|перепиши|запусти|онови|видали|згенеруй|"
-    r"write|create|make|add|change|fix|edit|update|run|generate|build|implement)\w*",
-    re.IGNORECASE,
-)
-_ASKS_PLACE = re.compile(r"[/~]|\.\w{1,5}\b|файл|тек|папк|каталог|директор|\bfile|\bfolder|\bdirectory", re.IGNORECASE)
-# A short answer that only announces an action ("I'm creating...", "Зараз напишу...").
-_ANNOUNCES = re.compile(
-    r"\b(створю|створюю|створимо|напишу|пишу|запишу|зараз|почну|починаю|виконаю|запущу|зроблю|додам|"
-    r"let me|i will|i'll|i am going to|i'm going to|i am creating|i'm creating|creating|writing)\b",
-    re.IGNORECASE,
-)
-ANNOUNCE_MAX_CHARS = 400
 NUDGE = (
     "[Meitapo] Note from the app: in this chat you can use tools on the user's files and run commands. "
     "Earlier answers that said you have no access were wrong. Do the user's last request now, with the tools."
@@ -128,8 +120,10 @@ class Message(BaseModel):
     repeat: bool = False  # cut off: it copied an earlier answer; left out of the history
     kind: str = ""  # for notes: "" (a reminder to the model), "diagnosis" (shown with its text)
     # "import_fix" (Meitapo corrected an import itself) or "run_hint" (how to start the app);
-    # the UI words those two from `detail`
+    # the UI words those two from `detail`. For an assistant message: "question" (it asks
+    # the user, who can pick one of `options`).
     detail: dict[str, str] = {}
+    options: list[str] = []
     error: str | None = None
     stats: Stats | None = None
     created: float = Field(default_factory=_now)
@@ -307,47 +301,88 @@ class ChatService:
     # -- the agent loop -----------------------------------------------------------
 
     async def _turn(self, chat: Chat, answer: Message, thinking: bool) -> None:
+        """One task, app-led. Each step the model must make one tool call (grammar-enforced):
+        a tool, or a control action (answer, ask_user, build_project; see agent/tools.py).
+        The app watches for no progress (the same call again, failures in a row, the step
+        limit); then the model may only answer or ask the user. Before the final words, a
+        project whose code changed is checked like a built one (install, static check,
+        trial run, debug loop). So every request ends in a result, an honest report, or a
+        precise question: never a silent stop."""
         nudged = False  # reminded once about a repeated answer
-        pushes = 0  # reminders to finish a file task
-        force_tool = False
-        acted = False  # wrote, edited or ran something this turn
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
+        done: set[str] = set()  # calls already made in this task
+        failures = 0
+        stuck = ""  # why the model must finish now
+        changed: list[Path] = []  # files the task changed
         try:
             if self._policy is not None and guided.wants_new_files(request):
                 try:
                     await self._guided(chat, answer, request)
                     return
                 except guided.GuidedError:
-                    # No usable plan: fall back to the free tool loop below.
+                    # No usable plan: the general loop below takes the task.
                     answer.content, answer.tool_calls, answer.status = "", [], "streaming"
             for step in range(MAX_STEPS):
                 if step:
                     answer = Message(role="assistant", status="streaming")
                     chat.messages.append(answer)
                     self._touch(chat)
-                await self._stream(chat, answer, thinking, watch_repeats=not nudged, force_tool=force_tool)
-                force_tool = False
+                final = bool(stuck) or step == MAX_STEPS - 1
+                await self._stream(
+                    chat, answer, thinking, watch_repeats=not nudged, choice="required" if self._policy else None
+                )
                 if answer.repeat:
                     # Small models copy their own earlier answers (e.g. an old "I have no
                     # access" from before tools existed). Cut it, remind them, try once more.
                     nudged = True
                     chat.messages.append(Message(role="note", content=NUDGE))
                     continue
-                unfinished = _announces_action(answer.content) or _asks_for_file_work(request)
-                if answer.status == "done" and not answer.tool_calls and not acted and pushes < MAX_PUSHES:
-                    if self._policy is not None and unfinished:
-                        # Small models say "I'm creating the files..." or only look around, then
-                        # stop. Repeat the request and make the next answer a tool call (grammar).
-                        pushes += 1
-                        force_tool = True
-                        chat.messages.append(Message(role="note", content=ACT_NUDGE.format(request=request[:500])))
-                        continue
-                if answer.status != "done" or not answer.tool_calls:
+                if answer.status != "done":
                     return
-                acted = acted or any(c.name in ACTING_TOOLS for c in answer.tool_calls)
-                await self._run_tools(chat, answer)
-            chat.messages.append(Message(role="assistant", status="error", error=f"Stopped after {MAX_STEPS} steps."))
-            self._touch(chat)
+                control = next((c for c in answer.tool_calls if c.name in CONTROL_TOOLS), None)
+                if control is not None and control.name == "ask_user":
+                    return self._question(chat, answer, control)
+                if control is not None and control.name == "build_project":
+                    answer.tool_calls = []
+                    try:
+                        await self._guided(chat, answer, _build_request(request, control))
+                        return
+                    except guided.GuidedError as exc:
+                        stuck = f"building the project failed ({exc})"
+                        chat.messages.append(Message(role="note", content=STUCK.format(reason=stuck)))
+                        continue
+                if control is not None or not answer.tool_calls or final:
+                    # Done, or out of moves: check what changed, then the words.
+                    answer.tool_calls = []  # an `answer` call (or a forced end) becomes words
+                    checked = await self._verify(chat, answer, request, changed)
+                    if checked is not None:
+                        answer = self._next_answer(chat)
+                    if checked is not None or not answer.content.strip():
+                        await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
+                    return
+                for call in answer.tool_calls:
+                    key = f"{call.name}:{_normalized(call.arguments)}"
+                    if key in done:
+                        self._finish(chat, answer, call, "error", "Already done above, with the result shown there.")
+                        stuck = stuck or "the same step was tried again"
+                        continue
+                    done.add(key)
+                    await self._run_one(chat, answer, call)
+                    failures = failures + 1 if call.status == "error" else 0
+                    if call.change is not None and call.change.status == "applied":
+                        path = _call_path(call)
+                        policy = self._policy_for(chat.id)
+                        if path and policy is not None:
+                            try:
+                                changed.append(policy.locate(path))
+                            except PathError:
+                                pass
+                if failures >= MAX_FAILURES:
+                    stuck = stuck or f"{failures} steps in a row failed"
+                if stuck or step == MAX_STEPS - 2:
+                    reason = stuck or "the step limit is reached"
+                    stuck = reason
+                    chat.messages.append(Message(role="note", content=STUCK.format(reason=reason)))
         except asyncio.CancelledError:
             if answer.status == "streaming":
                 answer.status = "stopped"  # _stream / _run_one recorded the rest
@@ -357,9 +392,53 @@ class ChatService:
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
 
+    def _question(self, chat: Chat, answer: Message, call: ToolCall) -> None:
+        """The model asks the user: the question becomes the message, with its options as
+        buttons; the user's reply continues the task as the next message."""
+        try:
+            args = json.loads(call.arguments or "{}")
+        except ValueError:
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        answer.tool_calls = []
+        answer.kind = "question"
+        answer.content = str(args.get("question") or "").strip() or answer.content.strip()
+        options = args.get("options") if isinstance(args.get("options"), list) else []
+        answer.options = [str(o).strip() for o in options if str(o).strip()][:4]
+        self._save(chat)
+        self._publish_message(chat, answer)
+
+    async def _verify(self, chat: Chat, answer: Message, request: str, changed: list[Path]) -> Message | None:
+        """Check a project whose code the task changed, the same way a built project is
+        checked. None when there is nothing to check: no code changed, it is not inside a
+        project (no manifest, no .git), or no toolchain is known for it."""
+        policy = self._policy_for(chat.id)
+        base_url = self._base_url()
+        code = [p for p in dict.fromkeys(changed) if p.suffix in facts.CODE_SUFFIXES or p.name in _manifests()]
+        if policy is None or base_url is None or not code:
+            return None
+        root = _project_root(code[0], policy.home)
+        if root is None:
+            return None
+        listing = _listing(root)
+        if toolchains.detect(listing) is None:
+            return None
+        relative = [p.relative_to(root).as_posix() for p in code if p.is_relative_to(root)]
+        async with self._client_factory() as client:
+            try:
+                plan = await guided.verify_plan(client, base_url, request, policy.show(root), listing, relative)
+            except guided.GuidedError:
+                return None
+            written = {path: _read_text(root / path) or "" for path in relative}
+            return await self._guided_check(chat, answer, client, base_url, request, plan, written)
+
     async def _stream(
-        self, chat: Chat, answer: Message, thinking: bool, watch_repeats: bool = True, force_tool: bool = False
+        self, chat: Chat, answer: Message, thinking: bool, watch_repeats: bool = True, choice: str | None = None
     ) -> None:
+        """One model reply into `answer`. `choice` is the tool choice: "required" for a step
+        (one tool call), "none" for the final words. The tools are always listed, so every
+        request of a task shares the same prompt prefix and the cache holds."""
         policy = self._policy_for(chat.id)
         payload: dict = {
             "messages": history(chat, policy, self._language),
@@ -369,9 +448,9 @@ class ChatService:
             "stream_options": {"include_usage": True},
         }
         if policy:
-            payload["tools"] = TOOL_SPECS
-            if force_tool:
-                payload["tool_choice"] = "required"
+            payload["tools"] = STEP_SPECS
+            if choice:
+                payload["tool_choice"] = choice
         pending_content: list[str] = []
         pending_reasoning: list[str] = []
         last_flush = 0.0
@@ -836,16 +915,45 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
-def _asks_for_file_work(request: str) -> bool:
-    return bool(_ASKS_VERB.search(request) and _ASKS_PLACE.search(request))
+def _normalized(arguments: str) -> str:
+    """A call's arguments in one spelling, to spot the same call made twice."""
+    try:
+        return json.dumps(json.loads(arguments or "{}"), sort_keys=True, ensure_ascii=False)
+    except ValueError:
+        return arguments.strip()
 
 
-def _announces_action(text: str) -> bool:
-    return 0 < len(text.strip()) <= ANNOUNCE_MAX_CHARS and bool(_ANNOUNCES.search(text))
+def _call_path(call: ToolCall) -> str:
+    try:
+        args = json.loads(call.arguments or "{}")
+    except ValueError:
+        return ""
+    return str(args.get("path") or "") if isinstance(args, dict) else ""
 
 
-class _Repeat(Exception):
-    """The answer being streamed copies an earlier one."""
+def _build_request(request: str, call: ToolCall) -> str:
+    """What build_project should build: the model's summary, with the user's words."""
+    try:
+        brief = str((json.loads(call.arguments or "{}") or {}).get("request") or "").strip()
+    except (ValueError, AttributeError):
+        brief = ""
+    return f"{request}\n\n{brief}" if brief and brief not in request else request
+
+
+def _manifests() -> set[str]:
+    return {chain.manifest for chain in toolchains.toolchains() if chain.manifest} | {"pyproject.toml"}
+
+
+def _project_root(path: Path, home: Path) -> Path | None:
+    """The project a file belongs to: the nearest folder above it (below home) with a
+    dependency manifest or a .git."""
+    markers = _manifests() | {".git"}
+    for folder in path.parents:
+        if folder == home or folder == folder.parent:
+            return None
+        if any((folder / marker).exists() for marker in markers):
+            return folder
+    return None
 
 
 def _probe(text: str) -> str:

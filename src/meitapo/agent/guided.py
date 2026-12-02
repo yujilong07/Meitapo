@@ -149,6 +149,53 @@ async def make_plan(client: httpx.AsyncClient, base_url: str, request: str, home
     return Plan(folder=str(data.get("folder", "")).strip(), files=files, start=str(data.get("start", "")).strip(), kind=kind)
 
 
+VERIFY_SCHEMA = {
+    "type": "object",
+    "properties": {"start": {"type": "string"}, "kind": {"type": "string", "enum": ["server", "program", "library"]}},
+    "required": ["start", "kind"],
+}
+
+
+async def verify_plan(
+    client: httpx.AsyncClient, base_url: str, request: str, folder: str, listing: list[str], changed: list[str]
+) -> Plan:
+    """For checking an existing project after the model changed it: how it is started and
+    what it is, from its files (the trial run then shows if the guess was right, and the
+    debug loop can change the start command)."""
+    text = await _complete(
+        client,
+        base_url,
+        [
+            {
+                "role": "system",
+                "content": "You tell how a project is started. Answer with start — the shell command a user "
+                "runs in the project folder to start the program (for a web app or API, the command that "
+                "starts its server; empty if there is nothing to run, e.g. a library) — and kind: server (a "
+                "web app or API), program (runs and exits, or reads input) or library.",
+            },
+            {
+                "role": "user",
+                "content": f"Request: {request}\nProject folder: {folder}\nIts files:\n"
+                + "\n".join(listing[:80])
+                + f"\nJust changed: {', '.join(changed)}",
+            },
+        ],
+        max_tokens=200,
+        schema=VERIFY_SCHEMA,
+    )
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise GuidedError("the answer was not valid JSON") from None
+    kind = data.get("kind") if data.get("kind") in ("server", "program", "library") else "program"
+    return Plan(
+        folder=folder,
+        files=[PlannedFile(path, "") for path in changed],
+        start=str(data.get("start", "")).strip(),
+        kind=kind,
+    )
+
+
 def outline(plan: Plan) -> str:
     return "\n".join(f"- {f.path}: {f.purpose}" for f in plan.files)
 

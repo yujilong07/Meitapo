@@ -102,6 +102,7 @@ export interface Message {
   repeat: boolean;
   kind: string;
   detail: Record<string, string>;
+  options: string[];
   content: string;
   reasoning: string;
   tool_calls: ToolCall[];

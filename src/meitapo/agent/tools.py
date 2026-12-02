@@ -86,6 +86,36 @@ TOOL_SPECS = [
 ]
 
 
+# Actions that steer the task instead of touching files. With these, every reply of the
+# model is one action (the app asks for a tool call each step), so it cannot say "I'll do
+# it" and stop, and it always has a move: act, answer, ask, or hand a build to the guided
+# workflow. app/chat.py handles them; Toolbox never sees them.
+CONTROL_SPECS = [
+    _fn(
+        "answer",
+        "Reply to the user in words: when the task is done (say what you did), or for a question "
+        "you can answer now.",
+        {},
+        [],
+    ),
+    _fn(
+        "ask_user",
+        "Ask the user to decide what you cannot: a choice, missing information, or what to do when "
+        "you are stuck. Give 2-4 short options when you can.",
+        {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "maxItems": 4}},
+        ["question"],
+    ),
+    _fn(
+        "build_project",
+        "Create a new program, app or website from scratch: all its files, its dependencies, and a "
+        "trial run, done by Meitapo step by step.",
+        {"request": {"type": "string", "description": "what to build, and in which folder"}},
+        ["request"],
+    ),
+]
+CONTROL_TOOLS = {spec["function"]["name"] for spec in CONTROL_SPECS}
+STEP_SPECS = TOOL_SPECS + CONTROL_SPECS
+
 LANGUAGES = {
     "uk": "Ukrainian", "en": "English", "pl": "Polish", "de": "German", "fr": "French", "es": "Spanish",
     "it": "Italian", "pt": "Portuguese", "cs": "Czech", "ro": "Romanian", "nl": "Dutch", "tr": "Turkish",
@@ -110,11 +140,11 @@ def system_prompt(policy: Policy, language: str | None = None) -> str:
         "You are Meitapo, a helpful assistant running on the user's own computer "
         f"({platform.system()}), with tools to work with their files and run commands.\n"
         f"The user's home folder is {policy.home} (also written ~).\n"
-        "When the user mentions a file or folder, use the tools on it directly with its full path. "
-        "To create a script or any file, call write_file with the full path. To change a file, call "
-        "read_file, then edit_file. To run something, call run_command. "
-        "The app asks the user to approve changes and commands, so just call the tool; "
-        "after it is done, tell the user briefly what you did. "
+        "Every reply is one tool call. Use the tools on files and folders directly, with full paths: "
+        "to change a file, call read_file, then edit_file; to run something, run_command. "
+        "The app asks the user to approve changes and commands, so just call the tool. "
+        "Call answer when the task is done or for a question you can answer now; ask_user when you "
+        "need the user's decision or are stuck; build_project to create a new program from scratch. "
         # Small models ignore "the user's language"; naming it works (Qwen3 1.7B answered
         # Ukrainian requests in English before).
         + (f"Reply in {language} unless the user writes in another language." if language else "Reply in the user's language.")

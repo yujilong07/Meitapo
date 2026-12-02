@@ -34,6 +34,12 @@ Read README.md first (goal, layout, roadmap).
   command is approved, secrets and Meitapo's own data are never reachable.
 - System prompts for small models: short, action-oriented, name the reply
   language; nothing that changes mid-chat (it would break the prompt cache).
+- The agent loop is app-led (`app/chat.py` `_turn`): every step is exactly one tool
+  call (grammar-enforced), including the control actions `answer`, `ask_user` and
+  `build_project`. The app detects no progress (a repeated call, failures in a row,
+  the step limit) and then lets the model only answer or ask; code changed inside a
+  project is checked before the final words. A task never stops silently: it ends in
+  a result, an honest report, or one precise question.
 - Generated projects are checked the same way in every language, never per
   framework: toolchain recipes are data (`catalog/toolchains.toml`: setup,
   static check, missing-dependency patterns, start), and `agent/trial.py` starts

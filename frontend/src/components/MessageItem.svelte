@@ -7,6 +7,7 @@
   import { speed, tokens } from "../lib/format";
   import { t, tf } from "../lib/i18n";
   import { renderMarkdown } from "../lib/markdown";
+  import { send } from "../lib/store.svelte";
   import type { Message } from "../lib/types";
   import ToolCallCard from "./ToolCallCard.svelte";
 
@@ -77,6 +78,14 @@
         <div class="typing" aria-label="…"><span></span><span></span><span></span></div>
       {/if}
 
+      {#if message.kind === "question" && message.options?.length}
+        <div class="options">
+          {#each message.options as option (option)}
+            <button class="btn ghost small" onclick={() => send(option)}>{option}</button>
+          {/each}
+        </div>
+      {/if}
+
       {#each message.tool_calls as call (call.id)}
         <ToolCallCard {call} />
       {/each}
@@ -125,6 +134,13 @@
     border-left: 3px solid var(--warn);
     background: color-mix(in srgb, var(--warn) 8%, var(--surface));
     font-size: 13.5px;
+  }
+
+  .options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
   }
 
   .run-hint {

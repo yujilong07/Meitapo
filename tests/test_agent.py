@@ -357,82 +357,74 @@ def test_an_answer_copied_from_earlier_is_cut_and_the_model_reminded(home: Path,
     assert sum(1 for m in second if m.get("content") == refusal) == 1  # the copy was left out
 
 
-def test_an_announced_but_skipped_action_is_pushed_into_a_tool_call(home: Path, tmp_path: Path):
-    server = Scripted(
-        sse({"content": "Я створюю простий CRUD для Flask у ~/sublimeproj/."}),  # says it, does nothing
-        sse(call("write_file", {"path": "~/sublimeproj/app.py", "content": "x"})),
-        sse({"content": "Готово."}),
-    )
+def run_steps(home: Path, tmp_path: Path, *replies: bytes, trusted=()) -> tuple[Chat, Scripted]:
+    """A task with no approvals needed: the model's replies, one per request."""
+    server = Scripted(*replies)
     service = ChatService(
         EventBus(), lambda: "http://model", root=tmp_path / "chats",
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)),
-        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
+        policy=lambda: policy(home, *trusted), changes=ChangeLog(tmp_path / "changes"),
     )  # fmt: skip
 
     async def scenario() -> Chat:
         chat = service.create()
-        service.send(chat.id, "додай простий crud на flask у ~/sublimeproj")  # not "create": free loop
-        for _ in range(300):
-            if "call1" in service._approvals:
-                break
-            await asyncio.sleep(0.01)
-        service.decide(chat.id, "call1", "approve")
+        service.send(chat.id, "що в проекті?")
         await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
         return chat
 
-    chat = asyncio.run(scenario())
-    assert [m.role for m in chat.messages][1:4] == ["assistant", "note", "assistant"]
-    assert "tool_choice" not in server.requests[0]
-    assert server.requests[1]["tool_choice"] == "required"  # the retry must be a tool call
-    assert (home / "sublimeproj" / "app.py").read_text() == "x"
+    return asyncio.run(scenario()), server
 
 
-def test_plain_answers_are_not_pushed():
-    from meitapo.app.chat import _announces_action
+def test_every_step_is_one_action_and_answer_becomes_words(home: Path, tmp_path: Path):
+    chat, server = run_steps(home, tmp_path, sse(call("answer", {})), sse({"content": "Привіт!"}))
+    assert server.requests[0]["tool_choice"] == "required"  # a step cannot be "I'll do it" and stop
+    assert server.requests[1]["tool_choice"] == "none"  # the words
+    assert server.requests[1]["messages"] == server.requests[0]["messages"]  # same prompt: cache holds
+    assert server.requests[1]["tools"] == server.requests[0]["tools"]
+    answer = chat.messages[1]
+    assert (answer.content, answer.tool_calls) == ("Привіт!", [])
 
-    assert _announces_action("Зараз напишу скрипт.")
-    assert _announces_action("Let me create the file.")
-    assert not _announces_action("Привіт! Чим допомогти?")
-    assert not _announces_action("Зараз " + "дуже довга відповідь " * 40)  # long answers are real answers
+
+def test_the_model_can_ask_the_user(home: Path, tmp_path: Path):
+    question = call("ask_user", {"question": "Яку базу даних узяти?", "options": ["SQLite", "PostgreSQL"]})
+    chat, server = run_steps(home, tmp_path, sse(question))
+    asked = chat.messages[1]
+    assert (asked.kind, asked.content, asked.options) == ("question", "Яку базу даних узяти?", ["SQLite", "PostgreSQL"])
+    assert asked.tool_calls == [] and len(server.requests) == 1  # the task waits for the user's reply
+    assert history(chat, None)[-1] == {"role": "assistant", "content": "Яку базу даних узяти?"}
 
 
-def test_a_file_task_that_only_looked_around_is_pushed_to_finish(home: Path, tmp_path: Path):
-    server = Scripted(
-        sse(call("list_dir", {"path": "~/project"})),
-        sse({"content": "Я знайшов піддиректорії: src/."}),  # stops after only reading
-        sse(call("write_file", {"path": "~/project/app.py", "content": "x"})),
-        sse({"content": "Готово."}),
-    )
-    service = ChatService(
-        EventBus(), lambda: "http://model", root=tmp_path / "chats",
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)),
-        policy=lambda: policy(home, ("project", "read")), changes=ChangeLog(tmp_path / "changes"),
+def test_no_progress_makes_the_model_report_or_ask(home: Path, tmp_path: Path):
+    look = call("list_dir", {"path": "~/project"})
+    chat, server = run_steps(
+        home, tmp_path,
+        sse(look), sse(look),  # the same step twice: not run again
+        sse(look),  # still not finishing: the app ends it with words
+        sse({"content": "Я переглянув теку ~/project: там src/ і notes.txt."}),
+        trusted=[("project", "read")],
     )  # fmt: skip
-
-    async def scenario() -> Chat:
-        chat = service.create()
-        service.send(chat.id, "додай простий crud на flask у ~/project")  # not "create": free loop
-        for _ in range(300):
-            if "call1" in service._approvals and len(server.requests) == 3:
-                break
-            await asyncio.sleep(0.01)
-        service.decide(chat.id, "call1", "approve")
-        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
-        return chat
-
-    asyncio.run(scenario())
-    assert server.requests[2]["tool_choice"] == "required"
-    assert "додай простий crud" in server.requests[2]["messages"][-1]["content"]  # the request is repeated
-    assert (home / "project" / "app.py").read_text() == "x"
+    repeated = chat.messages[2].tool_calls[0]
+    assert (repeated.status, repeated.output) == ("error", "Already done above, with the result shown there.")
+    note = server.requests[2]["messages"][-1]["content"]
+    assert note.startswith("[Meitapo]") and "the same step was tried again" in note
+    assert server.requests[3]["tool_choice"] == "none"
+    assert chat.messages[-1].content.startswith("Я переглянув")
 
 
-def test_file_requests_are_recognised():
-    from meitapo.app.chat import _asks_for_file_work
+def test_changed_code_is_checked_only_inside_a_project(home: Path):
+    from meitapo.app.chat import _project_root
 
-    assert _asks_for_file_work("спробуй написати простенький crud на фласк у /home/me/proj/")
-    assert _asks_for_file_work("create a script in ~/x")
-    assert not _asks_for_file_work("напиши вірш про осінь")  # writing, but not into a file
-    assert not _asks_for_file_work("що лежить у теці ~/x?")  # a question, not a task
+    assert _project_root(home / "project" / "src" / "app.py", home) == home / "project"  # has .git
+    assert _project_root(home / "Documents" / "diary.txt", home) is None  # no manifest, no .git
+    assert _project_root(home / "loose.py", home) is None  # never the home folder itself
+
+
+def test_tools_include_the_control_actions():
+    from meitapo.agent.tools import CONTROL_TOOLS, STEP_SPECS
+
+    names = [spec["function"]["name"] for spec in STEP_SPECS]
+    assert {"answer", "ask_user", "build_project"} == CONTROL_TOOLS <= set(names)
+    assert "read_file" in names and "run_command" in names
 
 
 def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
