@@ -34,6 +34,9 @@ Read README.md first (goal, layout, roadmap).
   command is approved, secrets and Meitapo's own data are never reachable.
 - System prompts for small models: short, action-oriented, name the reply
   language; nothing that changes mid-chat (it would break the prompt cache).
+- History sent to the model: the current task is append-only (never rewrite it: the
+  prompt cache keys on the prefix); finished tasks are compacted deterministically
+  (`chat.py` `_compact`: request, one line of steps, final words).
 - The agent loop is app-led (`app/chat.py` `_turn`): every step is exactly one tool
   call (grammar-enforced), including the control actions `answer`, `ask_user` and
   `build_project`. The app detects no progress (a repeated call, failures in a row,

@@ -4,8 +4,10 @@ agent loop that lets the model use tools on the folders the user shared.
 Every request sends the whole conversation, unchanged, followed by what is
 new. llama-server then finds the shared prefix in its prompt cache and
 processes only the new tokens — on a slow CPU, seconds instead of minutes.
-So history is append-only: earlier messages are never rewritten, and a tool
-result is added after the call, never edited into it.
+So within a task history is append-only: messages are never rewritten, and a tool
+result is added after the call, never edited into it. Finished tasks before the
+current one are sent compacted (the request, one line of the steps taken, the final
+words), the same way every time: a new message costs the cache once, not every step.
 
 One user message can take several model calls:
     model answers ──► calls tools? ──no──► done
@@ -81,6 +83,7 @@ PUSHES = {
 PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1}
 PUSH = "[Meitapo] Note from the app: {reason}."
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
+COMPACT_STEPS = 12  # steps listed for a finished task in the history
 MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
 HANDOFF = (
     "[Meitapo] Note from the app: the automatic check could not finish the job ({reason}). The last "
@@ -196,15 +199,21 @@ class ChatError(RuntimeError):
 def history(chat: Chat, policy: Policy | None, language: str | None = None) -> list[dict]:
     """The conversation in OpenAI format. Pure function of the stored chat
     (the system prompt names only the home folder, never grants that change
-    mid-chat), so the same chat always produces the same prefix and hits the cache."""
+    mid-chat), so the same chat always produces the same prefix and hits the cache.
+
+    Finished tasks are compacted (see `_compact`): on a slow CPU every token of history
+    costs time at every step, and a small model takes an old failed attempt's steps and
+    errors for the current state. The current task, from the user's last message, is
+    sent in full."""
     out: list[dict] = [{"role": "system", "content": system_prompt(policy, language)}] if policy else []
-    for m in chat.messages:
+    starts = [i for i, m in enumerate(chat.messages) if m.role == "user"]
+    current = starts[-1] if starts else 0
+    for begin, end in zip(starts, starts[1:]):
+        out += _compact(chat.messages[begin:end], language)
+    for m in chat.messages[current:]:
         if m.role in ("user", "note"):
             if m.content:  # an empty diagnosis (the model found no fix) says nothing
-                reminder = language_reminder(language, m.content) if m.role == "user" else ""
-                # Every user message carries it (not just the last), so earlier turns stay
-                # byte-identical and the prompt cache still holds.
-                out.append({"role": "user", "content": f"{m.content}\n\n{reminder}" if reminder else m.content})
+                out.append(_user_entry(m, language) if m.role == "user" else {"role": "user", "content": m.content})
             continue
         if m.repeat:
             continue
@@ -219,6 +228,55 @@ def history(chat: Chat, policy: Policy | None, language: str | None = None) -> l
         out.append(entry)
         out += [{"role": "tool", "tool_call_id": c.id, "content": c.output} for c in finished]
     return out
+
+
+def _user_entry(m: Message, language: str | None) -> dict:
+    reminder = language_reminder(language, m.content)
+    # Every user message carries it (not just the last), so earlier turns stay
+    # byte-identical and the prompt cache still holds.
+    return {"role": "user", "content": f"{m.content}\n\n{reminder}" if reminder else m.content}
+
+
+def _compact(task: list[Message], language: str | None) -> list[dict]:
+    """A finished task, short: the request, one line of the steps taken (what, on what,
+    how it ended; outputs left out: the model reads a file again if it needs it), and
+    the model's words. Depends on the task alone, so it is the same text every time."""
+    out = [_user_entry(task[0], language)]
+    calls = [c for m in task[1:] if m.role == "assistant" and not m.repeat for c in m.tool_calls if c.status != "running"]
+    hint = next((m.content for m in reversed(task) if m.kind == "run_hint" and m.content), "")
+    if calls or hint:
+        steps = "; ".join(_step(c) for c in calls[:COMPACT_STEPS])
+        more = f"; and {len(calls) - COMPACT_STEPS} more" if len(calls) > COMPACT_STEPS else ""
+        line = f"[Meitapo] Steps taken for that request: {steps}{more}." if calls else ""
+        out.append({"role": "user", "content": " ".join(part for part in (line, hint) if part)})
+    words = [m.content.strip() for m in task[1:] if m.role == "assistant" and not m.repeat and m.content.strip()]
+    if words:
+        out.append({"role": "assistant", "content": "\n\n".join(words)})
+    return out
+
+
+def _step(call: ToolCall) -> str:
+    """One step in a few words: `run_command make test -> exit 2`."""
+    try:
+        args = json.loads(call.arguments or "{}")
+    except ValueError:
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+    target = next((str(args[k]) for k in ("command", "path", "pattern", "text", "request", "question") if args.get(k)), "")
+    target = " ".join(target.split())
+    target = f" {target[:80]}{'…' if len(target) > 80 else ''}" if target else ""
+    if call.status == "rejected":
+        end = " -> not allowed"
+    elif call.command is not None and call.command.exit_code not in (None, 0):
+        end = f" -> exit {call.command.exit_code}"
+    elif call.status == "error":
+        end = " -> failed"
+    elif call.change is not None:
+        end = f" -> {call.change.status}"
+    else:
+        end = ""
+    return f"{call.name}{target}{end}"
 
 
 class ChatService:

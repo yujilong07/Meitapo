@@ -519,6 +519,37 @@ def test_content_written_as_a_diff_becomes_the_file():
     assert strip_fences("x = 1\n- not a diff\n", "a.py") == "x = 1\n- not a diff\n"
 
 
+def test_finished_tasks_are_sent_compacted():
+    """An old failed attempt shrinks to what was asked, done and said: shorter prompts on a
+    slow CPU, and its errors no longer look like the current state to a small model."""
+    from meitapo.app.chat import CommandView, ToolCall
+
+    read = ToolCall(id="b", name="read_file", arguments=json.dumps({"path": "~/x/main.c"}), status="done", output="int main")
+    run = ToolCall(
+        id="a", name="run_command", arguments=json.dumps({"command": "make test", "cwd": "~/x"}), status="error",
+        output="error: implicit declaration " * 200, command=CommandView(command="make test", cwd="~/x", status="done", exit_code=2),
+    )  # fmt: skip
+    chat = Chat(messages=[
+        Message(role="user", content="виправ ~/x"),
+        Message(role="assistant", tool_calls=[read]),
+        Message(role="assistant", tool_calls=[run]),
+        Message(role="note", kind="diagnosis", content="Немає ctype.h"),
+        Message(role="assistant", content="Не вийшло: бракує ctype.h."),
+        Message(role="user", content="спробуй ще"),
+        Message(role="assistant", tool_calls=[read]),
+    ])  # fmt: skip
+    sent = history(chat, None)
+    assert sent[:4] == [
+        {"role": "user", "content": "виправ ~/x"},
+        {"role": "user", "content": "[Meitapo] Steps taken for that request: read_file ~/x/main.c; run_command make test -> exit 2."},
+        {"role": "assistant", "content": "Не вийшло: бракує ctype.h."},
+        {"role": "user", "content": "спробуй ще"},
+    ]
+    assert sent[4]["tool_calls"][0]["id"] == "b" and sent[5] == {"role": "tool", "tool_call_id": "b", "content": "int main"}
+    chat.messages.append(Message(role="assistant", content="Готово."))
+    assert history(chat, None)[: len(sent)] == sent  # the task goes on: the prefix, and the cache, hold
+
+
 def test_an_empty_diagnosis_is_not_sent_to_the_model():
     chat = Chat(id="c", title="t", created=0, updated=0, messages=[
         Message(role="user", content="make it"),
