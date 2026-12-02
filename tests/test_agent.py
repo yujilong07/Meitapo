@@ -394,3 +394,42 @@ def test_plain_answers_are_not_pushed():
     assert _announces_action("Let me create the file.")
     assert not _announces_action("Привіт! Чим допомогти?")
     assert not _announces_action("Зараз " + "дуже довга відповідь " * 40)  # long answers are real answers
+
+
+def test_a_file_task_that_only_looked_around_is_pushed_to_finish(home: Path, tmp_path: Path):
+    server = Scripted(
+        sse(call("list_dir", {"path": "~/project"})),
+        sse({"content": "Я знайшов піддиректорії: src/."}),  # stops after only reading
+        sse(call("write_file", {"path": "~/project/app.py", "content": "x"})),
+        sse({"content": "Готово."}),
+    )
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)),
+        policy=lambda: policy(home, ("project", "read")), changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+
+    async def scenario() -> Chat:
+        chat = service.create()
+        service.send(chat.id, "напиши простий crud на flask у ~/project")
+        for _ in range(300):
+            if "call1" in service._approvals and len(server.requests) == 3:
+                break
+            await asyncio.sleep(0.01)
+        service.decide(chat.id, "call1", "approve")
+        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
+        return chat
+
+    asyncio.run(scenario())
+    assert server.requests[2]["tool_choice"] == "required"
+    assert "напиши простий crud" in server.requests[2]["messages"][-1]["content"]  # the request is repeated
+    assert (home / "project" / "app.py").read_text() == "x"
+
+
+def test_file_requests_are_recognised():
+    from meitapo.app.chat import _asks_for_file_work
+
+    assert _asks_for_file_work("спробуй написати простенький crud на фласк у /home/me/proj/")
+    assert _asks_for_file_work("create a script in ~/x")
+    assert not _asks_for_file_work("напиши вірш про осінь")  # writing, but not into a file
+    assert not _asks_for_file_work("що лежить у теці ~/x?")  # a question, not a task

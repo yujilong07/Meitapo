@@ -44,10 +44,19 @@ TITLE_LENGTH = 48
 MAX_STEPS = 16  # model calls per user message, so a confused model cannot loop forever
 REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
 ACT_NUDGE = (
-    "[Meitapo] Note from the app: you described what you would do, but you did not call any tool, "
-    "so nothing happened. Call the right tool now (for a new file: write_file with the full path and "
-    "the whole content)."
+    "[Meitapo] Note from the app: the user's request is not done yet — nothing was written or run. "
+    'The request: "{request}". Do it now with the tools: for new files call write_file with the full '
+    "path and the complete content, one file per call."
 )
+MAX_PUSHES = 2  # reminders per turn to finish a file task; then the model's answer stands
+ACTING_TOOLS = {"write_file", "edit_file", "run_command"}
+# The user asks for work on files: an action verb plus a path or a file word.
+_ASKS_VERB = re.compile(
+    r"\b(напиши|створи|зроби|додай|зміни|виправ|перепиши|запусти|онови|видали|згенеруй|"
+    r"write|create|make|add|change|fix|edit|update|run|generate|build|implement)\w*",
+    re.IGNORECASE,
+)
+_ASKS_PLACE = re.compile(r"[/~]|\.\w{1,5}\b|файл|тек|папк|каталог|директор|\bfile|\bfolder|\bdirectory", re.IGNORECASE)
 # A short answer that only announces an action ("I'm creating...", "Зараз напишу...").
 _ANNOUNCES = re.compile(
     r"\b(створю|створюю|створимо|напишу|пишу|запишу|зараз|почну|починаю|виконаю|запущу|зроблю|додам|"
@@ -289,9 +298,10 @@ class ChatService:
 
     async def _turn(self, chat: Chat, answer: Message, thinking: bool) -> None:
         nudged = False  # reminded once about a repeated answer
-        pushed = False  # reminded once to act instead of announcing
+        pushes = 0  # reminders to finish a file task
         force_tool = False
-        used_tools = False
+        acted = False  # wrote, edited or ran something this turn
+        request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
         try:
             for step in range(MAX_STEPS):
                 if step:
@@ -306,16 +316,18 @@ class ChatService:
                     nudged = True
                     chat.messages.append(Message(role="note", content=NUDGE))
                     continue
-                if answer.status == "done" and not answer.tool_calls and not used_tools and not pushed:
-                    if self._policy is not None and _announces_action(answer.content):
-                        # Small models often say "I'm creating the files..." and stop there.
-                        # Remind them, and make the next answer a tool call (grammar-enforced).
-                        pushed = force_tool = True
-                        chat.messages.append(Message(role="note", content=ACT_NUDGE))
+                unfinished = _announces_action(answer.content) or _asks_for_file_work(request)
+                if answer.status == "done" and not answer.tool_calls and not acted and pushes < MAX_PUSHES:
+                    if self._policy is not None and unfinished:
+                        # Small models say "I'm creating the files..." or only look around, then
+                        # stop. Repeat the request and make the next answer a tool call (grammar).
+                        pushes += 1
+                        force_tool = True
+                        chat.messages.append(Message(role="note", content=ACT_NUDGE.format(request=request[:500])))
                         continue
                 if answer.status != "done" or not answer.tool_calls:
                     return
-                used_tools = True
+                acted = acted or any(c.name in ACTING_TOOLS for c in answer.tool_calls)
                 await self._run_tools(chat, answer)
             chat.messages.append(Message(role="assistant", status="error", error=f"Stopped after {MAX_STEPS} steps."))
             self._touch(chat)
@@ -520,6 +532,10 @@ class ChatService:
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))
+
+
+def _asks_for_file_work(request: str) -> bool:
+    return bool(_ASKS_VERB.search(request) and _ASKS_PLACE.search(request))
 
 
 def _announces_action(text: str) -> bool:
