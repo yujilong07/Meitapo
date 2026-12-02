@@ -67,6 +67,29 @@ const uk = {
   "setup.retry": "Спробувати знову",
   "setup.close": "Закрити",
   "unit.tps": "ток/с",
+  "ws.title": "Теки",
+  "ws.add": "Додати теку",
+  "ws.empty": "Дайте моделі доступ до теки, щоб вона могла читати й змінювати файли.",
+  "ws.read": "читання",
+  "ws.write": "читання й запис",
+  "ws.toggle": "Змінити доступ",
+  "ws.remove": "Прибрати доступ",
+  "tool.list_dir": "Переглядає теку",
+  "tool.read_file": "Читає файл",
+  "tool.search_files": "Шукає у файлах",
+  "tool.write_file": "Записує файл",
+  "tool.edit_file": "Змінює файл",
+  "tool.running": "виконується…",
+  "tool.awaiting": "Потрібна ваша згода",
+  "tool.approve": "Дозволити",
+  "tool.reject": "Відхилити",
+  "tool.applied": "Застосовано",
+  "tool.rejected": "Відхилено",
+  "tool.undone": "Скасовано",
+  "tool.undo": "Скасувати зміну",
+  "tool.new_file": "новий файл",
+  "tool.output": "Результат",
+  "composer.tools": "Доступ до тек",
 };
 
 type Key = keyof typeof uk;
@@ -138,6 +161,29 @@ const en: Record<Key, string> = {
   "setup.retry": "Try again",
   "setup.close": "Close",
   "unit.tps": "tok/s",
+  "ws.title": "Folders",
+  "ws.add": "Add folder",
+  "ws.empty": "Give the model access to a folder so it can read and change files.",
+  "ws.read": "read",
+  "ws.write": "read & write",
+  "ws.toggle": "Change access",
+  "ws.remove": "Remove access",
+  "tool.list_dir": "Lists a folder",
+  "tool.read_file": "Reads a file",
+  "tool.search_files": "Searches files",
+  "tool.write_file": "Writes a file",
+  "tool.edit_file": "Edits a file",
+  "tool.running": "running…",
+  "tool.awaiting": "Needs your approval",
+  "tool.approve": "Approve",
+  "tool.reject": "Reject",
+  "tool.applied": "Applied",
+  "tool.rejected": "Rejected",
+  "tool.undone": "Undone",
+  "tool.undo": "Undo change",
+  "tool.new_file": "new file",
+  "tool.output": "Result",
+  "composer.tools": "Folder access",
 };
 
 export const lang: "uk" | "en" = navigator.language.toLowerCase().startsWith("uk") ? "uk" : "en";
@@ -151,4 +197,10 @@ export function t(key: Key): string {
 export function phaseText(phase: string): string {
   const key = `status.${phase}` as Key;
   return key in table ? table[key] : phase;
+}
+
+/** What a tool call is doing, in words. */
+export function toolText(name: string): string {
+  const key = `tool.${name}` as Key;
+  return key in table ? table[key] : name;
 }

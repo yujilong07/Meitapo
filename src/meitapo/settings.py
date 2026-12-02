@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+from meitapo.agent.workspace import Workspace
 from meitapo.paths import data_dir
 from meitapo.planner import SpeedPreference
 
@@ -23,6 +24,7 @@ class Settings(BaseModel):
     main_model: ModelRef | None = None  # the user's choice; None = follow the plan
     speed: SpeedPreference = SpeedPreference.BALANCED
     thinking: bool = False  # let reasoning models think before answering (slower)
+    workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
 
 
 def settings_path() -> Path:

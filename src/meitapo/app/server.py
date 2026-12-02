@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from meitapo import __version__
+from meitapo.agent.workspace import Workspace
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
@@ -56,6 +57,14 @@ class ChooseRequest(BaseModel):
 
 class SettingsPatch(BaseModel):
     thinking: bool | None = None
+
+
+class WorkspacesRequest(BaseModel):
+    workspaces: list[Workspace]
+
+
+class DecisionRequest(BaseModel):
+    approve: bool
 
 
 def new_token() -> str:
@@ -106,6 +115,20 @@ def create_app(ctx: AppContext) -> FastAPI:
         save_settings(settings, ctx.settings_path)
         return settings.model_dump(mode="json")
 
+    @app.put("/api/workspaces")
+    def set_workspaces(req: WorkspacesRequest) -> dict:
+        checked = []
+        for ws in req.workspaces:
+            path = Path(ws.path).expanduser()
+            if not path.is_absolute() or not path.is_dir():
+                raise HTTPException(400, f"not a folder: {ws.path}")
+            if path.resolve() == Path.home().resolve() or path.resolve() == Path("/"):
+                raise HTTPException(400, "share a specific folder, not the whole home folder or disk")
+            checked.append(Workspace(path=str(path.resolve()), access=ws.access))
+        settings = load_settings(ctx.settings_path).model_copy(update={"workspaces": tuple(checked)})
+        save_settings(settings, ctx.settings_path)
+        return settings.model_dump(mode="json")
+
     # -- model runtime ------------------------------------------------------------
 
     @app.post("/api/runtime/choose")
@@ -150,6 +173,22 @@ def create_app(ctx: AppContext) -> FastAPI:
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from exc
         return message.model_dump(mode="json")
+
+    @app.post("/api/chats/{chat_id}/tools/{call_id}")
+    def decide(chat_id: str, call_id: str, req: DecisionRequest) -> dict:
+        try:
+            ctx.chats.decide(chat_id, call_id, req.approve)
+        except ChatError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/chats/{chat_id}/changes/{change_id}/undo")
+    def undo(chat_id: str, change_id: str) -> dict:
+        try:
+            ctx.chats.undo(chat_id, change_id)
+        except ChatError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
 
     @app.post("/api/chats/{chat_id}/stop")
     def stop(chat_id: str) -> dict:

@@ -1,6 +1,7 @@
 <script lang="ts">
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Brain from "@lucide/svelte/icons/brain";
+  import Folder from "@lucide/svelte/icons/folder";
   import Square from "@lucide/svelte/icons/square";
   import { t } from "../lib/i18n";
   import { app, notify, send, setThinking, stop } from "../lib/store.svelte";
@@ -12,6 +13,7 @@
   const ready = $derived(phase === "ready");
   const busy = $derived(app.current?.messages.some((m) => m.status === "streaming") ?? false);
   const thinking = $derived(app.settings?.thinking ?? false);
+  const folders = $derived(app.settings?.workspaces ?? []);
   const placeholder = $derived(
     ready
       ? t("composer.placeholder")
@@ -74,6 +76,12 @@
         <Brain size={15} />
         {t("composer.thinking")}
       </button>
+      {#if folders.length}
+        <span class="folders" title={folders.map((f) => `${f.path} (${f.access})`).join("\n")}>
+          <Folder size={14} />
+          {t("composer.tools")}: {folders.length}
+        </span>
+      {/if}
       <span class="spacer"></span>
       {#if busy}
         <button class="send stop" title={t("composer.stop")} onclick={() => stop()}>
@@ -161,6 +169,14 @@
 
   .toggle:hover {
     color: var(--text);
+  }
+
+  .folders {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--faint);
   }
 
   .toggle.on {

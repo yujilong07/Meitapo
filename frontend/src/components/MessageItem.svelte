@@ -8,6 +8,7 @@
   import { t } from "../lib/i18n";
   import { renderMarkdown } from "../lib/markdown";
   import type { Message } from "../lib/types";
+  import ToolCallCard from "./ToolCallCard.svelte";
 
   let { message }: { message: Message } = $props();
 
@@ -60,6 +61,10 @@
       {:else if streaming && !message.reasoning}
         <div class="typing" aria-label="…"><span></span><span></span><span></span></div>
       {/if}
+
+      {#each message.tool_calls as call (call.id)}
+        <ToolCallCard {call} />
+      {/each}
 
       {#if message.status === "error"}
         <div class="error"><CircleAlert size={15} /> {message.error}</div>

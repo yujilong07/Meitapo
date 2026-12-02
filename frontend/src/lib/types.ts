@@ -56,11 +56,36 @@ export interface Stats {
   context_used: number;
 }
 
+export interface ChangeView {
+  id: string;
+  path: string;
+  diff: string;
+  added: number;
+  removed: number;
+  new_file: boolean;
+  status: "pending" | "applied" | "rejected" | "undone";
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+  status: "running" | "awaiting" | "done" | "error" | "rejected";
+  output: string;
+  change: ChangeView | null;
+}
+
+export interface Workspace {
+  path: string;
+  access: "read" | "write";
+}
+
 export interface Message {
   id: string;
   role: "user" | "assistant";
   content: string;
   reasoning: string;
+  tool_calls: ToolCall[];
   status: "done" | "streaming" | "stopped" | "error";
   error: string | null;
   stats: Stats | null;
@@ -84,6 +109,7 @@ export interface ChatSummary {
 
 export interface Settings {
   thinking: boolean;
+  workspaces: Workspace[];
   speed: string;
   main_model: { id: string; quant: string } | null;
 }

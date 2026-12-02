@@ -1,7 +1,7 @@
 // The app's state, kept in sync with the core through events.
 
 import { api, connectEvents, initialChat, post } from "./api";
-import type { AppEvent, Chat, ChatSummary, RuntimeState, Settings } from "./types";
+import type { AppEvent, Chat, ChatSummary, RuntimeState, Settings, Workspace } from "./types";
 
 interface AppState {
   connected: boolean;
@@ -114,6 +114,25 @@ export async function chooseModel(id: string, quant: string): Promise<void> {
 
 export async function retry(): Promise<void> {
   await post("/runtime/retry");
+}
+
+export async function decide(callId: string, approve: boolean): Promise<void> {
+  if (app.current) await post(`/chats/${app.current.id}/tools/${callId}`, { approve });
+}
+
+export async function undoChange(changeId: string): Promise<void> {
+  if (app.current) await post(`/chats/${app.current.id}/changes/${changeId}/undo`);
+}
+
+export async function setWorkspaces(workspaces: Workspace[]): Promise<void> {
+  app.settings = await api<Settings>("/workspaces", { method: "PUT", body: JSON.stringify({ workspaces }) });
+}
+
+/** The native folder picker of the window; falls back to typing a path. */
+export async function pickFolder(): Promise<string | null> {
+  const bridge = (window as unknown as { pywebview?: { api?: { pick_folder?: () => Promise<string | null> } } }).pywebview;
+  if (bridge?.api?.pick_folder) return bridge.api.pick_folder();
+  return window.prompt("Folder path") || null;
 }
 
 export async function setThinking(thinking: boolean): Promise<void> {

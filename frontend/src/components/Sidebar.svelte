@@ -6,6 +6,7 @@
   import { phaseText, t } from "../lib/i18n";
   import { app, deleteChat, newChat, notify, openChat } from "../lib/store.svelte";
   import StatusDot from "./StatusDot.svelte";
+  import Workspaces from "./Workspaces.svelte";
 
   let { onChangeModel }: { onChangeModel: () => void } = $props();
 
@@ -46,6 +47,8 @@
       <p class="empty">{t("chat.empty")}</p>
     {/each}
   </nav>
+
+  <Workspaces />
 
   <button class="model" onclick={onChangeModel} title={t("status.model.change")}>
     <span class="chip"><Cpu size={16} /></span>

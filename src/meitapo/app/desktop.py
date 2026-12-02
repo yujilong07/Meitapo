@@ -22,6 +22,7 @@ from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import AppContext, create_app, new_token
 from meitapo.engines.server import DEFAULT_HOST, free_port
+from meitapo.settings import load_settings
 
 STATIC_DIR = Path(__file__).parent / "static"
 # Present only in a source checkout: <repo>/frontend
@@ -53,7 +54,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     ensure_interface()
     bus = EventBus()
     runtime = ModelRuntime(bus)
-    chats = ChatService(bus, lambda: runtime.base_url)
+    chats = ChatService(bus, lambda: runtime.base_url, workspaces=lambda: load_settings().workspaces)
     port = port or free_port()
     token = new_token()
     app = create_app(AppContext(bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR))
@@ -89,16 +90,31 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
 def _open_window(url: str, *, debug: bool) -> None:
     import webview  # imported late: only the desktop mode needs GTK/Qt
 
-    webview.create_window(
+    window = webview.create_window(
         "Meitapo",
         url,
+        js_api=_Bridge(),
         width=1280,
         height=840,
         min_size=(860, 580),
         background_color="#16181d",
         text_select=True,
     )
+    _Bridge._window = window
     webview.start(gui=_gui(), debug=debug, private_mode=True)
+
+
+class _Bridge:
+    """Calls the interface may make into the window itself (window.pywebview.api.*)."""
+
+    _window = None  # private: pywebview exposes public attributes to JavaScript
+
+    def pick_folder(self) -> str | None:
+        import webview
+
+        dialog = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
+        chosen = self._window.create_file_dialog(dialog) if self._window else None
+        return chosen[0] if chosen else None
 
 
 def _gui() -> str | None:

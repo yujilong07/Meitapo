@@ -3,6 +3,9 @@
 GET /health answers 503 while "loading", then 200.
 POST /v1/chat/completions streams a canned markdown answer the way
 llama-server does (SSE chunks, reasoning when thinking is on, timings).
+With tools in the request it acts like an agent: to a user message it
+answers with an edit_file call on <first shared folder>/notes.txt
+(milk -> bread); to a tool result it answers with a short confirmation.
 
 Flags: --host, --port, --load-seconds N, --crash, --token-delay SECONDS.
 Everything else (model path, context size...) is accepted and ignored.
@@ -11,6 +14,7 @@ Everything else (model path, context size...) is accepted and ignored.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,7 +73,20 @@ def main(argv: list[str]) -> int:
                 for word in REASONING.split(" "):
                     chunk({"reasoning_content": word + " "})
                     time.sleep(delay)
-            pieces = [ANSWER[i : i + 6] for i in range(0, len(ANSWER), 6)]
+            messages = request.get("messages", [])
+            answer = ANSWER
+            if request.get("tools") and messages and messages[-1]["role"] == "user":
+                system = messages[0].get("content", "") if messages[0]["role"] == "system" else ""
+                folder = (re.search(r"^- ([^/]+)/", system, re.M) or [None, "folder"])[1]
+                arguments = json.dumps({"path": f"{folder}/notes.txt", "old_text": "milk", "new_text": "bread"})
+                chunk({"content": "Зараз заміню."})
+                chunk({"tool_calls": [{"index": 0, "id": "call_demo", "function": {"name": "edit_file", "arguments": arguments}}]})
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+                return
+            if request.get("tools") and messages and messages[-1]["role"] == "tool":
+                answer = "Готово: у `notes.txt` замінив **milk** на **bread**."
+            pieces = [answer[i : i + 6] for i in range(0, len(answer), 6)]
             for piece in pieces:
                 chunk({"content": piece})
                 time.sleep(delay)
