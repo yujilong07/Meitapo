@@ -43,7 +43,9 @@ Read README.md first (goal, layout, roadmap).
   handed back to the model's tool loop with the failure. A task never stops silently:
   it ends in a result, an honest report, or one precise question. Whether a request
   is a new project is decided by its words and the disk (a named folder of code means
-  existing work).
+  existing work). Folders and files the request names are opened by the app before
+  the model's first step, and the model is sent back to work once if it asks the user
+  before looking at anything, or ends a repair without changing or running anything.
 - Generated projects are checked the same way in every language, never per
   framework: toolchain recipes are data (`catalog/toolchains.toml`: setup,
   static check, missing-dependency patterns, start), and `agent/trial.py` starts

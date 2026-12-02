@@ -65,6 +65,17 @@ STUCK_REASONS = {
     "build_failed": "building the project failed",
     "check_failed": "the check still fails after your own fixes",
 }
+# Pushed back to work once per task (kind "push", detail reason): small models take the
+# easy way out, asking the user or declaring it done before looking at anything.
+PUSHES = {
+    "look_first": "you asked the user before looking at anything. First use the tools: read the files, run "
+    "the command the request names and read its output. Ask the user only for a decision that the files "
+    "and commands cannot answer",
+    "not_done": "the request asks to fix something, and nothing has been changed or run yet. Run the failing "
+    "command, read the error, fix the cause, then run it again. If it truly cannot be fixed, say why",
+}
+PUSH = "[Meitapo] Note from the app: {reason}."
+MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
 MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
 HANDOFF = (
     "[Meitapo] Note from the app: the automatic check could not finish the job ({reason}). The last "
@@ -348,6 +359,9 @@ class ChatService:
         stuck = ""  # why the model must finish now (a STUCK_REASONS code)
         changed: list[Path] = []  # files the task changed since the last check
         handoffs = 0  # unsolved checks handed back to the model
+        acted = False  # the model made a tool call of its own in this task
+        worked = False  # it changed a file or ran a command
+        pushed: set[str] = set()  # PUSHES already used
         try:
             if self._policy is not None and self._wants_build(chat, request):
                 try:
@@ -361,6 +375,8 @@ class ChatService:
                     handoffs += 1  # built, but broken: the model debugs it with the tools
                     self._handoff(chat, result)
                     answer = self._next_answer(chat)
+            elif self._policy is not None and await self._look(chat, answer, request):
+                answer = self._next_answer(chat)
             for step in range(MAX_STEPS):
                 if step:
                     answer = Message(role="assistant", status="streaming")
@@ -379,6 +395,20 @@ class ChatService:
                 if answer.status != "done":
                     return
                 control = next((c for c in answer.tool_calls if c.name in CONTROL_TOOLS), None)
+                push = ""
+                if control is not None and control.name == "ask_user" and not acted:
+                    push = "look_first"
+                elif (control is None and not answer.tool_calls or control is not None and control.name == "answer") and (
+                    not worked and guided.wants_repair(request)
+                ):
+                    push = "not_done"
+                if push and push not in pushed and not final:
+                    pushed.add(push)
+                    answer.tool_calls = []  # the call is not made; the note says why
+                    self._add_note(chat, answer, Message(
+                        role="note", kind="push", detail={"reason": push}, content=PUSH.format(reason=PUSHES[push]),
+                    ))  # fmt: skip
+                    continue
                 if control is not None and control.name == "ask_user":
                     return self._question(chat, answer, control)
                 if control is not None and control.name == "build_project":
@@ -418,7 +448,11 @@ class ChatService:
                         stuck = stuck or "repeat"
                         continue
                     done.add(key)
+                    acted = True
                     await self._run_one(chat, answer, call)
+                    worked = worked or (call.command is not None and call.command.status == "done") or (
+                        call.change is not None and call.change.status == "applied"
+                    )
                     failures = failures + 1 if call.status == "error" else 0
                     if call.change is not None and call.change.status == "applied":
                         # The files changed: running the same check or reading the same file
@@ -460,6 +494,34 @@ class ChatService:
                 continue
             if path.is_file() or (path.is_dir() and path != policy.home and facts.code_files(path)):
                 return False
+        return True
+
+    async def _look(self, chat: Chat, answer: Message, request: str) -> bool:
+        """Open the folders and files the request names, as the app's own calls, so the
+        model starts from what is there instead of guessing (or asking). Reads outside
+        trusted folders still ask the user. True if anything was opened."""
+        policy = self._policy_for(chat.id)
+        if policy is None:
+            return False
+        opened = 0
+        for named in guided.named_paths(request):
+            try:
+                path = policy.locate(named)
+            except PathError:
+                continue
+            if path == policy.home or not (path.is_dir() or path.is_file()):
+                continue
+            call = await self._tool(chat, answer, "list_dir" if path.is_dir() else "read_file", path=named)
+            if call.status == "rejected":
+                break
+            opened += 1
+            if opened == MAX_LOOKS:
+                break
+        if not opened:
+            return False
+        answer.status = "done"
+        self._save(chat)
+        self._publish_message(chat, answer)
         return True
 
     def _stuck(self, chat: Chat, reason: str, after: Message | None = None) -> None:

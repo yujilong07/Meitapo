@@ -75,6 +75,8 @@
     <div>{tf("message.handoff", { reason: tx(`message.handoff.${d.reason}`) })}</div>
     {#if d.command}<div>{t("message.handoff.check")} <code>{d.command}</code></div>{/if}
   </div>
+{:else if message.role === "note" && message.kind === "push"}
+  <div class="note">{tx(`message.push.${message.detail?.reason}`)}</div>
 {:else if message.role === "note" && message.kind === "stuck"}
   <div class="note">{tf("message.stuck", { reason: tx(`message.stuck.${message.detail?.reason}`) })}</div>
 {:else if message.role === "note" && message.kind === "import_fix"}

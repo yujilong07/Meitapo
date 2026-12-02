@@ -357,7 +357,9 @@ def test_an_answer_copied_from_earlier_is_cut_and_the_model_reminded(home: Path,
     assert sum(1 for m in second if m.get("content") == refusal) == 1  # the copy was left out
 
 
-def run_steps(home: Path, tmp_path: Path, *replies: bytes, trusted=()) -> tuple[Chat, Scripted]:
+def run_steps(
+    home: Path, tmp_path: Path, *replies: bytes, trusted=(), request: str = "що в проекті?"
+) -> tuple[Chat, Scripted]:
     """A task with no approvals needed: the model's replies, one per request."""
     server = Scripted(*replies)
     service = ChatService(
@@ -368,7 +370,7 @@ def run_steps(home: Path, tmp_path: Path, *replies: bytes, trusted=()) -> tuple[
 
     async def scenario() -> Chat:
         chat = service.create()
-        service.send(chat.id, "що в проекті?")
+        service.send(chat.id, request)
         await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
         return chat
 
@@ -387,10 +389,11 @@ def test_every_step_is_one_action_and_answer_becomes_words(home: Path, tmp_path:
 
 def test_the_model_can_ask_the_user(home: Path, tmp_path: Path):
     question = call("ask_user", {"question": "Яку базу даних узяти?", "options": ["SQLite", "PostgreSQL"]})
-    chat, server = run_steps(home, tmp_path, sse(question))
-    asked = chat.messages[1]
+    look = call("list_dir", {"path": "~/project"})
+    chat, server = run_steps(home, tmp_path, sse(look), sse(question), trusted=[("project", "read")])
+    asked = chat.messages[-1]
     assert (asked.kind, asked.content, asked.options) == ("question", "Яку базу даних узяти?", ["SQLite", "PostgreSQL"])
-    assert asked.tool_calls == [] and len(server.requests) == 1  # the task waits for the user's reply
+    assert asked.tool_calls == [] and len(server.requests) == 2  # the task waits for the user's reply
     assert history(chat, None)[-1] == {"role": "assistant", "content": "Яку базу даних узяти?"}
 
 
@@ -503,6 +506,33 @@ def test_running_a_check_again_after_a_fix_is_not_a_repeat(home: Path, tmp_path:
     assert [c.status for c in calls] == ["done", "done", "done"]
     assert "buy bread" in calls[2].output  # the second read sees the fix
     assert not any(m.kind == "stuck" for m in chat.messages)
+
+
+def test_the_app_opens_what_the_request_names_and_asking_needs_a_look_first(home: Path, tmp_path: Path):
+    lazy = call("ask_user", {"question": "Як перевірити програму?"})
+    chat, server = run_steps(
+        home, tmp_path, sse(lazy), sse(call("answer", {})), sse({"content": "У ~/project є src/ і notes.txt."}),
+        trusted=[("project", "read")], request="що лежить у ~/project?",
+    )  # fmt: skip
+    opened = chat.messages[1].tool_calls[0]
+    assert (opened.name, opened.status) == ("list_dir", "done")  # before the model's first step
+    assert "notes.txt" in server.requests[0]["messages"][-1]["content"]  # so the model starts from it
+    push = next(m for m in chat.messages if m.kind == "push")
+    assert push.detail == {"reason": "look_first"}
+    assert server.requests[1]["messages"][-1]["content"] == push.content
+    assert not any(m.kind == "question" for m in chat.messages)
+    assert chat.messages[-1].content.startswith("У ~/project")
+
+
+def test_a_repair_is_not_done_before_anything_was_changed_or_run(home: Path, tmp_path: Path):
+    done = call("answer", {})
+    chat, server = run_steps(
+        home, tmp_path, sse(done), sse(done), sse({"content": "Не вдалося: потрібен доступ до сервера."}),
+        request="виправ помилку в програмі",
+    )  # fmt: skip
+    pushes = [m.detail["reason"] for m in chat.messages if m.kind == "push"]
+    assert pushes == ["not_done"]  # once: the second time the model may answer
+    assert server.requests[2]["tool_choice"] == "none"
 
 
 def test_tools_include_the_control_actions():

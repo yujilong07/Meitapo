@@ -86,6 +86,11 @@ def wants_new_files(request: str) -> bool:
     return bool(_CREATE.search(request) and _PLACE.search(request) and not _REPAIR.search(request))
 
 
+def wants_repair(request: str) -> bool:
+    """The request asks to fix something that does not work."""
+    return bool(_REPAIR.search(request))
+
+
 def named_paths(request: str) -> list[str]:
     """Paths the request names (`~/x/y`, `/x/y`), in order."""
     return list(dict.fromkeys(m.group(0) for m in _PATH.finditer(request)))
