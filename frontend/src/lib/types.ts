@@ -98,7 +98,8 @@ export interface Workspace {
 
 export interface Message {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "note";
+  repeat: boolean;
   content: string;
   reasoning: string;
   tool_calls: ToolCall[];

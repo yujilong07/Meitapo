@@ -36,12 +36,14 @@
   }
 </script>
 
-{#if message.role === "user"}
+{#if message.role === "note"}
+  <div class="note">{t("message.note")}</div>
+{:else if message.role === "user"}
   <div class="user">
     <div class="bubble">{message.content}</div>
   </div>
 {:else}
-  <div class="assistant">
+  <div class="assistant" class:repeat={message.repeat}>
     <img class="avatar" src="./icon.svg" alt="" />
     <div class="body">
       {#if message.reasoning}
@@ -68,6 +70,8 @@
 
       {#if message.status === "error"}
         <div class="error"><CircleAlert size={15} /> {message.error}</div>
+      {:else if message.repeat}
+        <div class="meta">{t("message.repeat")}</div>
       {:else if message.status === "stopped"}
         <div class="meta">{t("message.stopped")}</div>
       {/if}
@@ -89,6 +93,22 @@
 {/if}
 
 <style>
+  .note {
+    align-self: center;
+    max-width: 560px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px dashed var(--border);
+    color: var(--faint);
+    font-size: 12.5px;
+    text-align: center;
+  }
+
+  .assistant.repeat .body > :not(.meta) {
+    opacity: 0.45;
+  }
+
   .user {
     display: flex;
     justify-content: flex-end;

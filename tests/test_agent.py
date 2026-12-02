@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from meitapo.agent.changes import ChangeError, ChangeLog
 from meitapo.agent.tools import Command, Toolbox, run_command, system_prompt
 from meitapo.agent.workspace import PathError, Policy, Workspace
-from meitapo.app.chat import Chat, ChatService, history
+from meitapo.app.chat import Chat, ChatService, Message, history
 from meitapo.app.events import EventBus
 
 
@@ -323,3 +323,35 @@ def test_trusted_folders_are_validated(tmp_path: Path, home: Path):
         assert put([{"path": str(home / "nope"), "access": "read"}]).status_code == 400
         assert put([{"path": str(Path.home()), "access": "read"}]).status_code == 400
         assert client.post("/api/chats/x/tools/y", headers=headers, json={"decision": "approve"}).status_code == 409
+
+
+def test_an_answer_copied_from_earlier_is_cut_and_the_model_reminded(home: Path, tmp_path: Path):
+    refusal = "I cannot change files on your computer because I do not have any access to your file system at all."
+    server = Scripted(
+        sse({"content": refusal[:50]}, {"content": refusal[50:]}),
+        sse({"content": "On it."}, call("write_file", {"path": "~/hi.py", "content": "x"})),
+    )
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)),
+        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+    chat = service.create()
+    chat.messages += [Message(role="user", content="write a script"), Message(role="assistant", content=refusal)]
+
+    async def scenario() -> None:
+        service.send(chat.id, "try again")
+        for _ in range(300):
+            if "call1" in service._approvals:
+                break
+            await asyncio.sleep(0.01)
+        service.decide(chat.id, "call1", "reject")
+        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
+
+    server.replies.append(sse({"content": "Ok."}))
+    asyncio.run(scenario())
+    roles = [(m.role, m.repeat) for m in chat.messages]
+    assert roles[3:6] == [("assistant", True), ("note", False), ("assistant", False)]
+    second = server.requests[1]["messages"]
+    assert second[-1]["content"].startswith("[Meitapo]")  # the reminder went to the model
+    assert sum(1 for m in second if m.get("content") == refusal) == 1  # the copy was left out

@@ -40,6 +40,11 @@ from meitapo.paths import data_dir
 DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a second
 TITLE_LENGTH = 48
 MAX_STEPS = 16  # model calls per user message, so a confused model cannot loop forever
+REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
+NUDGE = (
+    "[Meitapo] Note from the app: in this chat you can use tools on the user's files and run commands. "
+    "Earlier answers that said you have no access were wrong. Do the user's last request now, with the tools."
+)
 
 
 def _now() -> float:
@@ -103,11 +108,12 @@ Decision = Literal["approve", "reject", "always"]
 
 class Message(BaseModel):
     id: str = Field(default_factory=_id)
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "note"]  # note: the app's own message to the model
     content: str = ""
     reasoning: str = ""  # a thinking model's reasoning, shown folded
     tool_calls: list[ToolCall] = []
     status: Literal["done", "streaming", "stopped", "error"] = "done"
+    repeat: bool = False  # cut off: it copied an earlier answer; left out of the history
     error: str | None = None
     stats: Stats | None = None
     created: float = Field(default_factory=_now)
@@ -134,8 +140,10 @@ def history(chat: Chat, policy: Policy | None, language: str | None = None) -> l
     mid-chat), so the same chat always produces the same prefix and hits the cache."""
     out: list[dict] = [{"role": "system", "content": system_prompt(policy, language)}] if policy else []
     for m in chat.messages:
-        if m.role == "user":
+        if m.role in ("user", "note"):
             out.append({"role": "user", "content": m.content})
+            continue
+        if m.repeat:
             continue
         if not m.content and not m.tool_calls:
             continue  # an answer that never started
@@ -278,13 +286,20 @@ class ChatService:
     # -- the agent loop -----------------------------------------------------------
 
     async def _turn(self, chat: Chat, answer: Message, thinking: bool) -> None:
+        nudged = False
         try:
             for step in range(MAX_STEPS):
                 if step:
                     answer = Message(role="assistant", status="streaming")
                     chat.messages.append(answer)
                     self._touch(chat)
-                await self._stream(chat, answer, thinking)
+                await self._stream(chat, answer, thinking, watch_repeats=not nudged)
+                if answer.repeat:
+                    # Small models copy their own earlier answers (e.g. an old "I have no
+                    # access" from before tools existed). Cut it, remind them, try once more.
+                    nudged = True
+                    chat.messages.append(Message(role="note", content=NUDGE))
+                    continue
                 if answer.status != "done" or not answer.tool_calls:
                     return
                 await self._run_tools(chat, answer)
@@ -297,7 +312,7 @@ class ChatService:
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
 
-    async def _stream(self, chat: Chat, answer: Message, thinking: bool) -> None:
+    async def _stream(self, chat: Chat, answer: Message, thinking: bool, watch_repeats: bool = True) -> None:
         policy = self._policy_for(chat.id)
         payload: dict = {
             "messages": history(chat, policy, self._language),
@@ -329,6 +344,8 @@ class ChatService:
                 pending_reasoning.clear()
             last_flush = now
 
+        earlier = {_probe(m.content) for m in chat.messages if m.role == "assistant" and m is not answer and m.content}
+        earlier.discard("")
         calls: dict[int, ToolCall] = {}
         try:
             base_url = self._base_url()
@@ -351,6 +368,8 @@ class ChatService:
                             if delta.get("content"):
                                 answer.content += delta["content"]
                                 pending_content.append(delta["content"])
+                                if watch_repeats and _probe(answer.content) in earlier:
+                                    raise _Repeat
                             if delta.get("reasoning_content"):
                                 answer.reasoning += delta["reasoning_content"]
                                 pending_reasoning.append(delta["reasoning_content"])
@@ -371,6 +390,8 @@ class ChatService:
         except asyncio.CancelledError:
             answer.status = "stopped"
             raise
+        except _Repeat:
+            answer.status, answer.repeat = "stopped", True
         except (httpx.HTTPError, ChatError, ValueError) as exc:
             answer.status = "error"
             answer.error = str(exc) or type(exc).__name__
@@ -481,6 +502,16 @@ class ChatService:
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))
+
+
+class _Repeat(Exception):
+    """The answer being streamed copies an earlier one."""
+
+
+def _probe(text: str) -> str:
+    """The start of a text, whitespace-insensitive; "" while shorter than the probe."""
+    flat = " ".join(text.split())
+    return flat[:REPEAT_PROBE] if len(flat) >= REPEAT_PROBE else ""
 
 
 def _view(change) -> ChangeView:
