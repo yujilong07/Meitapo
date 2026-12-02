@@ -14,7 +14,13 @@ whole diff first.
 1. The change is small and coherent: one problem, its cause, its fix, its tests.
 2. Python compiles (the pre-commit hook checks staged files). If the frontend changed:
    `npm --prefix frontend run check` (in the Flatpak sandbox: `flatpak-spawn --host`).
-3. Do not run `pytest` or `meitapo eval` unless the owner asked; say which tests to run.
+3. Verify it yourself, and hand off only when it works:
+   - the tests that cover the change, then the whole suite (`.venv/bin/pytest`; in the
+     Flatpak sandbox through `flatpak-spawn --host`);
+   - the feature itself through its real code path: the CLI command, the API, a real
+     request (a search, a page), the built interface; for model behaviour, a short
+     bounded run (`meitapo eval --only ID --minutes N`) when a model is installed;
+   - a failure means: fix, run again. Never hand off a change you saw fail.
 4. A new way the model misbehaved → an entry in `tests/test_misbehaviour.py` (test and
    a line in the table). A new design choice → an entry in `docs/decisions.md`.
 5. Docs that describe what changed are updated (`CLAUDE.md`, `docs/`, README roadmap).
@@ -27,7 +33,8 @@ whole diff first.
 - **Cause**: why it happened, with evidence (a transcript line, an output).
 - **Fix**: what changed and why this way; the alternative that was rejected and why.
   Name files as links: `[chat.py:560](src/meitapo/app/chat.py#L560)`.
-- **Check**: the test files to run, each command in its own code block.
+- **Checked**: what was run and what it showed (tests passed: N; the real request
+  returned ...), and what could not be checked, and why.
 - **Not done / needs a decision**: anything left, and questions with a recommendation.
 
 Short sentences, no recap of the whole session.

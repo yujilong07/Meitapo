@@ -12,8 +12,9 @@
   the model), not the phrasing of an instruction to the model. Wording changes as the
   models are tuned; behaviour must not. (Older tests still check a few phrases; change
   them to behaviour when you touch them.)
-- Who runs them: the owner. Agents check syntax only (the pre-commit hook does it)
-  unless the owner asks for a test run.
+- Who runs them: the agent that made the change, before it stops: the covering tests,
+  then the whole suite, then the feature itself through its real code path. A change
+  is finished only when all of that passes.
 
 ## Failures come in batches
 

@@ -18,8 +18,14 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
   hand-off so the review is easy (see the `handoff` skill).
 - Talk to the owner in Ukrainian. Code, comments, docs and commit messages are in English.
 - Commit finished changes on the branch; never push or merge unless asked.
-- The owner runs the tests and the real-model runs. Do not run `pytest` or
-  `meitapo eval` unless asked; the pre-commit hook checks that Python compiles.
+- **Verify before you stop.** Before finishing, check yourself that the feature you
+  built works, and stop only when it does: run the tests that cover it and then the
+  whole suite, and use the feature through its real code path (the CLI, the API, a
+  real request, the built interface). If a check fails, fix it and check again. The
+  owner should not have to find what a run would have shown. In the hand-off, say what
+  was run and what it showed, and what could not be checked (and why).
+- Real-model runs are slow on the owner's laptop: keep them short and bounded
+  (`meitapo eval --only ID --minutes N`), and say so before starting a long one.
 - Give shell commands for the owner one per code block (a pasted block runs them all).
 
 ## Lessons that bit us
@@ -74,7 +80,7 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
 
 ## Commands
 ```bash
-.venv/bin/pytest                          # tests (the owner runs them)
+.venv/bin/pytest                          # tests (Flatpak sandbox: via flatpak-spawn --host)
 .venv/bin/meitapo                         # the desktop app
 npm --prefix frontend run check|build     # type-check / build the interface
 .venv/bin/meitapo hw                      # detect this machine
