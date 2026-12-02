@@ -136,6 +136,7 @@ export interface ChatSummary {
 
 export interface Settings {
   thinking: boolean;
+  search_key_set: boolean; // the key itself is never sent to the interface
   workspaces: Workspace[];
   speed: string;
   main_model: { id: string; quant: string } | null;

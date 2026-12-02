@@ -199,3 +199,8 @@ export async function undoFix(findingId: string): Promise<void> {
 export async function setThinking(thinking: boolean): Promise<void> {
   app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ thinking }) });
 }
+
+/** A Brave Search API key; "" removes it. */
+export async function setSearchKey(key: string): Promise<void> {
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ search_key: key }) });
+}

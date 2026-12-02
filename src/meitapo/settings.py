@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
@@ -25,6 +26,13 @@ class Settings(BaseModel):
     speed: SpeedPreference = SpeedPreference.BALANCED
     thinking: bool = False  # let reasoning models think before answering (slower)
     workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
+    search_key: str = ""  # a Brave Search API key; empty: search without an account
+
+    def view(self) -> dict:
+        """What the interface is sent: everything but the key (only whether one is set)."""
+        data = self.model_dump(mode="json", exclude={"search_key"})
+        data["search_key_set"] = bool(self.search_key)
+        return data
 
 
 def settings_path() -> Path:
@@ -44,4 +52,5 @@ def save_settings(settings: Settings, path: Path | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(settings.model_dump_json(indent=2))
+    os.chmod(tmp, 0o600)  # it may hold an API key: readable by the user only
     tmp.replace(path)

@@ -61,6 +61,7 @@ class ChooseRequest(BaseModel):
 
 class SettingsPatch(BaseModel):
     thinking: bool | None = None
+    search_key: str | None = None  # "" removes the key
 
 
 class WorkspacesRequest(BaseModel):
@@ -120,15 +121,18 @@ def create_app(ctx: AppContext) -> FastAPI:
             "runtime": ctx.runtime.state.model_dump(mode="json"),
             "chats": ctx.chats.list(),
             "reviews": ctx.reviews.list() if ctx.reviews else [],
-            "settings": settings.model_dump(mode="json"),
+            "settings": settings.view(),
         }
 
     @app.patch("/api/settings")
     def patch_settings(patch: SettingsPatch) -> dict:
         settings: Settings = load_settings(ctx.settings_path)
-        settings = settings.model_copy(update=patch.model_dump(exclude_none=True))
+        update = patch.model_dump(exclude_none=True)
+        if "search_key" in update:
+            update["search_key"] = update["search_key"].strip()
+        settings = settings.model_copy(update=update)
         save_settings(settings, ctx.settings_path)
-        return settings.model_dump(mode="json")
+        return settings.view()
 
     @app.put("/api/workspaces")
     def set_workspaces(req: WorkspacesRequest) -> dict:
@@ -142,8 +146,8 @@ def create_app(ctx: AppContext) -> FastAPI:
             checked.append(Workspace(path=str(path.resolve()), access=ws.access))
         settings = load_settings(ctx.settings_path).model_copy(update={"workspaces": tuple(checked)})
         save_settings(settings, ctx.settings_path)
-        ctx.bus.publish("settings", settings=settings.model_dump(mode="json"))
-        return settings.model_dump(mode="json")
+        ctx.bus.publish("settings", settings=settings.view())
+        return settings.view()
 
     # -- model runtime ------------------------------------------------------------
 

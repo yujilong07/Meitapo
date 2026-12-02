@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -103,6 +104,57 @@ def test_searching_reports_results_refusals_and_no_connection():
 
     with pytest.raises(web.WebError, match="no connection"):
         web.search(_client(offline), "x")
+
+
+def test_brave_and_wikipedia_answers_are_read():
+    brave = {"web": {"results": [
+        {"title": "What is <strong>RAG</strong>", "url": "https://example.org/rag", "description": "Retrieval &amp; more"},
+        {"title": "no address"},
+    ]}}  # fmt: skip
+    assert web.brave_results(brave) == [web.Hit("What is RAG", "https://example.org/rag", "Retrieval & more")]
+    wiki = {"query": {"search": [{"title": "Генерація з доповненим пошуком", "snippet": "<span>RAG</span> — метод"}]}}
+    [hit] = web.wikipedia_results(wiki, "uk")
+    assert hit.url == "https://uk.wikipedia.org/wiki/" + quote("Генерація_з_доповненим_пошуком")
+    assert hit.snippet == "RAG — метод"
+
+
+def _internet(brave: int = 200, duckduckgo: int = 200, wiki_uk: list | None = None) -> tuple[httpx.Client, list]:
+    sent: list[httpx.Request] = []
+    article = {"title": "Retrieval-augmented generation", "snippet": "a technique"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        host = request.url.host
+        if host == "api.search.brave.com":
+            return httpx.Response(brave, json={"web": {"results": [{"title": "B", "url": "https://b.example/"}]}})
+        if host == "html.duckduckgo.com":
+            return httpx.Response(duckduckgo, text="<div class='anomaly-modal'>" if duckduckgo == 202 else RESULTS)
+        hits = (wiki_uk or []) if host == "uk.wikipedia.org" else [article]
+        return httpx.Response(200, json={"query": {"search": hits}})
+
+    return _client(handler), sent
+
+
+def test_search_falls_back_when_a_source_refuses():
+    client, sent = _internet(duckduckgo=202)
+    text = web.search(client, "RAG", language="uk")
+    assert [r.url.host for r in sent] == ["html.duckduckgo.com", "uk.wikipedia.org", "en.wikipedia.org"]
+    assert "en.wikipedia.org/wiki/Retrieval-augmented_generation" in text
+    assert "Wikipedia" in text.splitlines()[1] and "DuckDuckGo" in text.splitlines()[1]  # where it came from
+
+
+def test_a_search_key_goes_to_brave_first_and_only_there():
+    client, sent = _internet()
+    text = web.search(client, "RAG", key="secret-key")
+    assert [r.url.host for r in sent] == ["api.search.brave.com"]
+    assert sent[0].headers["X-Subscription-Token"] == "secret-key"
+    assert "https://b.example/" in text and "secret-key" not in text
+
+    client, sent = _internet(brave=401)
+    text = web.search(client, "RAG", key="bad")
+    assert [r.url.host for r in sent] == ["api.search.brave.com", "html.duckduckgo.com"]
+    assert "docs.python.org" in text and "Brave Search" in text  # the refused key is mentioned
+    assert all("X-Subscription-Token" not in r.headers for r in sent[1:])
 
 
 @pytest.fixture

@@ -39,6 +39,7 @@ from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, toolchains, trial, web
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
+    LANGUAGES,
     STEP_SPECS,
     Toolbox,
     applied_message,
@@ -308,6 +309,7 @@ class ChatService:
         changes: ChangeLog | None = None,
         auto_decide: Callable[[ToolCall], Decision] | None = None,
         web_client: Callable[[], httpx.Client] | None = None,
+        search_key: Callable[[], str] = lambda: "",
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -327,6 +329,7 @@ class ChatService:
         self._auto_decide = auto_decide
         # Searches and pages; redirects are followed by hand, each hop checked (agent/web.py).
         self._web_client = web_client or (lambda: httpx.Client(timeout=httpx.Timeout(20.0), follow_redirects=False))
+        self._search_key = search_key  # read at each search, so a key set in the settings counts at once
         self._load()
 
     # -- storage --------------------------------------------------------------
@@ -1242,7 +1245,9 @@ class ChatService:
             self._publish_message(chat, answer)
             try:
                 with self._web_client() as client:
-                    output = await asyncio.to_thread(web.run, client, request)
+                    output = await asyncio.to_thread(
+                        web.run, client, request, key=self._search_key(), language=_language_code(self._language)
+                    )
             except web.WebError as exc:
                 call.web = call.web.model_copy(update={"status": "error"})
                 return self._finish(chat, answer, call, "error", f"Error: {exc}")
@@ -1330,6 +1335,11 @@ def _read_text(path: Path) -> str | None:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+
+
+def _language_code(language: str | None) -> str:
+    """"Ukrainian" -> "uk" (for Wikipedia in the user's language); English otherwise."""
+    return next((code for code, name in LANGUAGES.items() if name == language), "en")
 
 
 def _clip(text: str, limit: int) -> str:

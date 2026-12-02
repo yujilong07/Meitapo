@@ -68,6 +68,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         trust=lambda folder: _trust(bus, folder),
         language=language,
         changes=changes,
+        search_key=lambda: load_settings().search_key,
     )
     reviews = ReviewService(bus, lambda: runtime.base_url, policy=_policy, changes=changes, language=language)
     port = port or free_port()
@@ -115,7 +116,7 @@ def _trust(bus: EventBus, folder: Path) -> None:
         return
     settings = settings.model_copy(update={"workspaces": (*settings.workspaces, Workspace(path=str(folder)))})
     save_settings(settings)
-    bus.publish("settings", settings=settings.model_dump(mode="json"))
+    bus.publish("settings", settings=settings.view())
 
 
 def _open_window(url: str, *, debug: bool) -> None:

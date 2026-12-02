@@ -62,3 +62,14 @@ lessons that bit us, the details in `docs/`, recurring workflows as skills in
 `.claude/skills/`, cheap checks as a git hook in `.githooks/`. No custom subagents or
 orchestration: one developer and one reviewer (the owner). A fresh reviewer agent is
 used for large or security-relevant changes, when the owner agrees.
+
+## 9. Search falls back instead of failing: Brave (key), DuckDuckGo, Wikipedia (2026-12-02)
+
+Replaces the "DuckDuckGo only" part of 7. With DuckDuckGo refusing the owner's
+connection, search did not work at all. Sources that allow programs are used instead
+of getting around the refusal: Brave Search's API (official, needs a key the user gets
+and saves in the sidebar; it stays in `settings.json`, readable by the user only, and is
+never sent to the interface) and Wikipedia's API (open, no key, but an encyclopedia,
+not news). The results name their source, so the model and the user know what they
+read. Rejected: a self-hosted SearXNG (setup for the user, and it lives on the local
+network, which Meitapo never opens).

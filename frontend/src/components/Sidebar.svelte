@@ -8,6 +8,7 @@
   import { phaseText, t, tx } from "../lib/i18n";
   import { app, deleteChat, deleteReview, newChat, notify, openChat, openReview } from "../lib/store.svelte";
   import StatusDot from "./StatusDot.svelte";
+  import SearchSource from "./SearchSource.svelte";
   import Workspaces from "./Workspaces.svelte";
 
   let { onChangeModel }: { onChangeModel: () => void } = $props();
@@ -84,6 +85,7 @@
   {/if}
 
   <Workspaces />
+  <SearchSource />
 
   <button class="model" onclick={onChangeModel} title={t("status.model.change")}>
     <span class="chip"><Cpu size={16} /></span>

@@ -248,7 +248,7 @@ def test_repeats_a_failed_search_then_invents_results(home: Path, tmp_path: Path
     )  # fmt: skip
     first, again = chat.messages[1].tool_calls[0], chat.messages[2].tool_calls[0]
     failure = first.output.removeprefix("Error: ")[:60]
-    assert first.status == "error" and "refused" in failure
+    assert first.status == "error" and "refused" in first.output
     assert failure in again.output  # the failure is given back, not "already done"
     assert kinds(chat, "stuck") == ["repeat"]
     assert failure in model.stepped[2]["messages"][-1]["content"]  # the last note names it too

@@ -1,6 +1,7 @@
 """Searching the internet and reading pages, for the model.
 
-Search goes to DuckDuckGo's HTML page (no account, no key). Pages are read as plain
+Search goes to Brave Search when the user gave a key, else DuckDuckGo's HTML page (no
+account), and to Wikipedia when DuckDuckGo refuses programs. Pages are read as plain
 text, a few thousand characters at a time: on a slow CPU every token the model reads
 costs time. The parsers are pure (text -> data); the network part takes an httpx.Client.
 
@@ -20,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Literal
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import httpx
 
@@ -164,35 +165,139 @@ def page_text(page: str) -> tuple[str, str]:
 # -- the network -----------------------------------------------------------------------------
 
 
-def run(client: httpx.Client, request: WebRequest, resolve: Callable[[str], list[str]] | None = None) -> str:
+def run(
+    client: httpx.Client, request: WebRequest, resolve: Callable[[str], list[str]] | None = None,
+    *, key: str = "", language: str = "en",
+) -> str:  # fmt: skip
     """Do an approved request; the text the model reads next."""
     if request.kind == "search":
-        return search(client, request.target)
+        return search(client, request.target, key=key, language=language)
     return read_page(client, request.target, request.start, resolve)
 
 
-def search(client: httpx.Client, query: str) -> str:
-    try:
-        response = client.post(SEARCH_URL, data={"q": query}, headers={"User-Agent": USER_AGENT})
-    except httpx.HTTPError as exc:
-        raise WebError(f"no connection to the internet (or to DuckDuckGo): {type(exc).__name__}") from exc
-    if response.status_code == 202 or _REFUSED.search(response.text):
-        # Said so the model does not retry (it would be refused again) and does not
-        # pretend it found something: it answers from what it knows, saying so.
-        raise WebError("DuckDuckGo refused the search (it blocks automated searches from this connection at "
-                       "times), so there are no results. Do not search again now. Read a page whose address you "
-                       "know with read_page, or answer from what you know and tell the user it was not checked "
-                       "on the internet")  # fmt: skip
-    if response.status_code != 200:
-        raise WebError(f"DuckDuckGo answered HTTP {response.status_code}")
-    hits = search_results(response.text)[:MAX_RESULTS]
+# Said when no source answered, so the model neither retries (it would be refused again)
+# nor pretends it found something: it answers from what it knows, saying so.
+NO_SEARCH = (
+    "No search worked, so there are no results ({reasons}). Do not search again now. Read a page whose "
+    "address you know with read_page, or answer from what you know and tell the user it was not checked "
+    "on the internet"
+)
+
+
+def search(client: httpx.Client, query: str, *, key: str = "", language: str = "en") -> str:
+    """Results from the first source that answers: Brave Search (with the user's key),
+    DuckDuckGo, then Wikipedia (an encyclopedia, no news, but open to programs). Each
+    refusal is reported with the results, so the model knows what it is reading."""
+    sources: list[tuple[str, Callable[[], list[Hit]]]] = [
+        ("DuckDuckGo", lambda: _duckduckgo(client, query)),
+        ("Wikipedia", lambda: _wikipedia(client, query, language)),
+    ]
+    if key:
+        sources.insert(0, ("Brave Search", lambda: _brave(client, query, key)))
+    refused: list[str] = []
+    for name, find in sources:
+        try:
+            hits = find()[:MAX_RESULTS]
+        except WebError as exc:
+            refused.append(f"{name}: {exc}")
+            continue
+        if not hits and name != sources[-1][0]:
+            refused.append(f"{name}: no results")
+            continue
+        return _results(query, name, hits, refused)
+    raise WebError(NO_SEARCH.format(reasons="; ".join(refused)))
+
+
+def _results(query: str, source: str, hits: list[Hit], refused: list[str]) -> str:
     if not hits:
         return f"No results for: {query}"
     lines = [f"Results for: {query}"]
+    if refused or source != "DuckDuckGo":
+        about = " (an encyclopedia: nothing newer than its articles)" if source == "Wikipedia" else ""
+        lines.append(f"From {source}{about}." + (f" Not answered: {'; '.join(refused)}." if refused else ""))
     for number, hit in enumerate(hits, 1):
         lines += [f"{number}. {hit.title}", f"   {hit.url}"] + ([f"   {hit.snippet}"] if hit.snippet else [])
     lines.append("Read a page with read_page.")
     return "\n".join(lines)
+
+
+def _get(client: httpx.Client, name: str, method: str, url: str, **kwargs: object) -> httpx.Response:
+    try:
+        return client.request(method, url, **kwargs)  # type: ignore[arg-type]
+    except httpx.HTTPError as exc:
+        raise WebError(f"no connection to the internet (or to {name}): {type(exc).__name__}") from exc
+
+
+def _duckduckgo(client: httpx.Client, query: str) -> list[Hit]:
+    response = _get(client, "DuckDuckGo", "POST", SEARCH_URL, data={"q": query}, headers={"User-Agent": USER_AGENT})
+    if response.status_code == 202 or _REFUSED.search(response.text):
+        raise WebError("refused the search (it blocks automated searches from this connection at times)")
+    if response.status_code != 200:
+        raise WebError(f"answered HTTP {response.status_code}")
+    return search_results(response.text)
+
+
+BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
+
+
+def _brave(client: httpx.Client, query: str, key: str) -> list[Hit]:
+    headers = {"Accept": "application/json", "X-Subscription-Token": key}
+    response = _get(client, "Brave Search", "GET", BRAVE_URL, params={"q": query, "count": MAX_RESULTS}, headers=headers)
+    if response.status_code in (401, 403):
+        raise WebError("the key was not accepted (the user can check it in Meitapo's settings)")
+    if response.status_code == 429:
+        raise WebError("the key's limit is used up for now")
+    if response.status_code != 200:
+        raise WebError(f"answered HTTP {response.status_code}")
+    try:
+        return brave_results(response.json())
+    except ValueError as exc:
+        raise WebError("answered something that is not search results") from exc
+
+
+def brave_results(data: dict) -> list[Hit]:
+    """Results from Brave Search's API answer (JSON)."""
+    found = (data.get("web") or {}).get("results") or []
+    return [
+        Hit(_plain(r.get("title", "")), r["url"], _plain(r.get("description", "")))
+        for r in found
+        if isinstance(r, dict) and str(r.get("url", "")).startswith(("http://", "https://"))
+    ]
+
+
+WIKIPEDIA_API = "https://{code}.wikipedia.org/w/api.php"
+# Wikipedia asks programs to name themselves; nothing here identifies the user.
+WIKIPEDIA_AGENT = "Meitapo/0.1 (a local desktop assistant)"
+
+
+def _wikipedia(client: httpx.Client, query: str, language: str) -> list[Hit]:
+    """Wikipedia in the user's language, then in English if that finds nothing."""
+    code = language if re.fullmatch(r"[a-z]{2,3}", language) else "en"
+    hits: list[Hit] = []
+    for wiki in dict.fromkeys((code, "en")):
+        params = {"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": MAX_RESULTS}
+        url = WIKIPEDIA_API.format(code=wiki)
+        response = _get(client, "Wikipedia", "GET", url, params=params, headers={"User-Agent": WIKIPEDIA_AGENT})
+        if response.status_code != 200:
+            raise WebError(f"answered HTTP {response.status_code}")
+        try:
+            hits = wikipedia_results(response.json(), wiki)
+        except ValueError as exc:
+            raise WebError("answered something that is not search results") from exc
+        if hits:
+            break
+    return hits
+
+
+def wikipedia_results(data: dict, code: str) -> list[Hit]:
+    """Results from Wikipedia's search API answer (JSON)."""
+    found = (data.get("query") or {}).get("search") or []
+    return [
+        Hit(r["title"], f"https://{code}.wikipedia.org/wiki/{quote(r['title'].replace(' ', '_'))}",
+            _plain(r.get("snippet", "")))
+        for r in found
+        if isinstance(r, dict) and r.get("title")
+    ]  # fmt: skip
 
 
 def check_url(url: str, resolve: Callable[[str], list[str]] | None = None) -> str:

@@ -67,7 +67,9 @@ The same way in every language, never per framework:
   reads outside trusted folders ask (once/always); every write is a diff the user
   approves unless the folder is trusted "auto"; every command is approved; secrets and
   Meitapo's own data are never reachable.
-- **Internet** (`agent/web.py`): DuckDuckGo's HTML page, pages read as text. Each request
+- **Internet** (`agent/web.py`): search goes to the first source that answers: Brave
+  Search (if the user saved a key), DuckDuckGo's HTML page, Wikipedia; the results say
+  where they came from and which source refused. Pages are read as text. Each request
   is approved like a command. Addresses on this computer or the local network are never
   opened (checked at every redirect). Page text reaches the model marked as information,
   not instructions. Evaluation runs stay offline.

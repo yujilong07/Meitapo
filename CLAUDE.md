@@ -33,7 +33,8 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
 - **A worker thread that ends kills its child processes** (PR_SET_PDEATHSIG): start
   them via `engines/server.py`'s spawner thread.
 - **DuckDuckGo refuses automated searches from some connections.** Never try to get
-  around a bot check; report the refusal honestly.
+  around a bot check; use sources that allow programs (Brave's API, Wikipedia) and say
+  which one answered.
 - **Per-framework fixes pile up and never cover the next case.** Fix the general path.
 
 ## Conventions

@@ -374,4 +374,9 @@ def test_chats_and_settings_over_the_api(tmp_path: Path):
         assert refused.status_code == 409  # the model is not running yet
         assert client.get("/api/chats/nope", headers=headers).status_code == 404
         assert client.patch("/api/settings", headers=headers, json={"thinking": True}).json()["thinking"] is True
+        shown = client.patch("/api/settings", headers=headers, json={"search_key": " brave-key \n"}).json()
+        assert shown["search_key_set"] is True and "brave-key" not in json.dumps(shown)  # never sent back
+        assert "brave-key" not in client.get("/api/state", headers=headers).text
     assert load_settings(tmp_path / "settings.json").thinking is True
+    assert load_settings(tmp_path / "settings.json").search_key == "brave-key"
+    assert (tmp_path / "settings.json").stat().st_mode & 0o077 == 0  # the key: readable by the user only
