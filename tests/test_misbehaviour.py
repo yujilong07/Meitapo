@@ -25,6 +25,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     "edits" with new text equal to the old         refused: nothing would change
     writes a tool call as text in its last words   the words it meant are kept, the markup cut
     builds a project nobody described              sent back to ask what and where
+    repeats a failed search, then invents results  the repeat gets the failure back; so does the
+                                                   note that ends the attempts
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import json
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from scripted import call, run_task, sse, words
 
@@ -89,7 +92,8 @@ def test_repeats_the_same_step(home: Path, tmp_path: Path):
     look = call("list_dir", {"path": "~/project"})
     chat, model = run_task(home, tmp_path, "що в проекті?", [sse(look), sse(look), sse(look), words("Там src/.")])
     repeated = chat.messages[2].tool_calls[0]
-    assert (repeated.status, repeated.output) == ("error", "Already done above, with the result shown there.")
+    assert repeated.status == "error" and repeated.output.startswith("Not run again")
+    assert "app.py" in repeated.output  # the earlier result, not a claim that it worked
     assert kinds(chat, "stuck") == ["repeat"]
     assert "the same step was tried again" in model.stepped[2]["messages"][-1]["content"]
     assert model.stepped[3]["tool_choice"] == "none"  # the last move: words
@@ -233,3 +237,18 @@ def test_builds_a_project_nobody_described(home: Path, tmp_path: Path):
     assert kinds(chat, "push") == ["ask_where"]
     assert chat.messages[-1].kind == "question"
     assert not (home / "app.py").exists()
+
+
+def test_repeats_a_failed_search_then_invents_results(home: Path, tmp_path: Path):
+    search = call("web_search", {"query": "RAG"})
+    refused = lambda request: httpx.Response(202, text="<div class='anomaly-modal'>")  # noqa: E731
+    chat, model = run_task(
+        home, tmp_path, "знайди в інтернеті, чи актуальні RAG-системи",
+        [sse(search), sse(search), words("Пошук не вдався.")], internet=refused,
+    )  # fmt: skip
+    first, again = chat.messages[1].tool_calls[0], chat.messages[2].tool_calls[0]
+    assert first.status == "error" and "no results" in first.output
+    assert "no results" in again.output  # not "already done": it never gave anything
+    assert kinds(chat, "stuck") == ["repeat"]
+    note = model.stepped[2]["messages"][-1]["content"]
+    assert "The last failed step gave" in note and "refused the search" in note

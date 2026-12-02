@@ -177,8 +177,12 @@ def search(client: httpx.Client, query: str) -> str:
     except httpx.HTTPError as exc:
         raise WebError(f"no connection to the internet (or to DuckDuckGo): {type(exc).__name__}") from exc
     if response.status_code == 202 or _REFUSED.search(response.text):
-        raise WebError("DuckDuckGo refused automated searches for now (too many in a row); try again in a few "
-                       "minutes, or read a page whose address you know")  # fmt: skip
+        # Said so the model does not retry (it would be refused again) and does not
+        # pretend it found something: it answers from what it knows, saying so.
+        raise WebError("DuckDuckGo refused the search (it blocks automated searches from this connection at "
+                       "times), so there are no results. Do not search again now. Read a page whose address you "
+                       "know with read_page, or answer from what you know and tell the user it was not checked "
+                       "on the internet")  # fmt: skip
     if response.status_code != 200:
         raise WebError(f"DuckDuckGo answered HTTP {response.status_code}")
     hits = search_results(response.text)[:MAX_RESULTS]

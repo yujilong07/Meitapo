@@ -57,8 +57,14 @@ REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier i
 MAX_FAILURES = 3  # failed tool calls in a row before the model must answer or ask
 STUCK = (
     "[Meitapo] Note from the app: {reason}. Do not try the same again. Now either call answer (say "
-    "what you did, what works and what is left) or call ask_user with one precise question."
+    "what you did, what works and what is left) or call ask_user with one precise question. Say only "
+    "what the results above show; if a step failed, say that it failed and why."
 )
+STUCK_FAILURE = "\nThe last failed step gave: {output}"
+# A repeated call is not run again; the model gets the earlier result back, so it cannot
+# take the refusal itself for a result ("already done above" read as "it worked").
+REPEATED = "Not run again: this exact call was already made above, and it gave:\n{earlier}"
+EARLIER_CHARS = 600  # of the earlier result repeated back
 # Why the app ends the attempts: the code is data for the UI, the text is for the model.
 STUCK_REASONS = {
     "repeat": "the same step was tried again",
@@ -440,8 +446,9 @@ class ChatService:
         precise question: never a silent stop."""
         nudged = False  # reminded once about a repeated answer
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
-        done: set[str] = set()  # calls made since the files last changed
+        done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
+        last_error = ""  # what the last failed call gave, for the note that ends the attempts
         stuck = ""  # why the model must finish now (a STUCK_REASONS code)
         changed: list[Path] = []  # files the task changed since the last check
         handoffs = 0  # unsolved checks handed back to the model
@@ -553,22 +560,24 @@ class ChatService:
                 for call in answer.tool_calls:
                     key = f"{call.name}:{_normalized(call.arguments)}"
                     if key in done:
-                        self._finish(chat, answer, call, "error", "Already done above, with the result shown there.")
+                        earlier = done[key]
+                        self._finish(chat, answer, call, "error", REPEATED.format(earlier=earlier))
                         stuck = stuck or "repeat"
                         continue
-                    done.add(key)
                     acted = True
                     await self._run_one(chat, answer, call)
+                    done[key] = _clip(call.output, EARLIER_CHARS)
                     worked = worked or (call.command is not None and call.command.status == "done") or (
                         call.change is not None and call.change.status == "applied"
                     )
                     failures = failures + 1 if call.status == "error" else 0
                     last_failed = call.status == "error"
+                    if last_failed:
+                        last_error = done[key]
                     if call.change is not None and call.change.status == "applied":
                         # The files changed: running the same check or reading the same file
                         # again is progress now, not a repeat.
-                        done.clear()
-                        done.add(key)
+                        done = {key: done[key]}
                         path = _call_path(call)
                         policy = self._policy_for(chat.id)
                         if path and policy is not None:
@@ -580,7 +589,7 @@ class ChatService:
                     stuck = stuck or "failures"
                 if stuck or step == MAX_STEPS - 2:
                     stuck = stuck or "step_limit"
-                    self._stuck(chat, stuck)
+                    self._stuck(chat, stuck, failure=last_error if last_failed else "")
         except asyncio.CancelledError:
             if answer.status == "streaming":
                 answer.status = "stopped"  # _stream / _run_one recorded the rest
@@ -668,9 +677,14 @@ class ChatService:
             plan = guided.Plan(folder=shown, files=[], start=command, kind="program")
             return command, await self._guided_check(chat, answer, client, base_url, request, plan, {})
 
-    def _stuck(self, chat: Chat, reason: str, after: Message | None = None) -> None:
-        """Tell the model to stop trying and finish: report or ask (see STUCK)."""
-        note = Message(role="note", kind="stuck", detail={"reason": reason}, content=STUCK.format(reason=STUCK_REASONS[reason]))
+    def _stuck(self, chat: Chat, reason: str, after: Message | None = None, failure: str = "") -> None:
+        """Tell the model to stop trying and finish: report or ask (see STUCK). The last
+        failure is repeated in the note: a small model reports what the note says, and
+        without it may invent a result the failed step never gave."""
+        content = STUCK.format(reason=STUCK_REASONS[reason])
+        if failure.strip():
+            content += STUCK_FAILURE.format(output=failure.strip())
+        note = Message(role="note", kind="stuck", detail={"reason": reason}, content=content)
         if after is not None:
             self._add_note(chat, after, note)
         else:
@@ -1316,6 +1330,12 @@ def _read_text(path: Path) -> str | None:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+
+
+def _clip(text: str, limit: int) -> str:
+    """At most `limit` characters of a tool's result, marked when cut."""
+    text = text.strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "\n[...]"
 
 
 def _normalized(arguments: str) -> str:
