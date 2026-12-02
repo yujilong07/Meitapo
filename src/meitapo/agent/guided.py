@@ -86,6 +86,11 @@ def wants_new_files(request: str) -> bool:
     return bool(_CREATE.search(request) and _PLACE.search(request) and not _REPAIR.search(request))
 
 
+def names_place(request: str) -> bool:
+    """The request says where: a path, a file name, or a folder word."""
+    return bool(_PLACE.search(request))
+
+
 def wants_repair(request: str) -> bool:
     """The request asks to fix something that does not work."""
     return bool(_REPAIR.search(request))
@@ -176,6 +181,34 @@ VERIFY_SCHEMA = {
     "properties": {"start": {"type": "string"}, "kind": {"type": "string", "enum": ["server", "program", "library"]}},
     "required": ["start", "kind"],
 }
+
+
+REPRO_SCHEMA = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+
+
+async def repro_command(client: httpx.AsyncClient, base_url: str, request: str, folder: str, listing: list[str]) -> str:
+    """For a repair request: the shell command that shows the problem, run in the folder
+    (the one the request names, if it names one). "" when there is none to run."""
+    text = await _complete(
+        client,
+        base_url,
+        [
+            {
+                "role": "system",
+                "content": "The user reports a problem with a project. Answer with command: the shell command, "
+                "run in the project folder, that shows the problem (the command or script the user names, if "
+                "any; otherwise the project's test or start command). Empty if nothing can be run.",
+            },
+            {"role": "user", "content": f"Request: {request}\nProject folder: {folder}\nIts files:\n" + "\n".join(listing[:80])},
+        ],
+        max_tokens=100,
+        schema=REPRO_SCHEMA,
+    )
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise GuidedError("the answer was not valid JSON") from None
+    return str(data.get("command", "")).strip() if isinstance(data, dict) else ""
 
 
 async def verify_plan(
@@ -625,7 +658,8 @@ async def think_fix(
                 "`content` of a file that does not exist yet), run_command (any shell command, run in the "
                 "project folder), change_start (`command`: the right command to start the program, when the "
                 "start command itself is wrong), or give_up if it cannot be fixed from here. Leave unused "
-                "fields empty. Use only real package names." + reply,
+                "fields empty. Use only real package names. When a test or check fails, fix the code it "
+                "tests, never the test itself." + reply,
             },
             {
                 "role": "user",

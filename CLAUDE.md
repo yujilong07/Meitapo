@@ -46,6 +46,9 @@ Read README.md first (goal, layout, roadmap).
   existing work). Folders and files the request names are opened by the app before
   the model's first step, and the model is sent back to work once if it asks the user
   before looking at anything, or ends a repair without changing or running anything.
+  A repair in a named folder is app-led like a build: the model names the command
+  that shows the problem, the app runs it and debugs it (`_repair`), and the free loop
+  only takes over what that cannot fix.
 - Generated projects are checked the same way in every language, never per
   framework: toolchain recipes are data (`catalog/toolchains.toml`: setup,
   static check, missing-dependency patterns, start), and `agent/trial.py` starts

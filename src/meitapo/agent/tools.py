@@ -145,7 +145,8 @@ def system_prompt(policy: Policy, language: str | None = None) -> str:
         f"({platform.system()}), with tools to work with their files and run commands.\n"
         f"The user's home folder is {policy.home} (also written ~).\n"
         "Every reply is one tool call. Use the tools on files and folders directly, with full paths: "
-        "to change a file, call read_file, then edit_file; to run something, run_command. "
+        "to change a file, call read_file, then edit_file; to run something, run_command. To fix a "
+        "failing test or command, run it, read the error, and fix the code it tests, not the test. "
         "The app asks the user to approve changes and commands, so just call the tool. "
         "Call answer when the task is done or for a question you can answer now; ask_user when you "
         "need the user's decision or are stuck; build_project to create a new program from scratch. "
@@ -334,6 +335,8 @@ class Toolbox:
         if not target.exists():
             raise self._missing(path, target)
         current = _text(target)
+        if old_text == new_text:
+            raise ValueError("new_text is the same as old_text, so nothing would change: put the corrected code in new_text")
         count = current.count(old_text) if old_text else 0
         if count != 1:
             found = "not found" if count == 0 else f"found {count} times; include more surrounding text"

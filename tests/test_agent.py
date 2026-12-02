@@ -435,7 +435,7 @@ def test_the_diagnosis_sees_the_files_the_failure_names(tmp_path: Path):
     (tmp_path / "main.c").write_text("int main() { return tolower(1); }\n")
     (tmp_path / "other.c").write_text("int x;\n")
     files = _diagnosis_files(tmp_path, {"notes.md": "old"}, "main.c:1:21: error: implicit declaration of 'tolower'")
-    assert list(files) == ["notes.md", "main.c"]  # what the task wrote, then what the error names
+    assert list(files) == ["notes.md", "main.c", "other.c"]  # written, named by the error, the rest
     assert files["notes.md"] == "old"  # not on disk: as written
 
 

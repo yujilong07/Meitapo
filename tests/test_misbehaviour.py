@@ -21,6 +21,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     calls a tool that does not exist               the error goes back; the task goes on
     ends saying nothing                            marked, so the UI never shows a blank
     re-runs a check after a fix (not a misdeed)    allowed: the files changed in between
+    never runs the failing command in a repair     the app runs it and leads the debugging
+    "edits" with new text equal to the old         refused: nothing would change
+    writes a tool call as text in its last words   the words it meant are kept, the markup cut
+    builds a project nobody described              sent back to ask what and where
 """
 
 from __future__ import annotations
@@ -182,3 +186,50 @@ def test_re_running_a_check_after_a_fix_is_not_a_repeat(home: Path, tmp_path: Pa
     assert [c.status for c in calls] == ["done", "done", "done"]
     assert "buy bread" in calls[2].output  # the second read sees the fix
     assert kinds(chat, "stuck") == []
+
+
+def test_never_runs_the_failing_command_in_a_repair(home: Path, tmp_path: Path):
+    """Seen in `meitapo eval`: the model read the test and edited the test, never running it."""
+    project = home / "project" / "calc"
+    project.mkdir()
+    (project / "calc.py").write_text("def double(x):\n    return x + x + 1\n")
+    (project / "check.py").write_text("from calc import double\n\nassert double(2) == 4, double(2)\nprint('PASS')\n")
+    fix = {"cause": "double adds 1.", "action": "edit_file", "path": "calc.py", "old": "    return x + x + 1",
+           "new": "    return x + x", "content": "", "command": ""}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[words("Виправив double у calc.py, check.py проходить.")],
+        guided=[json.dumps({"command": f"{sys.executable} check.py"}), json.dumps(fix)],
+    )  # fmt: skip
+    trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+    assert [c.status for c in trials] == ["error", "done"]  # the app ran it, fixed, ran it again
+    assert "AssertionError: 5" in trials[0].output
+    diagnosis = next(m for m in chat.messages if m.kind == "diagnosis")
+    assert "calc.py" in diagnosis.detail["files"]  # the code under test, not only the test the error names
+    assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+    assert (project / "check.py").read_text().startswith("from calc import double")  # the test is untouched
+    assert len(model.stepped) == 1 and model.stepped[0]["tool_choice"] == "none"  # only the closing words
+    assert chat.messages[-1].content.startswith("Виправив")
+
+
+def test_edits_with_new_text_equal_to_the_old(home: Path, tmp_path: Path):
+    same = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy milk", "new_text": "buy milk"})
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(same), sse(call("answer", {})), words("Ок.")])
+    refused = chat.messages[1].tool_calls[0]
+    assert refused.status == "error" and "nothing would change" in refused.output
+
+
+def test_writes_a_tool_call_as_text_in_its_last_words(home: Path, tmp_path: Path):
+    leaked = '<tool_call>\n{"name": "answer", "arguments": {"text": "Помилка в stats.py."}}\n</tool_call>'
+    chat, _ = run_task(home, tmp_path, "що в проекті?", [sse(call("answer", {})), words(leaked)])
+    assert chat.messages[-1].content == "Помилка в stats.py."
+
+
+def test_builds_a_project_nobody_described(home: Path, tmp_path: Path):
+    """Seen in `meitapo eval`: "Зроби мені програму." went straight to writing app.py into home."""
+    build = call("build_project", {"request": "веб-програма на Flask"})
+    question = call("ask_user", {"question": "Що має робити програма і в якій теці її створити?"})
+    chat, model = run_task(home, tmp_path, "Зроби мені програму.", [sse(build), sse(question)])
+    assert kinds(chat, "push") == ["ask_where"]
+    assert chat.messages[-1].kind == "question"
+    assert not (home / "app.py").exists()

@@ -68,15 +68,17 @@ STUCK_REASONS = {
 # Pushed back to work once per task (kind "push", detail reason): small models take the
 # easy way out, asking the user or declaring it done before looking at anything.
 PUSHES = {
-    "look_first": "you asked the user before looking at anything. First use the tools: read the files, run "
-    "the command the request names and read its output. Ask the user only for a decision that the files "
-    "and commands cannot answer",
+    "look_first": "you asked the user before looking at what the request names. First use the tools: read "
+    "the files, run the command the request names and read its output. Ask the user only for a decision "
+    "that the files and commands cannot answer",
     "not_done": "the request asks to fix something, and nothing has been changed or run yet. Run the failing "
     "command, read the error, fix the cause, then run it again. If it truly cannot be fixed, say why",
     "after_failure": "your last step failed, and its result says why. Correct the step and try again (for a "
     "file, use the path and text the result names). Ask the user only for a decision only they can make",
+    "ask_where": "the user has not said what to build or where. Call ask_user with one question that gets what "
+    "is missing: what the program should do, and in which folder",
 }
-PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2}
+PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1}
 PUSH = "[Meitapo] Note from the app: {reason}."
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
 MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
@@ -376,6 +378,7 @@ class ChatService:
         worked = False  # it changed a file or ran a command
         pushed: dict[str, int] = {}  # PUSHES used so far
         last_failed = False  # the model's last tool call failed
+        repro: tuple[Path, str] | None = None  # a repair's folder and the command that shows the problem
         try:
             if self._policy is not None and self._wants_build(chat, request):
                 try:
@@ -391,6 +394,19 @@ class ChatService:
                     answer = self._next_answer(chat)
             elif self._policy is not None and await self._look(chat, answer, request):
                 answer = self._next_answer(chat)
+                folder = self._named_folder(chat, request)
+                if folder is not None and guided.wants_repair(request):
+                    repair = await self._repair(chat, answer, request, folder)
+                    if repair is not None:
+                        command, result = repair
+                        repro, worked = (folder, command), True
+                        if not result.problem:  # it passes now (or the user said no): the words
+                            answer = self._next_answer(chat)
+                            await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
+                            return
+                        handoffs += 1  # the app could not fix it: the model debugs it with the tools
+                        self._handoff(chat, result)
+                        answer = self._next_answer(chat)
             for step in range(MAX_STEPS):
                 if step:
                     answer = Message(role="assistant", status="streaming")
@@ -410,10 +426,12 @@ class ChatService:
                     return
                 control = next((c for c in answer.tool_calls if c.name in CONTROL_TOOLS), None)
                 push = ""
-                if control is not None and control.name == "ask_user" and not acted:
-                    push = "look_first"
+                if control is not None and control.name == "ask_user" and not acted and guided.named_paths(request):
+                    push = "look_first"  # it names something to look at, and nothing was looked at
                 elif control is not None and control.name == "ask_user" and last_failed:
                     push = "after_failure"
+                elif control is not None and control.name == "build_project" and not guided.names_place(request):
+                    push = "ask_where"
                 elif (control is None and not answer.tool_calls or control is not None and control.name == "answer") and (
                     not worked and guided.wants_repair(request)
                 ):
@@ -443,7 +461,7 @@ class ChatService:
                 if control is not None or not answer.tool_calls or final:
                     # Done, or out of moves: check what changed, then the words.
                     answer.tool_calls = []  # an `answer` call (or a forced end) becomes words
-                    result = await self._verify(chat, answer, request, changed)
+                    result = await self._verify(chat, answer, request, changed, repro)
                     changed = []  # checked: only later changes need another check
                     if result is not None and result.problem:
                         if not final and handoffs < MAX_HANDOFFS:
@@ -545,6 +563,40 @@ class ChatService:
         self._publish_message(chat, answer)
         return True
 
+    def _named_folder(self, chat: Chat, request: str) -> Path | None:
+        """The first existing folder the request names (a named file's folder), not home."""
+        policy = self._policy_for(chat.id)
+        for named in guided.named_paths(request) if policy is not None else []:
+            try:
+                path = policy.locate(named)
+            except PathError:
+                continue
+            folder = path if path.is_dir() else path.parent if path.is_file() else None
+            if folder is not None and folder != policy.home and folder.is_relative_to(policy.home):
+                return folder
+        return None
+
+    async def _repair(self, chat: Chat, answer: Message, request: str, folder: Path) -> tuple[str, CheckResult] | None:
+        """A repair in a named folder, led by the app as a build is: the model names the
+        command that shows the problem (one narrow question), the app runs it in a trial
+        copy and debugs it (exact fixes, a diagnosis, one action, run again). Returns the
+        command and how it ended; None when no command could be found (the free loop
+        takes the task)."""
+        policy = self._policy_for(chat.id)
+        base_url = self._base_url()
+        if policy is None or base_url is None:
+            return None
+        shown = policy.show(folder)
+        async with self._client_factory() as client:
+            try:
+                command = await guided.repro_command(client, base_url, request, shown, _listing(folder))
+            except (guided.GuidedError, httpx.HTTPError):
+                return None
+            if not command:
+                return None
+            plan = guided.Plan(folder=shown, files=[], start=command, kind="program")
+            return command, await self._guided_check(chat, answer, client, base_url, request, plan, {})
+
     def _stuck(self, chat: Chat, reason: str, after: Message | None = None) -> None:
         """Tell the model to stop trying and finish: report or ask (see STUCK)."""
         note = Message(role="note", kind="stuck", detail={"reason": reason}, content=STUCK.format(reason=STUCK_REASONS[reason]))
@@ -582,16 +634,27 @@ class ChatService:
         self._save(chat)
         self._publish_message(chat, answer)
 
-    async def _verify(self, chat: Chat, answer: Message, request: str, changed: list[Path]) -> CheckResult | None:
+    async def _verify(
+        self, chat: Chat, answer: Message, request: str, changed: list[Path], repro: tuple[Path, str] | None = None
+    ) -> CheckResult | None:
         """Check a project whose code the task changed, the same way a built project is
-        checked. None when there is nothing to check: no code changed, or it is not inside
-        a project (no manifest, no .git). An unknown toolchain is checked too: the command
-        comes from the request or the files, and the trial run needs no recipe."""
+        checked. A repair is checked with the command that showed its problem. None when
+        there is nothing to check: no code changed, or it is not inside a project (no
+        manifest, no .git). An unknown toolchain is checked too: the command comes from the
+        request or the files, and the trial run needs no recipe."""
         policy = self._policy_for(chat.id)
         base_url = self._base_url()
         code = [p for p in dict.fromkeys(changed) if p.suffix in facts.CODE_SUFFIXES or p.name in _manifests()]
         if policy is None or base_url is None or not code:
             return None
+        if repro is not None and any(p.is_relative_to(repro[0]) for p in code):
+            root, command = repro
+            relative = [p.relative_to(root).as_posix() for p in code if p.is_relative_to(root)]
+            files = [guided.PlannedFile(path, "") for path in relative]
+            plan = guided.Plan(folder=policy.show(root), files=files, start=command, kind="program")
+            async with self._client_factory() as client:
+                written = {path: _read_text(root / path) or "" for path in relative}
+                return await self._guided_check(chat, answer, client, base_url, request, plan, written)
         root = _project_root(code[0], policy.home)
         if root is None:
             return None
@@ -697,9 +760,8 @@ class ChatService:
             answer.error = str(exc) or type(exc).__name__
         finally:
             flush(force=True)
-            if _THINK_TAG.search(answer.content):
-                # Models trained to think leak the tags even with thinking off.
-                answer.content = _THINK_TAG.sub("", answer.content).strip()
+            if "think>" in answer.content or "<tool_call>" in answer.content:
+                answer.content = _clean(answer.content)
             self._save(chat)
             self._publish_message(chat, answer)
 
@@ -1110,6 +1172,26 @@ def _listing(root: Path) -> list[str]:
 
 
 _THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
+_TOOL_TEXT = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|\Z)", re.DOTALL)
+_SPOKEN = re.compile(r'"(?:text|question|answer|message)"\s*:\s*"((?:[^"\\]|\\.)*)')
+
+
+def _clean(text: str) -> str:
+    """Words without the markup models leak into them: <think> tags (even with thinking
+    off), and a tool call written as text when only words were allowed (an `answer` call
+    with its text inside): what it meant to say is kept, the rest dropped."""
+
+    def spoken(match: re.Match[str]) -> str:
+        found = _SPOKEN.search(match.group(1))
+        if found is None:
+            return ""
+        try:
+            return json.loads(f'"{found.group(1)}"')
+        except ValueError:
+            return found.group(1)
+
+    return _TOOL_TEXT.sub(spoken, _THINK_TAG.sub("", text)).strip()
+
 
 
 def _tail(text: str, lines: int) -> str:
@@ -1117,12 +1199,14 @@ def _tail(text: str, lines: int) -> str:
 
 
 def _diagnosis_files(root: Path, written: dict[str, str], output: str) -> dict[str, str]:
-    """What the model sees when diagnosing: the files this task wrote and the project's
-    code files the failure names, as they are on disk now."""
+    """What the model sees when diagnosing, as it is on disk now: the files this task wrote,
+    the project's code files the failure names, then its other code files (a failing test
+    names only itself, while the bug is in the code it tests)."""
     paths = list(written)
-    for path in facts.code_files(root):
-        relative = path.relative_to(root).as_posix()
-        if relative not in paths and (relative in output or path.name in output):
+    code = [(path, path.relative_to(root).as_posix()) for path in facts.code_files(root)]
+    named = [rel for path, rel in code if rel in output or path.name in output]
+    for relative in named + [rel for _, rel in code]:
+        if relative not in paths:
             paths.append(relative)
     files = {}
     for relative in paths[:8]:
