@@ -479,7 +479,7 @@ class ChatService:
                 content = await self._guided_write(chat, answer, client, base_url, request, plan, file, written)
                 if content is not None:
                     written[file.path] = content
-            if plan.run:
+            if guided.check_command(plan):
                 await self._guided_check(chat, answer, client, base_url, plan, written)
         answer.status = "done"
         self._save(chat)
@@ -519,7 +519,7 @@ class ChatService:
         """Run the plan's check; on failure set up packages or repair the file it points to,
         then run again — at most REPAIRS rounds."""
         folder = plan.folder or "~"
-        command = plan.run
+        command = guided.check_command(plan)
         for _ in range(guided.REPAIRS + 1):
             run = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
             if run.status != "error" or run.command is None or run.command.status != "done":

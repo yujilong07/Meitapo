@@ -137,11 +137,17 @@ def outline(plan: Plan) -> str:
     return "\n".join(f"- {f.path}: {f.purpose}" for f in plan.files)
 
 
-def strip_fences(text: str) -> str:
-    """Models wrap code in ``` fences despite being told not to; keep what is inside."""
+def strip_fences(text: str, path: str = "") -> str:
+    """Keep only the file's content: models wrap it in ``` fences and often put the
+    file's name on the first line (seen: "requirements.txt" inside requirements.txt)."""
     match = re.search(r"```[\w+.-]*\n(.*?)```", text, re.DOTALL)
-    body = match.group(1) if match else text
-    return body.strip("\n") + "\n"
+    body = (match.group(1) if match else text).strip("\n")
+    first, _, rest = body.partition("\n")
+    name = path.rsplit("/", 1)[-1]
+    label = first.strip().strip("#/<>!-* ").strip()
+    if name and (label == path or label == name or label.endswith("/" + name)):
+        body = rest.lstrip("\n")
+    return body + "\n"
 
 
 WRITTEN_BUDGET = 6000  # characters of already-written files shown to the model
@@ -190,7 +196,7 @@ async def write_file(
         ],
         max_tokens=3000,
     )
-    return strip_fences(text)
+    return strip_fences(text, file.path)
 
 
 async def repair_file(client: httpx.AsyncClient, base_url: str, file: PlannedFile, content: str, problem: str) -> str:
@@ -207,7 +213,7 @@ async def repair_file(client: httpx.AsyncClient, base_url: str, file: PlannedFil
         ],
         max_tokens=3000,
     )
-    return strip_fences(text)
+    return strip_fences(text, file.path)
 
 
 def problems(path: str, content: str) -> str | None:
@@ -263,7 +269,7 @@ class Diagnosis:
 def diagnose(output: str, plan: Plan) -> Diagnosis:
     """What a failed check run says: a missing package, or an error in one of our files."""
     tail = output[-2500:]
-    missing = re.search(r"No module named '([\w.]+)'", output)
+    missing = re.search(r"No module named '?([\w.]+)'?", output)  # quoted from imports, bare from `python -m`
     if missing:
         return Diagnosis(missing_module=missing.group(1).split(".")[0], error=tail)
     for path in reversed(re.findall(r'File "([^"]+)", line \d+', output)):  # the innermost frame first
@@ -281,3 +287,26 @@ def setup_command(module: str, has_requirements: bool) -> str:
 def in_venv(command: str) -> str:
     """Run a python command with the project's .venv interpreter."""
     return re.sub(r"^(python3?|python3\.\d+)\b", VENV_PYTHON, command.strip())
+
+
+# Commands that start something long-running instead of checking and exiting.
+_LONG_RUNNING = re.compile(
+    r"flask\s+run|\.run\(|runserver|uvicorn|gunicorn|http\.server|npm\s+(run\s+)?(start|dev)|"
+    r"--host|--port|\bserve\b|streamlit\s+run",
+    re.IGNORECASE,
+)
+
+
+def check_command(plan: Plan) -> str:
+    """The plan's check, unless it would start a server (small models pick `flask run`
+    even when told not to): then import every planned Python module instead, which
+    exits at once and still catches missing packages and errors at import time."""
+    if plan.run and not _LONG_RUNNING.search(plan.run):
+        return plan.run
+    modules = [
+        f.path[:-3].replace("/", ".") for f in plan.files if f.path.endswith(".py") and not f.path.startswith(("/", "~"))
+    ]
+    if not modules:
+        return ""
+    names = ", ".join(repr(m) for m in modules)
+    return f'python3 -c "import importlib, sys; sys.path.insert(0, \'.\'); [importlib.import_module(m) for m in ({names},)]; print(\'ok\')"'

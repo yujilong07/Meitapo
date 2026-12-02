@@ -497,3 +497,19 @@ def test_a_failed_check_is_diagnosed():
     crash = diagnose('File "/home/me/shop/app.py", line 3, in <module>\nNameError: name \'db\' is not defined', plan)
     assert crash.file.path == "app.py" and "NameError" in crash.error
     assert diagnose("Segmentation fault", plan).file is None
+
+
+def test_file_names_echoed_into_content_and_servers_as_checks():
+    from meitapo.agent.guided import Plan, PlannedFile, check_command, diagnose, strip_fences
+
+    assert strip_fences("requirements.txt\nflask\n", "requirements.txt") == "flask\n"
+    assert strip_fences("```html\ntemplates/review.html\n<!DOCTYPE html>\n```", "templates/review.html") == "<!DOCTYPE html>\n"
+    assert strip_fences("# app.py\nimport os\n", "app.py") == "import os\n"
+    assert strip_fences("import os\n", "app.py") == "import os\n"
+
+    plan = Plan(folder="~/p", files=[PlannedFile("models/review.py", "m"), PlannedFile("requirements.txt", "r")],
+                run="python3 -m flask run --host=0.0.0.0 --port=5000")
+    command = check_command(plan)
+    assert "flask run" not in command and "'models.review'" in command
+    assert check_command(Plan(folder="~", files=[], run="pytest -q")) == "pytest -q"
+    assert diagnose("/usr/bin/python3: No module named flask", plan).missing_module == "flask"
