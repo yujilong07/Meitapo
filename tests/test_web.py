@@ -59,6 +59,40 @@ def test_a_public_name_that_resolves_to_a_local_address_is_refused():
     assert web.check_url("https://example.org/x", resolve=lambda host: ["93.184.216.34"]) == "https://example.org/x"
 
 
+ARTICLE = "<p>" + "RAG retrieves documents before it answers. " * 10 + "</p>"
+
+
+def test_a_page_is_read_like_a_reader_view():
+    languages = "".join(f'<li><a href="/{c}">{c}</a></li>' for c in ("Deutsch", "English", "Español", "Français", "Italiano"))
+    page = f"""<html><body>
+      <div role="navigation"><a href="/">Home</a></div>
+      <p>Outside the main part.</p>
+      <main>
+        <h1>RAG</h1>
+        <div class="dropdown"><ul>{languages}</ul></div>
+        <div hidden>Hidden text.</div><span aria-hidden="true">Icon</span>
+        <p hidden>An open-ended tag is not skipped by its attributes</p>
+        <ul><li></li><li>-</li></ul>
+        {ARTICLE}
+        <ul><li>Uses <a href="/x">retrieval</a> and a model to write the answer.</li><li>Cites sources.</li></ul>
+      </main></body></html>"""  # fmt: skip
+    title, text = web.page_text(page.replace("<body>", "<head><title>RAG explained</title></head><body>"
+                                                     '<svg><title>facebook</title></svg>'))
+    assert title == "RAG explained"  # an icon's <title> is not the page's
+    lines = text.splitlines()
+    assert lines[0] == "# RAG" and lines[2].startswith("RAG retrieves")
+    assert "Outside" not in text and "Home" not in text  # only the main part
+    assert "Deutsch" not in text  # a list of links is navigation
+    assert "Hidden text" not in text and "Icon" not in text
+    assert "An open-ended tag" in lines[1]  # the rest of the page is not swallowed
+    assert "- Uses retrieval and a model to write the answer." in lines  # a list of text stays
+
+
+def test_a_main_part_with_no_text_is_not_the_page():
+    page = f"<body><main><p>Menu</p></main><article>{ARTICLE}</article></body>"
+    assert web.page_text(page)[1].startswith("Menu\nRAG retrieves")  # the whole page, then
+
+
 def _client(handler) -> httpx.Client:  # type: ignore[no-untyped-def]
     return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
 

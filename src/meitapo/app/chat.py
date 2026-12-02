@@ -88,8 +88,8 @@ PUSHES = {
     "file, use the path and text the result names). Ask the user only for a decision only they can make",
     "ask_where": "the user has not said what to build or where. Call ask_user with one question that gets what "
     "is missing: what the program should do, and in which folder",
-    "words_only": "tools are closed now, and what you wrote was a tool call, which the user does not see. Write "
-    "your answer to the user in plain words: what you found, what failed and why, what is left",
+    # Short and plain: a small model repeats explanations ("the call was not shown") to the user.
+    "words_only": "tools are closed now. Answer the user in plain words, from what the steps above found",
 }
 PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1}
 PUSH = "[Meitapo] Note from the app: {reason}."

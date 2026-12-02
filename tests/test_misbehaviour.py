@@ -97,7 +97,7 @@ def test_repeats_the_same_step(home: Path, tmp_path: Path):
     chat, model = run_task(home, tmp_path, "що в проекті?", steps)
     repeated = chat.messages[2].tool_calls[0]
     assert repeated.status == "error"
-    assert "app.py" in repeated.output  # the earlier result is given back, not a claim that it worked
+    assert "notes.txt" in repeated.output  # the earlier result is given back, not a claim that it worked
     assert kinds(chat, "stuck") == ["repeat"]  # only after MAX_REPEATS
     assert model.stepped[-1]["tool_choice"] == "none"  # the last move: words
     assert chat.messages[-1].content == "Там src/."

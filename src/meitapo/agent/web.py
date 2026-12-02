@@ -98,27 +98,83 @@ def _plain(fragment: str) -> str:
 
 
 _SKIP = {"script", "style", "noscript", "svg", "template", "head", "nav", "footer", "form", "button", "iframe"}
+# Parts of a page that are not its text, by the roles and attributes HTML defines for
+# them (no per-site rules): menus, search boxes, banners, and what is hidden.
+_SKIP_ROLES = {"navigation", "menu", "menubar", "search", "banner", "contentinfo", "dialog", "tablist", "toolbar"}
+# Tags whose end tag may be left out: skipping one by its attributes could swallow the
+# rest of the page, so only their names count.
+_OPEN_ENDED = {"p", "li", "dt", "dd", "tr", "td", "th", "option", "colgroup", "thead", "tbody", "tfoot"}
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 _BLOCKS = {
     "p", "div", "section", "article", "main", "header", "aside", "li", "ul", "ol", "table", "tr", "br", "pre",
     "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "figure", "figcaption", "hr",
 }  # fmt: skip
+_MAIN = re.compile(r"<main\b", re.I)
+_ARTICLE = re.compile(r"<article\b", re.I)
+MIN_REGION = 300  # characters: a <main> with less than this is not the page's text
+_NO_WORDS = re.compile(r"^[\s#*|•·-]*$")
+# A list of links and little else (a menu, a list of languages) is navigation, as in a
+# browser's reader view: dropped when it has this many items and this share of links.
+LINK_LIST_ITEMS = 5
+LINK_SHARE = 0.8
+
+
+@dataclass
+class _List:
+    start: int  # where its text begins in the parts
+    items: int = 0
+    chars: int = 0
+    link_chars: int = 0
+
+
+def _skipped(tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+    if tag in _SKIP:
+        return True
+    if tag in _VOID or tag in _OPEN_ENDED:
+        return False
+    named = dict(attrs)
+    return "hidden" in named or named.get("aria-hidden") == "true" or (named.get("role") or "") in _SKIP_ROLES
 
 
 class _Text(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, region: str | None = None) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.title = ""
-        self._skipping = 0
+        self._region = region  # read only inside this element (main, article); None: everywhere
+        self._in_region = 0
+        self._skip_tag = ""  # the element being skipped, with its nesting depth
+        self._skip_depth = 0
         self._in_title = False
+        self._titled = False  # the page's own <title> was read (an <svg> has <title>s too)
         self._pre = 0
+        self._links = 0  # inside <a>
+        self._lists: list[_List] = []
+
+    @property
+    def _reading(self) -> bool:
+        return not self._skip_tag and (self._region is None or self._in_region > 0)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "title":
+        if tag == "title" and not self._titled:
             self._in_title = True
-        if tag in _SKIP:
-            self._skipping += 1
-        elif tag in _BLOCKS:
+        if self._skip_tag:
+            self._skip_depth += tag == self._skip_tag
+            return
+        if _skipped(tag, attrs):
+            self._skip_tag, self._skip_depth = tag, 1
+            return
+        if tag == self._region:
+            self._in_region += 1
+        if not self._reading:
+            return
+        if tag == "a":
+            self._links += 1
+        elif tag in ("ul", "ol"):
+            self._lists.append(_List(start=len(self.parts)))
+        elif tag == "li" and self._lists:
+            self._lists[-1].items += 1
+        if tag in _BLOCKS:
             self.parts.append("\n")
             if tag in ("h1", "h2", "h3"):
                 self.parts.append("#" * int(tag[1]) + " ")
@@ -128,38 +184,69 @@ class _Text(HTMLParser):
                 self._pre += 1
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "title":
-            self._in_title = False
-        if tag in _SKIP:
-            self._skipping = max(0, self._skipping - 1)
-        elif tag in _BLOCKS:
+        if tag == "title" and self._in_title:
+            self._in_title, self._titled = False, True
+        if self._skip_tag:
+            if tag == self._skip_tag:
+                self._skip_depth -= 1
+                if not self._skip_depth:
+                    self._skip_tag = ""
+            return
+        if not self._reading:
+            pass
+        elif tag == "a":
+            self._links = max(0, self._links - 1)
+        elif tag in ("ul", "ol") and self._lists:
+            done = self._lists.pop()
+            if done.items >= LINK_LIST_ITEMS and done.link_chars >= LINK_SHARE * done.chars:
+                del self.parts[done.start :]  # navigation: its text goes, and its weight
+                for outer in self._lists:
+                    outer.chars -= done.chars
+                    outer.link_chars -= done.link_chars
+        if tag in _BLOCKS and self._reading:
             self.parts.append("\n")
             if tag == "pre":
                 self._pre = max(0, self._pre - 1)
+        if tag == self._region:
+            self._in_region = max(0, self._in_region - 1)
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
-        elif self._pre and not self._skipping:
+        elif not self._reading:
+            return
+        elif self._pre:
             self.parts.append(data)
-        elif not self._skipping:
+        else:
             # Collapse runs of whitespace, but keep the one between this text and its
             # neighbours ("<b>bold</b> end." stays two words).
             words = " ".join(data.split())
+            for open_list in self._lists:
+                open_list.chars += len(words)
+                open_list.link_chars += len(words) if self._links else 0
             before = " " if data[:1].isspace() else ""
             after = " " if data[-1:].isspace() and words else ""
             self.parts.append(before + words + after)
 
 
 def page_text(page: str) -> tuple[str, str]:
-    """A web page's title and readable text: menus, scripts and forms left out, one line
-    per block, headings marked with #."""
-    parser = _Text()
+    """A web page's title and readable text, one line per block, headings marked with #.
+    Like a browser's reader view: only the page's <main> (or <article>) when it has one,
+    and without menus, scripts, forms and hidden parts."""
+    region = "main" if _MAIN.search(page) else "article" if _ARTICLE.search(page) else None
+    title, text = _read(page, region)
+    if region is not None and len(text) < MIN_REGION:
+        _, text = _read(page, None)  # the region was not the text after all
+    return title, text
+
+
+def _read(page: str, region: str | None) -> tuple[str, str]:
+    parser = _Text(region)
     parser.feed(page)
     parser.close()
     lines = (line.rstrip() for line in "".join(parser.parts).split("\n"))
-    kept = (line[1:] if line.startswith(" ") and not line.startswith("  ") else line for line in lines if line.strip())
-    text = "\n".join(kept)
+    kept = (line[1:] if line.startswith(" ") and not line.startswith("  ") else line for line in lines)
+    text = "\n".join(line for line in kept if not _NO_WORDS.match(line))
     return " ".join(parser.title.split()), text
 
 
