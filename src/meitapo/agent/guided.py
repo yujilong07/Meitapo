@@ -7,14 +7,20 @@ folder and stopped). Asked one narrow question at a time, with the answer's
 shape fixed, the same model does far better. So for "create/write ... in a
 folder" requests:
 
-    plan (JSON: folder, files and their purpose, a quick check command)
+    plan (JSON: folder, files and their purpose, how the user starts it, what it is)
       -> each file: write its whole content, in a fresh short context that
          holds the files written so far (so imports and names agree)
       -> exact checks (syntax, classic mistakes) -> repair from the error, ≤ 2 times
-      -> the user approves each file as a diff -> the check command
-      -> debug loop: the model reads the failure (command, output, the files
-         involved), states the cause, then edits a file or runs any command;
-         check again — until it passes, the same error repeats, or rounds run out
+      -> the user approves each file as a diff
+      -> check, the same way for every language (app/chat.py drives it): install
+         the dependencies and run the static check of its toolchain
+         (agent/toolchains.py), then a trial run that starts the program as its
+         user would and uses it (agent/trial.py)
+      -> debug loop: exact fixes first (a missing package, a wrong import), else
+         the model reads the failure with facts about the project (agent/facts.py),
+         states the cause, then edits a few lines, creates a file, runs a command
+         or changes the start command — until it works, the same error repeats,
+         or rounds run out
 
 No step sees the chat history, so earlier refusals cannot be copied.
 """
@@ -25,12 +31,13 @@ import ast
 import json
 import os
 import re
-import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+
+from meitapo.agent.toolchains import Toolchain
 
 MAX_FILES = 8
 REPAIRS = 2
@@ -49,9 +56,10 @@ PLAN_SCHEMA = {
                 "required": ["path", "purpose"],
             },
         },
-        "run": {"type": "string"},
+        "start": {"type": "string"},
+        "kind": {"type": "string", "enum": ["server", "program", "library"]},
     },
-    "required": ["folder", "files", "run"],
+    "required": ["folder", "files", "start", "kind"],
 }
 
 # Asked to make something new in a place: a creating verb plus a path or a file word.
@@ -76,7 +84,8 @@ class PlannedFile:
 class Plan:
     folder: str
     files: list[PlannedFile]
-    run: str
+    start: str = ""  # how the user starts the finished program
+    kind: str = "program"  # server (web app or API), program, or library (nothing to run)
 
 
 class GuidedError(RuntimeError):
@@ -112,12 +121,13 @@ async def make_plan(client: httpx.AsyncClient, base_url: str, request: str, home
                 "role": "system",
                 "content": "You plan small software tasks. Given the user's request, answer with: folder — "
                 f"the absolute folder to work in (the user's home is {home}); files — the few files to create, "
-                "with paths relative to that folder and one sentence on each file's purpose; run — one shell "
-                "command that quickly checks the result and exits (for example importing the module or running "
-                "tests), never a command that starts a server or waits for input; empty if there is nothing to "
-                "check. Rules: the fewest files that do the job; follow the framework's usual layout (Flask "
-                "templates go in templates/); list files so that a file comes after the files it imports; if "
-                "third-party packages are needed, include requirements.txt." + reply,
+                "with paths relative to that folder and one sentence on each file's purpose; start — the shell "
+                "command the user runs in that folder to start the finished program (for a web app or API, the "
+                "command that starts its server); empty for a library; kind — server (a web app or API), "
+                "program (runs and exits, or reads input) or library. Rules: the fewest files that do the job; "
+                "follow the usual layout of the language and framework; list files so that a file comes after "
+                "the files it imports; if third-party packages are needed, include the dependency list "
+                "(requirements.txt, package.json, …)." + reply,
             },
             {"role": "user", "content": request},
         ],
@@ -135,7 +145,8 @@ async def make_plan(client: httpx.AsyncClient, base_url: str, request: str, home
     ]
     if not files:
         raise GuidedError("the plan has no files")
-    return Plan(folder=str(data.get("folder", "")).strip(), files=files, run=str(data.get("run", "")).strip())
+    kind = data.get("kind") if data.get("kind") in ("server", "program", "library") else "program"
+    return Plan(folder=str(data.get("folder", "")).strip(), files=files, start=str(data.get("start", "")).strip(), kind=kind)
 
 
 def outline(plan: Plan) -> str:
@@ -291,74 +302,22 @@ def target_path(plan: Plan, file: PlannedFile) -> str:
     return f"{(plan.folder or '~').rstrip('/')}/{file.path}"
 
 
-# -- run and fix ------------------------------------------------------------------------
+# -- how to check -----------------------------------------------------------------------------
 
-# Import name -> package name, where they differ.
-PACKAGES = {
-    "flask_sqlalchemy": "Flask-SQLAlchemy", "yaml": "PyYAML", "cv2": "opencv-python", "PIL": "Pillow",
-    "sklearn": "scikit-learn", "bs4": "beautifulsoup4", "dotenv": "python-dotenv", "jwt": "PyJWT",
-}  # fmt: skip
-VENV_PYTHON = ".venv/bin/python"
+# Commands that open a window or a browser instead of running the program.
+_OPENER = re.compile(r"^\s*(xdg-open|open|start|explorer|firefox|chromium|google-chrome|sensible-browser)\b")
 
 
-@dataclass(frozen=True)
-class Diagnosis:
-    missing_module: str | None = None  # an import that failed
-    file: PlannedFile | None = None  # a written file the traceback points into
-    error: str = ""  # the end of the output, for the model
+def start_command(plan: Plan, chain: Toolchain | None) -> str:
+    """How to start the program for a trial: the plan's command, or the toolchain's when
+    the plan has none or it would only open a browser (`open index.html`)."""
+    if plan.start and not _OPENER.search(plan.start):
+        return plan.start
+    return chain.start if chain is not None else ""
 
 
-def diagnose(output: str, plan: Plan) -> Diagnosis:
-    """What a failed check run says: a missing package, or an error in one of our files."""
-    tail = output[-2500:]
-    missing = re.search(r"No module named '?([\w.]+)'?", output)  # quoted from imports, bare from `python -m`
-    if missing:
-        return Diagnosis(missing_module=missing.group(1).split(".")[0], error=tail)
-    for path in reversed(re.findall(r'File "([^"]+)", line \d+', output)):  # the innermost frame first
-        for file in plan.files:
-            if path.endswith("/" + file.path) or path == file.path:
-                return Diagnosis(file=file, error=tail)
-    return Diagnosis(error=tail)
-
-
-def setup_command(module: str, has_requirements: bool) -> str:
-    install = "-r requirements.txt" if has_requirements else PACKAGES.get(module, module)
-    return f"python3 -m venv .venv && {VENV_PYTHON} -m pip install --quiet {install}"
-
-
-def in_venv(command: str) -> str:
-    """Run a python or pip command with the project's .venv (a bare `pip install` would hit
-    the system Python, which most distributions refuse to change)."""
-    command = re.sub(r"^pip3?\b", f"{VENV_PYTHON} -m pip", command.strip())
-    return re.sub(r"^(python3?|python3\.\d+)\b", VENV_PYTHON, command)
-
-
-# Commands that start something long-running instead of checking and exiting.
-_LONG_RUNNING = re.compile(
-    r"flask\s+run|\.run\(|runserver|uvicorn|gunicorn|http\.server|npm\s+(run\s+)?(start|dev)|"
-    r"--host|--port|\bserve\b|streamlit\s+run",
-    re.IGNORECASE,
-)
-
-
-_TEST_RUNNER = re.compile(r"\bpytest\b|\bunittest\b|\btox\b|\bnox\b", re.IGNORECASE)
-SMOKE_SCRIPT = Path(__file__).with_name("smoke.py")
-
-
-def check_command(plan: Plan) -> str:
-    """How to check the written files. A Python project gets Meitapo's smoke test, which
-    imports every planned module and, for a Flask app, opens the pages and sends the
-    forms on a copy of the project (see smoke.py): it exits on its own and finds bugs an
-    import cannot. The plan's own command is kept only when it runs tests: anything else
-    a small model picks tends to start a server (`flask run`, or `python3 app.py` that
-    calls app.run()) and would hang until the timeout."""
-    modules = [m for m in (_module_name(f.path) for f in plan.files) if m]
-    has_tests = any(re.search(r"(^|/)(test_\w*|\w*_test)\.py$|(^|/)tests?/", f.path) for f in plan.files)
-    if has_tests and plan.run and _TEST_RUNNER.search(plan.run) and not _LONG_RUNNING.search(plan.run):
-        return plan.run  # seen: "pytest" for a project without tests, and pytest not installed
-    if modules:
-        return shlex.join(["python3", str(SMOKE_SCRIPT), *modules])
-    return plan.run if plan.run and not _LONG_RUNNING.search(plan.run) else ""
+def program_kind(plan: Plan, chain: Toolchain | None) -> str:
+    return chain.kind if chain is not None and chain.kind else plan.kind
 
 
 def _module_name(path: str) -> str | None:
@@ -371,39 +330,6 @@ def _module_name(path: str) -> str | None:
     return ".".join(parts) if parts and all(p.isidentifier() for p in parts) else None
 
 
-@dataclass(frozen=True)
-class ServeHint:
-    command: str  # run in the project folder
-    url: str
-
-
-_SERVE = re.compile(r"^serve: (flask|asgi) ([\w.]+):(\S+) (main|-)$", re.M)
-
-
-def serve_hint(output: str, root: Path) -> ServeHint | None:
-    """How to start the app the smoke test found, for the user: exact, because small
-    models suggest `python3 app.py` for a file that never starts a server."""
-    found = _SERVE.search(output)
-    if not found:
-        return None
-    kind, module, app, main = found.groups()
-    venv = (root / ".venv" / "bin" / "python").exists()
-    python = VENV_PYTHON if venv else "python3"
-    source = _read(root / (module.replace(".", "/") + ".py"))
-    port = re.search(r"\bport\s*=\s*(\d{2,5})", source) if main == "main" else None
-    default = 5000 if kind == "flask" else 8000
-    url = f"http://127.0.0.1:{port.group(1) if port else default}"
-    if main == "main":
-        command = f"{python} -m {module}"
-    elif kind == "flask":
-        command = f"{python} -m flask --app {module}:{app} run"
-    else:
-        command = f"{python} -m uvicorn {module}:{app}"
-    if kind == "asgi" and venv and not (root / ".venv" / "bin" / "uvicorn").exists() and (main == "-" or "uvicorn" in source):
-        command = f"{python} -m pip install --quiet uvicorn && {command}"
-    return ServeHint(command=command, url=url)
-
-
 # -- the debug loop -------------------------------------------------------------------------
 
 FIX_ROUNDS = 4
@@ -413,7 +339,7 @@ FIX_SCHEMA = {
     "type": "object",
     "properties": {
         "cause": {"type": "string"},
-        "action": {"type": "string", "enum": ["edit_file", "create_file", "run_command", "give_up"]},
+        "action": {"type": "string", "enum": ["edit_file", "create_file", "run_command", "change_start", "give_up"]},
         "path": {"type": "string"},
         "old": {"type": "string"},
         "new": {"type": "string"},
@@ -422,7 +348,7 @@ FIX_SCHEMA = {
     },
     "required": ["cause", "action", "path", "old", "new", "content", "command"],
 }
-ACTIONS = ("edit_file", "create_file", "run_command", "give_up")
+ACTIONS = ("edit_file", "create_file", "run_command", "change_start", "give_up")
 
 
 @dataclass(frozen=True)
@@ -433,7 +359,7 @@ class Remedy:
     old: str = ""  # edit_file: the lines to replace, copied from the file
     new: str = ""  # edit_file: what replaces them
     content: str = ""  # create_file: the whole new file
-    command: str = ""
+    command: str = ""  # run_command: any command; change_start: the new start command
 
 
 def error_signature(output: str) -> str:
@@ -458,7 +384,9 @@ def evidence(output: str, files: dict[str, str]) -> str:
     return "\n".join(parts)
 
 
-# -- facts the app establishes exactly ------------------------------------------------------
+# -- an exact fix for Python imports ---------------------------------------------------------
+# An accelerator on top of the general path (facts.definitions tells the model the same in
+# any language): for Python, the corrected import is certain, so Meitapo writes it itself.
 
 _SKIP_DIRS = {".venv", "venv", "env", ".git", "node_modules", "__pycache__", "build", "dist"}
 MAX_SCANNED = 300  # Python files read to learn the project's modules
@@ -508,19 +436,6 @@ def _defined_names(source: str) -> frozenset[str]:
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
     return frozenset(names)
-
-
-def module_facts(modules: dict[str, tuple[str, frozenset[str]]]) -> str:
-    """The project's modules for the model: small models guess `from models import db`
-    when db lives in models/review.py."""
-    if not modules:
-        return ""
-    lines = [f"- {name} ({path}): defines {', '.join(sorted(names)[:15]) or 'nothing'}"
-             for name, (path, names) in modules.items()]  # fmt: skip
-    return (
-        "Python modules of the project (import a name from the module that defines it, "
-        "e.g. `from package.module import name`):\n" + "\n".join(lines) + "\n"
-    )
 
 
 @dataclass(frozen=True)
@@ -629,15 +544,16 @@ async def think_fix(
         [
             {
                 "role": "system",
-                "content": "You debug a small project. A command failed. First write `cause`: what went "
-                "wrong and why, in one or two sentences. Then pick ONE action: edit_file (path relative to the "
-                "project folder; `old`: the exact lines to change, copied from the file; `new`: the lines that "
-                "replace them; change only what the error needs), create_file (path and the complete `content` "
-                "of a file that does not exist yet), run_command (any bash command run in the project folder, "
-                "e.g. installing a package), or give_up if it cannot be fixed from here. Leave unused fields "
-                "empty. Use only real package names. The project's .venv, if it exists, is "
-                "used for the next check automatically. 'Smoke test:' lines come from a test that opened the "
-                "app's pages and sent its forms: fix the project's files, not the test." + reply,
+                "content": "You debug a small project. A step of its check failed: installing, a static "
+                "check, or a trial run that starts the program with its start command and uses it like its "
+                "user would (opens pages, follows links, sends forms). First write `cause`: what went wrong "
+                "and why, in one or two sentences. Then pick ONE action: edit_file (path relative to the "
+                "project folder; `old`: the exact lines to change, copied from the file; `new`: the lines "
+                "that replace them; change only what the error needs), create_file (path and the complete "
+                "`content` of a file that does not exist yet), run_command (any shell command, run in the "
+                "project folder), change_start (`command`: the right command to start the program, when the "
+                "start command itself is wrong), or give_up if it cannot be fixed from here. Leave unused "
+                "fields empty. Use only real package names." + reply,
             },
             {
                 "role": "user",

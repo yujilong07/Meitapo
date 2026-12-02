@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
-from meitapo.agent import guided
+from meitapo.agent import facts, guided, toolchains, trial
 from meitapo.agent.tools import TOOL_SPECS, Toolbox, applied_message, language_reminder, run_command, system_prompt
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
@@ -496,8 +496,7 @@ class ChatService:
                 content = await self._guided_write(chat, answer, client, base_url, request, plan, file, written)
                 if content is not None:
                     written[file.path] = content
-            if guided.check_command(plan):
-                answer = await self._guided_check(chat, answer, client, base_url, request, plan, written)
+            answer = await self._guided_check(chat, answer, client, base_url, request, plan, written)
         answer.status = "done"
         self._save(chat)
         self._publish_message(chat, answer)
@@ -533,35 +532,75 @@ class ChatService:
         self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
         plan: guided.Plan, written: dict[str, str],
     ) -> Message:  # fmt: skip
-        """Run the check; when it fails, debug: a missing package gets a .venv set up (again
-        whenever requirements.txt changed), anything else, including a failed setup, goes to
-        the model, which states the cause and picks one action (edit a file or run any
-        command). Check again until it passes, the same error repeats, or FIX_ROUNDS run
-        out. Returns the message the last steps went into."""
+        """Check the written project the same way for every language, and debug it.
+
+        Each round runs these steps until one fails: install the dependencies (when the
+        manifest is new or changed), the toolchain's static check, then a trial run that
+        starts the program as its user would and uses it (agent/trial.py). A failure gets
+        an exact fix when there is one (install the missing package, correct an import of
+        the project's own code); otherwise the model reads it with facts about the project,
+        states the cause and picks one action. Stops when everything passes, the same
+        failure comes back, or FIX_ROUNDS run out. Returns the message the last steps went
+        into."""
         policy = self._policy_for(chat.id)
         assert policy is not None
         folder = plan.folder or "~"
         root = policy.locate(folder)
+        chain = toolchains.detect([f.path for f in plan.files]) or toolchains.detect(_listing(root))
+        start = guided.start_command(plan, chain)
+        kind = guided.program_kind(plan, chain)
         seen: set[str] = set()
-        setups: set[str] = set()  # module + requirements.txt each setup was tried with
+        setups: set[str] = set()  # manifest contents the setup ran with
+        installs: set[str] = set()
         for round_ in range(guided.FIX_ROUNDS + 1):
-            command = guided.check_command(plan)
-            if (root / ".venv" / "bin" / "python").exists():
-                command = guided.in_venv(command)
-            run = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-            if run.status == "done" and run.command is not None:
-                hint = await asyncio.to_thread(guided.serve_hint, run.command.output, root)
-                if hint is not None:  # passed: say how to start it for real
-                    detail = {"folder": folder, "command": hint.command, "url": hint.url}
-                    model_text = f"[Meitapo] To run it: cd {folder} && {hint.command}, then open {hint.url}."
-                    self._add_note(chat, answer, Message(role="note", kind="run_hint", content=model_text, detail=detail))
-                return answer
-            if not _failed(run):
-                return answer  # rejected or timed out
-            assert run.command is not None
-            output = run.command.output
+            failed: ToolCall | None = None
+            outcome: trial.TrialResult | None = None
+            manifest = _read_text(root / chain.manifest) if chain and chain.manifest else None
+            if chain and chain.setup and manifest is not None and manifest not in setups:
+                setups.add(manifest)
+                call = await self._tool(chat, answer, "run_command", command=toolchains.fill(chain.setup, root, chain), cwd=folder)
+                if call.status == "rejected" or (call.command and call.command.status == "timeout"):
+                    return answer
+                failed = call if _failed(call) else None
+            if failed is None and chain and chain.check:
+                command = toolchains.local_command(toolchains.fill(chain.check, root, chain), root, chain)
+                call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
+                if call.status == "rejected" or (call.command and call.command.status == "timeout"):
+                    return answer
+                failed = call if _failed(call) else None
+            if failed is None and start and kind != "library":
+                outcome = await self._trial(chat, answer, start, root, chain, kind)
+                if outcome is None:
+                    return answer  # the user said no
+                if outcome.ok:
+                    self._run_hint(chat, answer, folder, root, chain, start, outcome)
+                    return answer
+            if failed is None and outcome is None:
+                return answer  # everything passed (or there is nothing to run)
+            if failed is not None:
+                assert failed.command is not None
+                command, output = failed.command.command, failed.command.output
+                signature = guided.error_signature(output)
+            else:
+                assert outcome is not None
+                command, output, signature = start, outcome.report(), outcome.signature()
+
+            # Exact fixes: no model needed.
+            package = toolchains.missing_package(chain, output, root) if chain and chain.install else None
+            if package and package not in installs:
+                installs.add(package)
+                install = await self._tool(
+                    chat, answer, "run_command", command=toolchains.install_command(chain, root, package), cwd=folder
+                )  # fmt: skip
+                if install.status == "done":
+                    continue
+                if not _failed(install):
+                    return answer  # the user said no, or it timed out
+                assert install.command is not None
+                command, output = install.command.command, install.command.output
+                signature = guided.error_signature(output)
             fix = await asyncio.to_thread(guided.fix_import, output, root)
-            if fix is not None:  # exact, no model needed: import the names from where they live
+            if fix is not None:
                 detail = {"names": ", ".join(fix.names), "wrong": fix.wrong, "right": ", ".join(fix.right)}
                 self._add_note(chat, answer, Message(role="note", kind="import_fix", detail=detail))
                 answer = self._next_answer(chat)
@@ -570,32 +609,18 @@ class ChatService:
                     return answer
                 written[fix.path] = fix.content
                 continue
-            found = guided.diagnose(output, plan)
-            if found.missing_module:
-                requirements = _read_text(root / "requirements.txt")
-                attempt = f"{found.missing_module}\n{requirements}"
-                if attempt not in setups:
-                    setups.add(attempt)
-                    command = guided.setup_command(found.missing_module, requirements is not None)
-                    setup = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-                    if setup.status == "done":
-                        continue  # installed: the next check tells
-                    if not _failed(setup):
-                        return answer  # the user said no, or it timed out
-                    assert setup.command is not None
-                    output = setup.command.output  # pip failed: that is what needs fixing
-            signature = guided.error_signature(output)
+
             if signature in seen or round_ == guided.FIX_ROUNDS:
                 return answer  # no progress, or out of rounds: the user takes it from here
             seen.add(signature)
-            # The diagnosis shows between the failed check and the fix, from the moment the
-            # model starts on it (on a slow machine that takes minutes).
+            # The diagnosis shows between the failure and the fix, from the moment the model
+            # starts on it (on a slow machine that takes minutes).
             note = Message(role="note", kind="diagnosis", status="streaming")
             self._add_note(chat, answer, note)
-            facts = await asyncio.to_thread(lambda: guided.module_facts(guided.project_modules(root)))
+            known = await asyncio.to_thread(lambda: facts.outline(root) + facts.definitions(output, root))
             try:
                 remedy = await guided.think_fix(
-                    client, base_url, request, command, output, dict(written), self._language, facts
+                    client, base_url, request, command, output, dict(written), self._language, known
                 )
             except (guided.GuidedError, httpx.HTTPError):
                 remedy = guided.Remedy(cause="", action="give_up")
@@ -605,6 +630,10 @@ class ChatService:
             note.content = remedy.cause
             self._save(chat)
             self._publish_message(chat, note)
+            if remedy.action == "change_start" and remedy.command.strip():
+                start = remedy.command.strip()  # the next trial shows it
+                answer = self._next_answer(chat)
+                continue
             content = self._remedy_content(policy, folder, remedy)
             if content is None and not (remedy.action == "run_command" and remedy.command):
                 return answer  # the model gave up, or its answer cannot be applied
@@ -614,11 +643,54 @@ class ChatService:
                 if call.status == "done":
                     written[remedy.path] = content
             else:
-                command = remedy.command
-                if (root / ".venv" / "bin" / "python").exists():
-                    command = guided.in_venv(command)
+                command = toolchains.local_command(remedy.command, root, chain)
                 await self._tool(chat, answer, "run_command", command=command, cwd=folder)
         return answer
+
+    async def _trial(
+        self, chat: Chat, answer: Message, start: str, root: Path, chain: toolchains.Toolchain | None, kind: str
+    ) -> trial.TrialResult | None:
+        """A trial run as a command card: it starts a program, so the user approves it
+        like any command. None if the user said no."""
+        policy = self._policy_for(chat.id)
+        assert policy is not None
+        call = ToolCall(id=_id(), name="trial_run", arguments=json.dumps({"command": start}, ensure_ascii=False))
+        call.command = CommandView(command=start, cwd=policy.show(root))
+        answer.tool_calls.append(call)
+        try:
+            if await self._ask(chat, answer, call) == "reject":
+                call.command = call.command.model_copy(update={"status": "rejected"})
+                self._finish(chat, answer, call, "rejected", "The user did not allow the trial run.")
+                return None
+            call.status = "running"
+            call.command = call.command.model_copy(update={"status": "running"})
+            self._publish_message(chat, answer)
+            outcome = await asyncio.to_thread(trial.trial, start, root, kind, chain.bin if chain else "")
+        except asyncio.CancelledError:
+            call.command = call.command.model_copy(update={"status": "rejected"})
+            self._finish(chat, answer, call, "rejected", "The user stopped the task.")
+            raise
+        report = outcome.report()
+        call.command = call.command.model_copy(update={"status": "done", "exit_code": 0 if outcome.ok else 1, "output": report})
+        self._finish(chat, answer, call, "done" if outcome.ok else "error", report)
+        return outcome
+
+    def _run_hint(
+        self, chat: Chat, answer: Message, folder: str, root: Path, chain: toolchains.Toolchain | None,
+        start: str, outcome: trial.TrialResult,
+    ) -> None:  # fmt: skip
+        """After a passing trial: how the user starts the program themselves. A program
+        that took its port from $PORT is shown with PORT=8000, so the address is known."""
+        command, url = toolchains.local_command(start, root, chain), outcome.url or ""
+        if url and (outcome.port_from_env or "{port}" in command):
+            if "{port}" not in command:
+                command = f"PORT=8000 {command}"
+            command, url = command.replace("{port}", "8000"), re.sub(r":\d+$", ":8000", url)
+        detail = {"folder": folder, "command": command, "url": url}
+        opened = f", then open {url}" if url else ""
+        self._add_note(chat, answer, Message(
+            role="note", kind="run_hint", detail=detail, content=f"[Meitapo] To run it: cd {folder} && {command}{opened}.",
+        ))  # fmt: skip
 
     def _add_note(self, chat: Chat, answer: Message, note: Message) -> None:
         """End the current message and show a note after it."""
@@ -742,6 +814,14 @@ class ChatService:
 def _inside(folder: str, path: str) -> str:
     """A path the model gave, relative to the project folder unless it is absolute."""
     return path if path.startswith(("/", "~")) else f"{folder.rstrip('/')}/{path}"
+
+
+def _listing(root: Path) -> list[str]:
+    """The project's files two levels deep, relative to it: enough to tell its toolchain."""
+    try:
+        return [p.relative_to(root).as_posix() for p in [*root.glob("*"), *root.glob("*/*")] if p.is_file()][:500]
+    except OSError:
+        return []
 
 
 def _failed(call: ToolCall) -> bool:

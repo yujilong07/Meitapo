@@ -47,7 +47,7 @@
   <div class="run-hint">
     <span>{t("message.run_hint")}</span>
     <code>cd {message.detail.folder} && {message.detail.command}</code>
-    <span>{t("message.run_hint.open")} <code>{message.detail.url}</code></span>
+    {#if message.detail.url}<span>{t("message.run_hint.open")} <code>{message.detail.url}</code></span>{/if}
   </div>
 {:else if message.role === "note"}
   <div class="note">{t("message.note")}</div>

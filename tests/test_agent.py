@@ -436,13 +436,16 @@ def test_file_requests_are_recognised():
 
 
 def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
-    """Plan -> each file in a fresh context -> repaired from an exact error -> approved -> run."""
+    """Plan -> each file in a fresh context -> repaired from an exact error -> approved -> trial run."""
+    import sys
+
     from meitapo.agent.guided import wants_new_files
 
     assert wants_new_files("спробуй написати простенький crud на фласк у /home/me/sublimeproj/")
     assert not wants_new_files("виправ помилку у ~/project/app.py")  # edits stay in the free loop
 
-    plan = {"folder": "~/shop", "files": [{"path": "app.py", "purpose": "Flask CRUD"}], "run": "python app.py"}
+    plan = {"folder": "~/shop", "files": [{"path": "app.py", "purpose": "Flask CRUD"}],
+            "start": f"{sys.executable} app.py", "kind": "program"}
     replies = [
         json.dumps(plan),
         "```python\ndef create(:\n    pass\n```",  # a syntax error...
@@ -464,7 +467,7 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
     async def scenario() -> Chat:
         chat = service.create()
         service.send(chat.id, "створи простий crud на flask у ~/shop")
-        for call_index in range(2):  # the file, then the command
+        for call_index in range(2):  # the file, then the trial run
             for _ in range(300):
                 waiting = [k for k in service._approvals]
                 if waiting:
@@ -480,39 +483,19 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
     assert seen[0]["response_format"]["type"] == "json_schema"  # the plan's shape is enforced
     assert "syntax error at line 1" in seen[2]["messages"][-1]["content"]  # repair got the exact error
     assert all(len(r["messages"]) == 2 for r in seen)  # every step: a fresh, short context
-    answer = chat.messages[-1]
+    answer, hint = chat.messages[-2], chat.messages[-1]
     assert answer.content == "- app.py: Flask CRUD"
-    assert [c.name for c in answer.tool_calls] == ["write_file", "run_command"]
+    assert [c.name for c in answer.tool_calls] == ["write_file", "trial_run"]
+    assert hint.kind == "run_hint" and hint.detail["command"] == f"{sys.executable} app.py"
 
 
-def test_a_failed_check_is_diagnosed():
-    from meitapo.agent.guided import Plan, PlannedFile, diagnose, in_venv, setup_command
-
-    plan = Plan(folder="~/shop", files=[PlannedFile("models.py", "m"), PlannedFile("app.py", "a")], run="python3 app.py")
-    missing = diagnose("Traceback...\nModuleNotFoundError: No module named 'flask_sqlalchemy'", plan)
-    assert missing.missing_module == "flask_sqlalchemy"
-    assert setup_command("flask_sqlalchemy", False).endswith("pip install --quiet Flask-SQLAlchemy")
-    assert setup_command("flask", True).endswith("-r requirements.txt")
-    assert in_venv("python3 -c 'import app'") == ".venv/bin/python -c 'import app'"
-    crash = diagnose('File "/home/me/shop/app.py", line 3, in <module>\nNameError: name \'db\' is not defined', plan)
-    assert crash.file.path == "app.py" and "NameError" in crash.error
-    assert diagnose("Segmentation fault", plan).file is None
-
-
-def test_file_names_echoed_into_content_and_servers_as_checks():
-    from meitapo.agent.guided import Plan, PlannedFile, check_command, diagnose, strip_fences
+def test_file_names_echoed_into_content_are_dropped():
+    from meitapo.agent.guided import strip_fences
 
     assert strip_fences("requirements.txt\nflask\n", "requirements.txt") == "flask\n"
     assert strip_fences("```html\ntemplates/review.html\n<!DOCTYPE html>\n```", "templates/review.html") == "<!DOCTYPE html>\n"
     assert strip_fences("# app.py\nimport os\n", "app.py") == "import os\n"
     assert strip_fences("import os\n", "app.py") == "import os\n"
-
-    plan = Plan(folder="~/p", files=[PlannedFile("models/review.py", "m"), PlannedFile("requirements.txt", "r")],
-                run="python3 -m flask run --host=0.0.0.0 --port=5000")
-    command = check_command(plan)
-    assert "flask run" not in command and "smoke.py" in command and command.endswith(" models.review")
-    assert check_command(Plan(folder="~", files=[], run="pytest -q")) == "pytest -q"
-    assert diagnose("/usr/bin/python3: No module named flask", plan).missing_module == "flask"
 
 
 def test_content_written_as_a_diff_becomes_the_file():
@@ -524,30 +507,12 @@ def test_content_written_as_a_diff_becomes_the_file():
     assert strip_fences("x = 1\n- not a diff\n", "a.py") == "x = 1\n- not a diff\n"
 
 
-def test_a_test_runner_needs_tests_in_the_plan():
-    from meitapo.agent.guided import Plan, PlannedFile, check_command
-
-    app = [PlannedFile("app.py", "the app")]
-    assert "smoke.py" in check_command(Plan(folder="~/p", files=app, run="pytest"))
-    with_tests = [*app, PlannedFile("tests/test_app.py", "tests")]
-    assert check_command(Plan(folder="~/p", files=with_tests, run="pytest -q")) == "pytest -q"
-
-
 def test_an_empty_diagnosis_is_not_sent_to_the_model():
     chat = Chat(id="c", title="t", created=0, updated=0, messages=[
         Message(role="user", content="make it"),
         Message(role="note", kind="diagnosis", content=""),
     ])  # fmt: skip
     assert [m["content"] for m in history(chat, None)] == ["make it"]
-
-
-def test_commands_use_the_project_venv():
-    from meitapo.agent.guided import in_venv
-
-    assert in_venv("pip install flask-login") == ".venv/bin/python -m pip install flask-login"
-    assert in_venv("pip3 install -r requirements.txt") == ".venv/bin/python -m pip install -r requirements.txt"
-    assert in_venv("python3 app.py") == ".venv/bin/python app.py"
-    assert in_venv("rm -rf build") == "rm -rf build"
 
 
 def test_junk_lines_and_fake_requirements_are_cleaned():
@@ -593,83 +558,9 @@ def test_allow_everything_for_the_rest_of_the_task(home: Path, tmp_path: Path):
     assert (home / "p" / "a.txt").read_text() == "a" and (home / "p" / "b.txt").read_text() == "b"
 
 
-# -- the smoke test (agent/smoke.py) runs in the project's own Python -----------------------
-
-BROKEN_FLASK = {
-    "models.py": "from flask_sqlalchemy import SQLAlchemy\ndb = SQLAlchemy()\n\n"
-    "class Note(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    text = db.Column(db.String(80))\n",
-    "app.py": "from flask import Flask, render_template_string, request, redirect\n"
-    "from flask_sqlalchemy import SQLAlchemy\nfrom models import Note\n\n"
-    "app = Flask(__name__)\napp.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///notes.db'\ndb = SQLAlchemy(app)\n\n"
-    "@app.route('/')\ndef index():\n    return render_template_string(PAGE, notes=Note.query.all())\n",
-}
-
-
-def _smoke(folder: Path, *modules: str):
-    import subprocess
-    import sys
-
-    from meitapo.agent.guided import SMOKE_SCRIPT
-
-    return subprocess.run(
-        [sys.executable, str(SMOKE_SCRIPT), *modules], cwd=folder, capture_output=True, text=True, timeout=60
-    )
-
-
-def test_smoke_imports_plain_modules(tmp_path: Path):
-    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n")
-    assert _smoke(tmp_path, "calc").stdout.startswith("ok")
-    (tmp_path / "calc.py").write_text("import nowhere_to_be_found\n")
-    run = _smoke(tmp_path, "calc")
-    assert run.returncode == 1 and "No module named 'nowhere_to_be_found'" in run.stderr
-
-
-def test_smoke_finds_two_databases(tmp_path: Path):
-    pytest.importorskip("flask_sqlalchemy")
-    for name, text in BROKEN_FLASK.items():
-        (tmp_path / name).write_text(text)
-    run = _smoke(tmp_path, "models", "app")
-    assert run.returncode == 1
-    assert "2 separate SQLAlchemy() objects" in run.stderr
-    assert f'File "{tmp_path}/app.py"' in run.stderr  # the project's paths, not the copy's
-
-
-def test_smoke_sends_forms_and_checks_routes(tmp_path: Path):
-    pytest.importorskip("flask_sqlalchemy")
-    page = (
-        "PAGE = '''{% for n in notes %}<p>{{ n.text }}</p>"
-        "<form method=\"POST\" action=\"/delete/{{ n.id }}\"><button>x</button></form>{% endfor %}"
-        "<form method=\"POST\" action=\"/add\"><input name=\"text\"></form>'''\n"
-    )
-    app = (
-        "from flask import Flask, render_template_string, request, redirect\n"
-        "from flask_sqlalchemy import SQLAlchemy\n\n"
-        f"{page}"
-        "app = Flask(__name__)\napp.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///notes.db'\ndb = SQLAlchemy(app)\n\n"
-        "class Note(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    text = db.Column(db.String(80))\n\n"
-        "@app.route('/')\ndef index():\n    return render_template_string(PAGE, notes=Note.query.all())\n\n"
-        "@app.route('/add', methods=['POST'])\ndef add():\n"
-        "    db.session.add(Note(text=request.form['text']))\n    db.session.commit()\n    return redirect('/')\n\n"
-        "@app.route('/delete/<int:note_id>')\ndef delete(note_id):\n    return redirect('/')\n\n"
-        "if __name__ == '__main__':\n    app.run()\n"
-    )
-    (tmp_path / "app.py").write_text(app)
-    run = _smoke(tmp_path, "app")
-    assert run.returncode == 1
-    # The form was sent (a note exists), so the per-note delete form showed up — and it
-    # POSTs to a GET-only route.
-    assert "sends POST to /delete/1, but that route accepts only GET" in run.stderr
-    assert "in delete" in run.stderr  # names the view behind the route
-    assert not list(tmp_path.rglob("notes.db"))  # the project folder was not touched
-
-    (tmp_path / "app.py").write_text(app.replace("@app.route('/delete/<int:note_id>')", "@app.route('/delete/<int:note_id>', methods=['POST'])"))
-    run = _smoke(tmp_path, "app")
-    assert run.returncode == 0, run.stderr
-    assert run.stdout.startswith("ok:") and "2 forms work" in run.stdout
-
-
 def test_a_wrong_import_of_project_code_is_fixed_exactly(tmp_path: Path):
-    from meitapo.agent.guided import fix_import, module_facts, project_modules
+    from meitapo.agent.facts import outline
+    from meitapo.agent.guided import fix_import
 
     (tmp_path / "models").mkdir()
     (tmp_path / "routes").mkdir()
@@ -682,7 +573,7 @@ def test_a_wrong_import_of_project_code_is_fixed_exactly(tmp_path: Path):
     fix = fix_import(output, tmp_path)
     assert fix is not None and fix.path == "routes/reviews.py" and fix.right == ("models.review",)
     assert fix.content == "import os\nfrom models.review import db, Review as R\n\nx = 1\n"
-    assert "models.review (models/review.py): defines Review, db" in module_facts(project_modules(tmp_path))
+    assert "- models/review.py (import as models.review): db, Review" in outline(tmp_path)
 
     # A missing third-party package is not ours to rewrite.
     assert fix_import(output.replace("cannot import name 'db' from 'models' (unknown location)", "No module named 'flask'"), tmp_path) is None
@@ -702,41 +593,6 @@ def test_model_edits_replace_a_few_lines():
     assert apply_edit(current, "missing line", "x") is None
 
 
-def test_smoke_drives_a_fastapi_app_without_httpx(tmp_path: Path):
-    pytest.importorskip("fastapi")
-    broken = (
-        "from fastapi import FastAPI, Request\nfrom fastapi.responses import HTMLResponse\n\n"
-        "app = FastAPI()\nitems = []\n\n"
-        "@app.get('/', response_class=HTMLResponse)\ndef index(request):\n    return '<h1>hi</h1>'\n"
-    )
-    (tmp_path / "main.py").write_text(broken)
-    run = _smoke(tmp_path, "main")
-    assert run.returncode == 1 and "`request` has no type" in run.stderr and "in index" in run.stderr
-
-    (tmp_path / "main.py").write_text(broken.replace("def index(request):", "def index(request: Request):"))
-    run = _smoke(tmp_path, "main")
-    assert run.returncode == 0, run.stderr
-    assert "serve: asgi main:app -" in run.stdout
-
-
-def test_how_to_start_the_app_comes_from_the_smoke_test(tmp_path: Path):
-    from meitapo.agent.guided import serve_hint
-
-    assert serve_hint("ok: 1 pages open and 0 forms work\n", tmp_path) is None
-    hint = serve_hint("ok: 1 pages open\nserve: asgi app:app -\n", tmp_path)
-    assert hint is not None and hint.command == "python3 -m uvicorn app:app" and hint.url == "http://127.0.0.1:8000"
-
-    (tmp_path / ".venv" / "bin").mkdir(parents=True)
-    (tmp_path / ".venv" / "bin" / "python").write_text("")
-    hint = serve_hint("serve: asgi app:app -\n", tmp_path)
-    assert hint is not None and hint.command.startswith(".venv/bin/python -m pip install --quiet uvicorn && ")
-
-    (tmp_path / "routes").mkdir()
-    (tmp_path / "routes" / "web.py").write_text("if __name__ == '__main__':\n    app.run(port=8080)\n")
-    hint = serve_hint("serve: flask routes.web:app main\n", tmp_path)
-    assert hint is not None and hint.command == ".venv/bin/python -m routes.web" and hint.url == "http://127.0.0.1:8080"
-
-
 def test_the_reply_language_is_named_at_the_end_of_each_message():
     from meitapo.agent.tools import language_reminder
 
@@ -746,3 +602,136 @@ def test_the_reply_language_is_named_at_the_end_of_each_message():
     assert language_reminder("Ukrainian", "how do I run it?") == ""  # wrote in English: answer in English
     assert language_reminder("German", "wie?") == "(Reply in German.)"
     assert language_reminder(None, "як?") == ""
+
+
+# -- checking any project: toolchains, trial runs, facts -------------------------------------
+
+
+def test_toolchains_are_detected_and_filled_in(tmp_path: Path):
+    from meitapo.agent.toolchains import detect, install_command, local_command, missing_package
+
+    python = detect(["app.py", "templates/index.html", "requirements.txt"])
+    assert python is not None and python.id == "python"
+    assert detect(["package.json", "public/index.html"]).id == "node"
+    assert detect(["main.go"]).id == "go"
+    assert detect(["index.html", "style.css"]).id == "web"
+    assert detect(["notes.txt"]) is None
+
+    assert missing_package(python, "ModuleNotFoundError: No module named 'flask_sqlalchemy'", tmp_path) == "Flask-SQLAlchemy"
+    (tmp_path / "models").mkdir()
+    assert missing_package(python, "No module named 'models.reviews'", tmp_path) is None  # our own code
+    node = detect(["index.js"])
+    assert missing_package(node, "Error: Cannot find module 'express'", tmp_path) == "express"
+    assert missing_package(node, "Cannot find module '@scope/pkg/lib/x'", tmp_path) == "@scope/pkg"
+    assert missing_package(node, "Cannot find module './routes'", tmp_path) is None
+    assert install_command(python, tmp_path, "Flask-SQLAlchemy").endswith("pip install --quiet Flask-SQLAlchemy")
+
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    for name in ("python", "uvicorn", "pip"):
+        (tmp_path / ".venv" / "bin" / name).write_text("")
+    assert local_command("uvicorn app:app", tmp_path, python) == ".venv/bin/uvicorn app:app"
+    assert local_command("python3 app.py", tmp_path, python) == ".venv/bin/python app.py"
+    assert local_command("pip install x", tmp_path, python) == ".venv/bin/pip install x"
+    assert local_command("rm -rf build", tmp_path, python) == "rm -rf build"
+
+
+def test_the_start_command_comes_from_the_plan_or_the_toolchain():
+    from meitapo.agent.guided import Plan, PlannedFile, program_kind, start_command
+    from meitapo.agent.toolchains import detect
+
+    web = detect(["index.html"])
+    page = Plan(folder="~/site", files=[PlannedFile("index.html", "page")], start="xdg-open index.html", kind="program")
+    assert start_command(page, web).startswith("python3 -m http.server {port}")  # not a browser window
+    assert program_kind(page, web) == "server"
+    api = Plan(folder="~/api", files=[PlannedFile("app.py", "api")], start="uvicorn app:app", kind="server")
+    assert start_command(api, detect(["app.py"])) == "uvicorn app:app"
+
+
+SITE = """
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+NOTES = []
+
+class Handler(BaseHTTPRequestHandler):
+    def page(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self):
+        if self.path == "/":
+            items = "".join(f"<li>{n}</li>" for n in NOTES)
+            self.page(200, f'<ul>{items}</ul><a href="/about">about</a><a href="/broken">x</a>'
+                           '<form method="post" action="/add"><input name="text"></form>'
+                           '<form method="DELETE" action="/clear"></form>')
+        elif self.path == "/about":
+            self.page(200, "<p>about</p>")
+        elif self.path == "/broken":
+            print("Traceback (most recent call last):\\nZeroDivisionError: division by zero", flush=True)
+            self.page(500, "<title>Internal Server Error</title>")
+        else:
+            self.page(404, "<title>Not Found</title>")
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        NOTES.append(self.rfile.read(length).decode())
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+port = int(os.environ["PORT"])
+print(f"Serving on http://127.0.0.1:{port}", flush=True)
+HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+
+
+def test_a_trial_run_uses_a_site_like_a_browser(tmp_path: Path):
+    import sys
+
+    from meitapo.agent.trial import trial
+
+    (tmp_path / "server.py").write_text(SITE)
+    result = trial(f"{sys.executable} server.py", tmp_path, "server", wait=15)
+    assert result.url is not None and result.port_from_env
+    assert not result.ok
+    assert "GET /broken (a link on /) answered 500: Internal Server Error." in result.problems
+    assert any('uses method="DELETE"' in p for p in result.problems)
+    assert result.forms == 1  # the note form was sent; nothing else failed
+    assert "ZeroDivisionError" in result.output  # the program's own error, for the model
+    assert result.report().splitlines()[-1].startswith("- ")  # problems last
+    assert list(tmp_path.iterdir()) == [tmp_path / "server.py"]  # it ran in a copy
+
+
+def test_a_trial_run_of_a_program(tmp_path: Path):
+    import sys
+
+    from meitapo.agent.trial import trial
+
+    (tmp_path / "ok.py").write_text("print('done')\n")
+    assert trial(f"{sys.executable} ok.py", tmp_path, "program").ok
+    (tmp_path / "crash.py").write_text("import sys\nprint('bad', file=sys.stderr)\nsys.exit(3)\n")
+    crashed = trial(f"{sys.executable} crash.py", tmp_path, "program")
+    assert not crashed.ok and "exit code 3" in crashed.problems[0] and "bad" in crashed.output
+    (tmp_path / "ask.py").write_text("name = input('name? ')\nprint(name)\n")
+    asked = trial(f"{sys.executable} ask.py", tmp_path, "program")
+    assert asked.ok and "reads input" in asked.note
+    exited = trial(f"{sys.executable} ok.py", tmp_path, "server", wait=5)
+    assert not exited.ok and "instead of starting a server" in exited.problems[0]
+
+
+def test_facts_cover_any_language(tmp_path: Path):
+    from meitapo.agent.facts import definitions, outline, top_level_names
+
+    assert top_level_names("export async function load() {}\nconst db = x\nclass A {}\n  inner = 1\n") == ["load", "db", "A"]
+    assert top_level_names("func (s *Server) Start() {}\ntype Server struct {}\n") == ["Start", "Server"]
+    (tmp_path / "db.js").write_text("const pool = makePool()\nmodule.exports = { pool }\n")
+    (tmp_path / "app.js").write_text("const { pool } = require('./db')\n")
+    assert "- db.js: pool" in outline(tmp_path)
+    found = definitions("ReferenceError: pool is not defined\n    at app.js:3", tmp_path)
+    assert "- pool: defined in db.js line 1" in found
+    assert "- nothing: not defined in the project" in definitions("NameError: name 'nothing' is not defined", tmp_path)

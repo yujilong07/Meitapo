@@ -34,10 +34,13 @@ Read README.md first (goal, layout, roadmap).
   command is approved, secrets and Meitapo's own data are never reachable.
 - System prompts for small models: short, action-oriented, name the reply
   language; nothing that changes mid-chat (it would break the prompt cache).
-- Guided Python projects are checked by `agent/smoke.py`, which runs in the
-  *project's* interpreter: standard library only (plus Flask when present), old
-  syntax, and it works on a temporary copy so the user's files and databases
-  never change.
+- Generated projects are checked the same way in every language, never per
+  framework: toolchain recipes are data (`catalog/toolchains.toml`: setup,
+  static check, missing-dependency patterns, start), and `agent/trial.py` starts
+  the program as its user would, in a temporary copy, and uses it from the
+  outside (pages, links, forms, OpenAPI). Exact facts for the model come from
+  `agent/facts.py`. Framework-specific code is a last resort, as an optional
+  accelerator on top of the general path.
 - Child processes are started via `engines/server.py`'s spawner thread so
   PR_SET_PDEATHSIG does not fire when a worker thread ends.
 - Model data lives in `src/meitapo/catalog/models.toml`, not in code. Model

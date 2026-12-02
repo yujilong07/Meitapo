@@ -1,0 +1,71 @@
+# How Meitapo sets up, checks and starts a project, per toolchain. Data, not code:
+# supporting another language is another entry here.
+#
+# detect    file patterns (relative to the project folder, `*` crosses folders) that
+#           mark the toolchain; entries are tried in order, so specific ones go first
+# manifest  the dependency list; `setup` runs when it exists and whenever it changes
+# setup     installs the dependencies
+# check     a fast static check (compile, type-check) run before the program; none for
+#           Python, whose files Meitapo already parses as it writes them
+# install   installs one missing package: {package}
+# missing   patterns of "a dependency is not installed" errors; group 1 is its name
+# packages  import name -> package name, where they differ
+# bin       a folder of the project's own executables; commands whose first word is
+#           found there run from it (so `uvicorn`, `pip`, `python` use the project's)
+# start     how to start the program when the plan gives no usable command; {port}
+# kind      what the program is when the plan does not say: server, program, library
+#
+# In commands, {python} is the project's interpreter when it has one, else python3.
+
+[[toolchain]]
+id = "python"
+detect = ["requirements.txt", "pyproject.toml", "*.py"]
+manifest = "requirements.txt"
+setup = "python3 -m venv .venv && .venv/bin/python -m pip install --quiet -r requirements.txt"
+install = "python3 -m venv .venv && .venv/bin/python -m pip install --quiet {package}"
+missing = ["No module named '?([\\w.]+)'?"]
+bin = ".venv/bin"
+
+[toolchain.packages]
+flask_sqlalchemy = "Flask-SQLAlchemy"
+flask_login = "Flask-Login"
+flask_wtf = "Flask-WTF"
+yaml = "PyYAML"
+cv2 = "opencv-python"
+PIL = "Pillow"
+sklearn = "scikit-learn"
+bs4 = "beautifulsoup4"
+dotenv = "python-dotenv"
+jwt = "PyJWT"
+multipart = "python-multipart"
+jose = "python-jose"
+dateutil = "python-dateutil"
+
+[[toolchain]]
+id = "node"
+detect = ["package.json", "*.js", "*.mjs", "*.cjs", "*.ts"]
+manifest = "package.json"
+setup = "npm install --no-audit --no-fund --loglevel=error"
+install = "npm install --no-audit --no-fund --loglevel=error {package}"
+missing = ["Cannot find (?:module|package) '([^'./][^']*)'"]
+bin = "node_modules/.bin"
+
+[[toolchain]]
+id = "go"
+detect = ["go.mod", "*.go"]
+manifest = "go.mod"
+setup = "go mod tidy"
+check = "go vet ./..."
+
+[[toolchain]]
+id = "rust"
+detect = ["Cargo.toml"]
+manifest = "Cargo.toml"
+check = "cargo check --quiet"
+start = "cargo run --quiet"
+
+[[toolchain]]
+id = "web"
+detect = ["*.html"]
+start = "python3 -m http.server {port} --bind 127.0.0.1"
+kind = "server"

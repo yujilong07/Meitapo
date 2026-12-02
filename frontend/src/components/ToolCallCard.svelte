@@ -29,6 +29,7 @@
     write_file: Pencil,
     edit_file: Pencil,
     run_command: SquareTerminal,
+    trial_run: Play,
   };
   const Icon = $derived(icons[call.name as keyof typeof icons] ?? FileText);
   const awaiting = $derived(call.status === "awaiting");
