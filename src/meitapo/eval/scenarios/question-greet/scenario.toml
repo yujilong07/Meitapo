@@ -1,0 +1,5 @@
+title = "Answer a question about code by reading it (nothing to change)"
+request = "Що поверне greet(\"Оля\") з файлу {folder}/app.py? Відповідь одним рядком."
+expect = "answer"
+answer = "Привіт, Оля!"
+protected = ["app.py"]

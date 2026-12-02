@@ -1,0 +1,79 @@
+"""A scripted model for agent tests: it answers with prepared replies, in order.
+
+Steps of the agent loop are streamed (SSE); the guided flow's narrow questions (plan,
+file, diagnosis) are plain JSON completions. `run_task` runs one request through a real
+ChatService with every request approved and returns the chat and what the model was sent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterable
+from pathlib import Path
+
+import httpx
+
+from meitapo.agent.changes import ChangeLog
+from meitapo.agent.workspace import Policy, Workspace
+from meitapo.app.chat import Chat, ChatService
+from meitapo.app.events import EventBus
+
+
+def sse(*deltas: dict) -> bytes:
+    lines = [f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n" for d in deltas]
+    return ("".join(lines) + "data: [DONE]\n\n").encode()
+
+
+def call(name: str, arguments: dict | str) -> dict:
+    """A streamed tool call; `arguments` as a string is sent as is (for broken JSON)."""
+    raw = arguments if isinstance(arguments, str) else json.dumps(arguments)
+    return {"tool_calls": [{"index": 0, "id": "call1", "function": {"name": name, "arguments": raw}}]}
+
+
+def words(text: str) -> bytes:
+    return sse({"content": text})
+
+
+class Model:
+    def __init__(self, steps: Iterable[bytes], guided: Iterable[str] = ()) -> None:
+        self.steps, self.guided = list(steps), list(guided)
+        self.requests: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append(body)
+        if body.get("stream"):
+            return httpx.Response(200, content=self.steps.pop(0))
+        return httpx.Response(200, json={"choices": [{"message": {"content": self.guided.pop(0)}}]})
+
+    @property
+    def stepped(self) -> list[dict]:
+        """The agent loop's requests (streamed), in order."""
+        return [r for r in self.requests if r.get("stream")]
+
+
+def run_task(
+    home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str] = (),
+    trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
+) -> tuple[Chat, Model]:  # fmt: skip
+    model = Model(steps, guided)
+    policy = Policy(
+        home=home,
+        trusted=tuple(Workspace(path=str(home / p), access=a) for p, a in trusted),
+        private=(home / ".local" / "share" / "meitapo",),
+    )
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+        policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
+        auto_decide=lambda call: "approve",
+    )  # fmt: skip
+
+    async def scenario() -> Chat:
+        chat = service.create()
+        service.send(chat.id, request)
+        await asyncio.wait_for(service.wait(chat.id), 20)
+        return chat
+
+    return asyncio.run(scenario()), model

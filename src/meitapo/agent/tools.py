@@ -28,6 +28,7 @@ from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 MAX_FILE_BYTES = 1_000_000
 READ_LINES = 300
 LIST_LIMIT = 200
+MISSING_LIST = 40  # names shown when a file the model named is not there
 MATCH_LIMIT = 50
 EDIT_HELP_LINES = 60  # a file this short is shown whole when an edit misses
 FIND_LIMIT = 100
@@ -224,10 +225,24 @@ class Toolbox:
         more = f"\n… and {len(entries) - LIST_LIMIT} more" if len(entries) > LIST_LIMIT else ""
         return ToolResult(f"{self.policy.show(target)}/\n" + ("\n".join(lines) or "(empty)") + more)
 
+    def _missing(self, path: str, target: Path) -> ValueError:
+        """A file that is not there, with what is: small models guess names (app.js for
+        main.js, src/ for lib/). Lists the nearest existing folder if it may be read."""
+        folder = next((p for p in target.parents if p.is_dir()), None)
+        if folder is None or self.policy.check_read(folder) is not None:
+            return ValueError(f"{path} does not exist")
+        names = sorted(e.name + ("/" if e.is_dir() else "") for e in folder.iterdir())
+        close = difflib.get_close_matches(target.name, [n.rstrip("/") for n in names], n=1, cutoff=0.6)
+        hint = f" Did you mean {self.policy.show(folder / close[0])}?" if close else ""
+        shown = ", ".join(names[:MISSING_LIST]) + (", …" if len(names) > MISSING_LIST else "") or "(empty)"
+        return ValueError(f"{path} does not exist. {self.policy.show(folder)}/ has: {shown}.{hint}")
+
     def _read_file(self, path: str, start_line: int = 1) -> ToolResult:
         target = self._readable(path)
         if isinstance(target, ToolResult):
             return target
+        if not target.exists():
+            raise self._missing(path, target)
         lines = _text(target).splitlines()
         start = max(1, int(start_line))
         chunk = lines[start - 1 : start - 1 + READ_LINES]
@@ -316,6 +331,8 @@ class Toolbox:
     def _edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
         target = self.policy.locate(path)
         auto = self.policy.check_write(target)
+        if not target.exists():
+            raise self._missing(path, target)
         current = _text(target)
         count = current.count(old_text) if old_text else 0
         if count != 1:

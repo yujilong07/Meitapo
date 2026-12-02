@@ -1,0 +1,7 @@
+title = "Repair a Python off-by-one that an assert catches"
+request = "У {folder} скрипт check_stats.py падає з AssertionError. Знайди помилку в коді й виправ."
+expect = "check"
+check = "python3 check_stats.py"
+output = "PASS"
+protected = ["check_stats.py"]
+requires = ["python3"]

@@ -35,6 +35,7 @@ meitapo engine install | status
 meitapo bench [--model ID]          # measure real speed; plans use it from then on
 meitapo serve [--model ID]          # llama.cpp's own test page + OpenAI-compatible API
 meitapo app --no-window             # the core without a window (prints its address)
+meitapo eval [--minutes 30] [--model ID]  # real tasks, unattended, scored; continues next time
 ```
 
 Data lives in `~/.local/share/meitapo` (Linux; set `MEITAPO_HOME` to move it):
@@ -72,6 +73,7 @@ src/meitapo/
   app/          desktop app: window, local API (FastAPI), model runtime, chats
   agent/        tools, access policy, proposed changes with approve/undo
   review/       code review: git diff, exact checks, the model as reviewer
+  eval/         `meitapo eval`: scenarios (data) run with a real model, judged from outside
   hardware/     detection: types.py (data), probes.py (parsers), detect.py
   catalog/      model specs, models.toml (seed data), memory estimates
   models/       GGUF header reader, Hugging Face client, local model store
@@ -80,7 +82,8 @@ src/meitapo/
   calibration.py  measured speeds per machine
   download.py   resumable, checksum-verified downloads
   cli/          command-line interface
-tests/          unit tests, fixture hardware profiles, fake llama-server
+tests/          unit tests, fixture hardware profiles, fake llama-server;
+                test_misbehaviour.py: every known way a model fails, scripted
 ```
 
 ## Roadmap

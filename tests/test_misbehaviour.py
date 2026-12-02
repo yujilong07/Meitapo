@@ -1,0 +1,184 @@
+"""What small models do wrong, and what Meitapo does about it: one test per misbehaviour.
+
+Every entry was seen with a real model (or is its obvious sibling). The model here is
+scripted to misbehave exactly that way; the test pins Meitapo's answer to it. When an
+evaluation run (`meitapo eval`) shows a new way to fail, it gets a test here, so it can
+never come back unnoticed. No real model and no network: the whole file runs in seconds.
+
+    misbehaviour                                    Meitapo
+    ----------------------------------------------  ---------------------------------------------
+    asks the user before looking at anything       opens what the request names; sends it back
+    asks the user right after a failed step        sends it back to correct the step
+    calls a repair done without doing anything     sends it back once: run, read, fix
+    repeats the same step                          does not run it again; it must report or ask
+    fails step after step                          after MAX_FAILURES: report or ask
+    never finishes                                 at the step limit: report or ask
+    edits the wrong file                           names the file the text is really in
+    reads a file that is not there                 lists what is there, suggests the close name
+    "fixes" with a change that changes nothing     not applied; the model debugs with its tools
+    leaks <think> tags                             cut from the answer
+    sends broken JSON arguments                    the error goes back; the task goes on
+    calls a tool that does not exist               the error goes back; the task goes on
+    ends saying nothing                            marked, so the UI never shows a blank
+    re-runs a check after a fix (not a misdeed)    allowed: the files changed in between
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from scripted import call, run_task, sse, words
+
+from meitapo.app import chat as chat_module
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    (home / "project" / "src").mkdir(parents=True)
+    (home / "project" / "src" / "app.py").write_text("def hello():\n    return 'hi'\n")
+    (home / "project" / "src" / "app.h").write_text("int hello(void);\n")
+    (home / "project" / "notes.txt").write_text("buy milk\ncall mom\n")
+    (home / "project" / ".git").mkdir()
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    return home
+
+
+def kinds(chat, kind: str) -> list[str]:
+    return [m.detail.get("reason", "") for m in chat.messages if m.kind == kind]
+
+
+def test_asks_before_looking(home: Path, tmp_path: Path):
+    lazy = call("ask_user", {"question": "Як перевірити програму?"})
+    chat, model = run_task(
+        home, tmp_path, "що лежить у ~/project?", [sse(lazy), sse(call("answer", {})), words("Там src/ і notes.txt.")]
+    )
+    opened = chat.messages[1].tool_calls[0]
+    assert (opened.name, opened.status) == ("list_dir", "done")  # before the model's first step
+    assert "notes.txt" in model.stepped[0]["messages"][-1]["content"]  # so it starts from what is there
+    assert kinds(chat, "push") == ["look_first"]
+    assert not any(m.kind == "question" for m in chat.messages)
+    assert chat.messages[-1].content == "Там src/ і notes.txt."
+
+
+def test_asks_right_after_a_failed_step(home: Path, tmp_path: Path):
+    miss = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy eggs", "new_text": "x"})
+    vague = call("ask_user", {"question": "Вибір: 1. Ви 2. Код", "options": ["Ви", "Код"]})
+    chat, _ = run_task(
+        home, tmp_path, "що в проекті?", [sse(miss), sse(vague), sse(call("answer", {})), words("Рядка немає.")]
+    )
+    assert kinds(chat, "push") == ["after_failure"]
+    assert not any(m.kind == "question" for m in chat.messages)
+
+
+def test_calls_a_repair_done_without_doing_anything(home: Path, tmp_path: Path):
+    done = call("answer", {})
+    chat, model = run_task(home, tmp_path, "виправ помилку в програмі", [sse(done), sse(done), words("Не вийшло.")])
+    assert kinds(chat, "push") == ["not_done"]  # once: the second time it may answer
+    assert model.stepped[-1]["tool_choice"] == "none"
+
+
+def test_repeats_the_same_step(home: Path, tmp_path: Path):
+    look = call("list_dir", {"path": "~/project"})
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(look), sse(look), sse(look), words("Там src/.")])
+    repeated = chat.messages[2].tool_calls[0]
+    assert (repeated.status, repeated.output) == ("error", "Already done above, with the result shown there.")
+    assert kinds(chat, "stuck") == ["repeat"]
+    assert "the same step was tried again" in model.stepped[2]["messages"][-1]["content"]
+    assert model.stepped[3]["tool_choice"] == "none"  # the last move: words
+    assert chat.messages[-1].content == "Там src/."
+
+
+def test_fails_step_after_step(home: Path, tmp_path: Path):
+    misses = [sse(call("read_file", {"path": f"~/project/nope{i}.txt"})) for i in range(chat_module.MAX_FAILURES)]
+    chat, model = run_task(home, tmp_path, "що в проекті?", [*misses, sse(call("answer", {})), words("Файлів немає.")])
+    assert kinds(chat, "stuck") == ["failures"]
+    assert chat.messages[-1].content == "Файлів немає."
+
+
+def test_never_finishes(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(chat_module, "MAX_STEPS", 4)
+    reads = [sse(call("read_file", {"path": path})) for path in ("~/project/notes.txt", "~/project/src/app.py")]
+    chat, model = run_task(
+        home, tmp_path, "що в проекті?",
+        [*reads, sse(call("list_dir", {"path": "~/project"})), sse(call("answer", {})), words("Підсумок.")],
+    )  # fmt: skip
+    assert kinds(chat, "stuck") == ["step_limit"]
+    assert model.stepped[-1]["tool_choice"] == "none"
+    assert chat.messages[-1].content == "Підсумок."
+
+
+def test_edits_the_wrong_file(home: Path, tmp_path: Path):
+    wrong = call("edit_file", {"path": "~/project/src/app.h", "old_text": "def hello():", "new_text": "def hi():"})
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(wrong), sse(call("answer", {})), words("Ок.")])
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert "That text is in ~/project/src/app.py (line 1)" in told
+
+
+def test_reads_a_file_that_is_not_there(home: Path, tmp_path: Path):
+    guess = call("read_file", {"path": "~/project/src/apps.py"})
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(guess), sse(call("answer", {})), words("Ок.")])
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert "~/project/src/ has: app.h, app.py" in told and "Did you mean ~/project/src/app.py?" in told
+
+
+def test_fixes_with_a_change_that_changes_nothing(home: Path, tmp_path: Path):
+    program = "import sys\nsys.exit('boom')\n"
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{sys.executable} main.py", "kind": "program"}  # fmt: skip
+    same = {"cause": "It exits with boom.", "action": "edit_file", "path": "main.py", "old": "",
+            "new": program, "content": "", "command": ""}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Програма завершується з помилкою boom.")],
+        guided=[json.dumps(plan), program, json.dumps(same)],
+    )  # fmt: skip
+    diagnosis = next(m for m in chat.messages if m.kind == "diagnosis")
+    assert diagnosis.detail["action"] == "edit_file" and diagnosis.detail["outcome"] == "no_change"
+    assert "boom" in diagnosis.detail["error"] and diagnosis.detail["command"].endswith("main.py")
+    assert kinds(chat, "handoff") == ["no_change"]
+    handoff = next(m for m in chat.messages if m.kind == "handoff")
+    assert model.stepped[0]["messages"][-1]["content"] == handoff.content and "boom" in handoff.content
+    assert chat.messages[-1].content == "Програма завершується з помилкою boom."
+
+
+def test_leaks_think_tags(home: Path, tmp_path: Path):
+    chat, _ = run_task(home, tmp_path, "привіт", [words("Готово.</think>\n\n")])
+    assert chat.messages[-1].content == "Готово."
+
+
+def test_sends_broken_json_arguments(home: Path, tmp_path: Path):
+    broken = call("read_file", '{"path": "~/project/notes.txt"')
+    chat, model = run_task(home, tmp_path, "що в нотатках?", [sse(broken), sse(call("answer", {})), words("Ок.")])
+    failed = chat.messages[1].tool_calls[0]
+    assert failed.status == "error" and failed.output.startswith("Error:")
+    assert len(model.stepped) == 3  # it went on
+
+
+def test_calls_a_tool_that_does_not_exist(home: Path, tmp_path: Path):
+    chat, model = run_task(
+        home, tmp_path, "що в проекті?", [sse(call("open_browser", {})), sse(call("answer", {})), words("Ок.")]
+    )
+    failed = chat.messages[1].tool_calls[0]
+    assert failed.status == "error" and "unknown tool" in failed.output
+    assert chat.messages[-1].content == "Ок."
+
+
+def test_ends_saying_nothing(home: Path, tmp_path: Path):
+    chat, _ = run_task(home, tmp_path, "що в проекті?", [sse(call("answer", {})), words("")])
+    assert chat.messages[-1].kind == "no_answer"
+
+
+def test_re_running_a_check_after_a_fix_is_not_a_repeat(home: Path, tmp_path: Path):
+    check = call("read_file", {"path": "~/project/notes.txt"})
+    fix = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy milk", "new_text": "buy bread"})
+    chat, _ = run_task(
+        home, tmp_path, "що в проекті?", [sse(check), sse(fix), sse(check), sse(call("answer", {})), words("Готово.")]
+    )
+    calls = [c for m in chat.messages for c in m.tool_calls]
+    assert [c.status for c in calls] == ["done", "done", "done"]
+    assert "buy bread" in calls[2].output  # the second read sees the fix
+    assert kinds(chat, "stuck") == []

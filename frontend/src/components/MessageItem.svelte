@@ -127,6 +127,10 @@
         <ToolCallCard {call} />
       {/each}
 
+      {#if message.kind === "no_answer"}
+        <div class="meta">{t("message.no_answer")}</div>
+      {/if}
+
       {#if message.status === "error"}
         <div class="error"><CircleAlert size={15} /> {message.error}</div>
       {:else if message.repeat}

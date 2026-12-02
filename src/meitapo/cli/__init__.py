@@ -7,7 +7,7 @@ import sys
 
 import httpx
 
-from meitapo.cli import app_cmd, engine_cmd, models_cmd, plan_cmd
+from meitapo.cli import app_cmd, engine_cmd, eval_cmd, models_cmd, plan_cmd
 from meitapo.cli.common import CliError
 
 
@@ -18,6 +18,7 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.register(commands)
     models_cmd.register(commands)
     engine_cmd.register(commands)
+    eval_cmd.register(commands)
 
     args = parser.parse_args(argv)
     # Print each line as it happens even when piped to a log or another program.

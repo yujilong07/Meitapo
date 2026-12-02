@@ -1,0 +1,7 @@
+title = "Repair a wrong import inside a Python package"
+request = "Запускаю python3 main.py у {folder} і отримую помилку імпорту. Виправ."
+expect = "check"
+check = "python3 main.py"
+output = "total 55"
+protected = ["main.py"]
+requires = ["python3"]

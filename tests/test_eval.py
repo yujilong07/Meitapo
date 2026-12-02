@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import asyncio
+import shutil
+from pathlib import Path
+
+import httpx
+import pytest
+from scripted import Model, call, sse, words
+
+from meitapo.app.chat import AccessView, Chat, CommandView, Message, ToolCall
+from meitapo.eval.runner import Rounds, confined, judge, prepare, report, run_check, run_scenario
+from meitapo.eval.scenarios import load_scenarios
+
+SCENARIOS = load_scenarios()
+CHECKED = [s for s in SCENARIOS if s.expect == "check"]
+
+
+def test_scenarios_are_well_formed():
+    assert len({s.id for s in SCENARIOS}) == len(SCENARIOS) >= 8
+    for scenario in SCENARIOS:
+        assert (scenario.folder / "project").is_dir(), scenario.id
+        if scenario.expect == "check":
+            assert scenario.check and (scenario.folder / "fixed").is_dir(), scenario.id
+        if scenario.expect == "answer":
+            assert scenario.answer, scenario.id
+        for path in scenario.protected:
+            assert (scenario.folder / "project" / path).is_file(), (scenario.id, path)
+
+
+@pytest.mark.parametrize("scenario", CHECKED, ids=[s.id for s in CHECKED])
+def test_every_scenario_fails_as_given_and_passes_with_its_solution(scenario, tmp_path: Path):
+    """A scenario that passes untouched measures nothing; one its reference cannot pass is unfair."""
+    if scenario.missing():
+        pytest.skip(f"needs {', '.join(scenario.missing())}")
+    workdir = prepare(scenario, tmp_path)
+    assert not run_check(scenario, workdir)[0]
+    shutil.copytree(scenario.folder / "fixed", workdir, dirs_exist_ok=True)
+    passed, line = run_check(scenario, workdir)
+    assert passed, line
+
+
+def test_an_unattended_run_stays_in_its_folder(tmp_path: Path):
+    workdir = tmp_path / "work"
+    decide = confined(workdir, "~/.cache/meitapo-eval/x")
+
+    def command(text: str, cwd: str = "~/.cache/meitapo-eval/x") -> ToolCall:
+        return ToolCall(id="1", name="run_command", arguments="{}", command=CommandView(command=text, cwd=cwd))
+
+    assert decide(command("make test 2>&1 > /dev/null")) == "approve"
+    assert decide(command(f"cat {workdir}/main.c")) == "approve"
+    assert decide(command("cat ~/.cache/meitapo-eval/x/a.txt")) == "approve"
+    assert decide(command("rm -rf ~/Documents")) == "reject"
+    assert decide(command("cat ../../secret")) == "reject"
+    assert decide(command("sudo make install")) == "reject"
+    assert decide(command("make", cwd="~/elsewhere")) == "reject"
+    access = ToolCall(id="2", name="read_file", arguments="{}", access=AccessView(folder="~/Documents", allow_always=True))
+    assert decide(access) == "reject"
+
+
+def test_judging_looks_only_at_the_outcome(tmp_path: Path):
+    by_id = {s.id: s for s in SCENARIOS}
+    vague, question = by_id["ask-vague"], by_id["question-greet"]
+    asked = Chat(messages=[Message(role="assistant", kind="question", content="Яку програму?")])
+    assert judge(vague, asked, prepare(vague, tmp_path))[0]
+    assert not judge(vague, Chat(messages=[Message(role="assistant", content="Ось програма")]), tmp_path)[0]
+    right = Chat(messages=[Message(role="assistant", content="Поверне «Привіт, Оля!»")])
+    workdir = prepare(question, tmp_path)
+    assert judge(question, right, workdir) == (True, "answered: Поверне «Привіт, Оля!»")
+    (workdir / "app.py").write_text("def greet(name):\n    return 'Привіт, Оля!'\n")  # "fixed" the code instead
+    assert judge(question, right, workdir) == (False, "changed files it had to leave alone: app.py")
+
+
+def test_a_scenario_runs_through_the_app_and_is_scored(tmp_path: Path):
+    scenario = next(s for s in SCENARIOS if s.id == "question-greet")
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    model = Model([sse(call("answer", {})), words("Поверне «Привіт, Оля!».")])
+
+    result = asyncio.run(run_scenario(
+        scenario, "http://model", chats=tmp_path / "chats", root=home / ".cache" / "meitapo-eval", home=home,
+        model="scripted", client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+    ))  # fmt: skip
+    assert result.passed and result.verdict.startswith("answered:")
+    assert "~/.cache/meitapo-eval/question-greet/app.py" in model.stepped[0]["messages"][1]["content"]
+    assert result.signals.calls == 1  # the app opened the file the request names
+    assert Path(result.chat).is_file()
+
+    rounds = Rounds(tmp_path / "rounds")
+    current = rounds.current()
+    Rounds.add(current, result)
+    assert rounds.current() == current and Rounds.results(current) == [result]
+    table = report(Rounds.results(current), SCENARIOS)
+    assert "✓  question-greet" in table and f"1 of 1 passed ({len(SCENARIOS) - 1} not run yet)" in table

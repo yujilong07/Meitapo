@@ -92,7 +92,7 @@ def run_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _target(args: argparse.Namespace) -> tuple[InstalledModel, Assignment]:
+def resolve_target(args: argparse.Namespace) -> tuple[InstalledModel, Assignment]:
     store = ModelStore()
     catalog = full_catalog(store)
     profile = load_profile(None)
@@ -130,7 +130,7 @@ def run_serve(args: argparse.Namespace) -> int:
     engine = installed_engine()
     if engine is None:
         raise CliError("llama.cpp is not installed. Run: meitapo engine install")
-    model, assignment = _target(args)
+    model, assignment = resolve_target(args)
     port = args.port if port_is_free(args.port, args.host) else free_port(args.host)
     profile = load_profile(None)
     command = server_command(
@@ -165,7 +165,7 @@ def run_bench(args: argparse.Namespace) -> int:
     engine = installed_engine()
     if engine is None:
         raise CliError("llama.cpp is not installed. Run: meitapo engine install")
-    model, assignment = _target(args)
+    model, assignment = resolve_target(args)
     profile = load_profile(None)
     spec = full_catalog(ModelStore()).get(assignment.model_id)
     port = free_port()

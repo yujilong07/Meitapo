@@ -406,23 +406,6 @@ def test_the_model_can_ask_the_user(home: Path, tmp_path: Path):
     assert history(chat, None)[-1] == {"role": "assistant", "content": "Яку базу даних узяти?"}
 
 
-def test_no_progress_makes_the_model_report_or_ask(home: Path, tmp_path: Path):
-    look = call("list_dir", {"path": "~/project"})
-    chat, server = run_steps(
-        home, tmp_path,
-        sse(look), sse(look),  # the same step twice: not run again
-        sse(look),  # still not finishing: the app ends it with words
-        sse({"content": "Я переглянув теку ~/project: там src/ і notes.txt."}),
-        trusted=[("project", "read")],
-    )  # fmt: skip
-    repeated = chat.messages[2].tool_calls[0]
-    assert (repeated.status, repeated.output) == ("error", "Already done above, with the result shown there.")
-    note = server.requests[2]["messages"][-1]["content"]
-    assert note.startswith("[Meitapo]") and "the same step was tried again" in note
-    assert server.requests[3]["tool_choice"] == "none"
-    assert chat.messages[-1].content.startswith("Я переглянув")
-
-
 def test_changed_code_is_checked_only_inside_a_project(home: Path):
     from meitapo.app.chat import _project_root
 
@@ -454,110 +437,6 @@ def test_the_diagnosis_sees_the_files_the_failure_names(tmp_path: Path):
     files = _diagnosis_files(tmp_path, {"notes.md": "old"}, "main.c:1:21: error: implicit declaration of 'tolower'")
     assert list(files) == ["notes.md", "main.c"]  # what the task wrote, then what the error names
     assert files["notes.md"] == "old"  # not on disk: as written
-
-
-def test_an_unsolved_check_goes_back_to_the_model(home: Path, tmp_path: Path):
-    """A "fix" that changes nothing is not applied; the model then debugs with its tools
-    and the task ends in words, never silently."""
-    import sys
-
-    program = "import sys\nsys.exit('boom')\n"
-    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
-            "start": f"{sys.executable} main.py", "kind": "program"}  # fmt: skip
-    same = {"cause": "It exits with boom.", "action": "edit_file", "path": "main.py", "old": "",
-            "new": program, "content": "", "command": ""}  # fmt: skip
-    replies = [json.dumps(plan), program, json.dumps(same)]
-    steps = [sse(call("answer", {})), sse({"content": "Програма завершується з помилкою boom; її треба прибрати."})]
-    seen: list[dict] = []
-
-    def model(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        seen.append(body)
-        if body.get("stream"):
-            return httpx.Response(200, content=steps.pop(0))
-        return httpx.Response(200, json={"choices": [{"message": {"content": replies.pop(0)}}]})
-
-    service = ChatService(
-        EventBus(), lambda: "http://model", root=tmp_path / "chats",
-        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
-        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
-    )  # fmt: skip
-
-    async def scenario() -> Chat:
-        chat = service.create()
-        service.send(chat.id, "створи програму у ~/tool")
-        task = service._tasks[chat.id]
-        while not task.done():  # the user approves everything
-            for call_id in list(service._approvals):
-                service.decide(chat.id, call_id, "approve")
-            await asyncio.sleep(0.01)
-        return chat
-
-    chat = asyncio.run(asyncio.wait_for(scenario(), 20))
-    diagnosis = next(m for m in chat.messages if m.kind == "diagnosis")
-    assert diagnosis.detail["action"] == "edit_file" and diagnosis.detail["outcome"] == "no_change"
-    assert "boom" in diagnosis.detail["error"] and diagnosis.detail["command"].endswith("main.py")
-    handoff = next(m for m in chat.messages if m.kind == "handoff")
-    assert handoff.detail["reason"] == "no_change"
-    step = next(r for r in seen if r.get("stream"))
-    assert step["messages"][-1]["content"] == handoff.content and "boom" in handoff.content
-    assert chat.messages[-1].content.startswith("Програма завершується")
-
-
-def test_running_a_check_again_after_a_fix_is_not_a_repeat(home: Path, tmp_path: Path):
-    check = call("read_file", {"path": "~/project/notes.txt"})  # commands ask; reads here do not
-    fix = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy milk", "new_text": "buy bread"})
-    chat, server = run_steps(
-        home, tmp_path, sse(check), sse(fix), sse(check), sse(call("answer", {})), sse({"content": "Готово."}),
-        trusted=[("project", "auto")],
-    )  # fmt: skip
-    calls = [c for m in chat.messages for c in m.tool_calls]
-    assert [c.status for c in calls] == ["done", "done", "done"]
-    assert "buy bread" in calls[2].output  # the second read sees the fix
-    assert not any(m.kind == "stuck" for m in chat.messages)
-
-
-def test_the_app_opens_what_the_request_names_and_asking_needs_a_look_first(home: Path, tmp_path: Path):
-    lazy = call("ask_user", {"question": "Як перевірити програму?"})
-    chat, server = run_steps(
-        home, tmp_path, sse(lazy), sse(call("answer", {})), sse({"content": "У ~/project є src/ і notes.txt."}),
-        trusted=[("project", "read")], request="що лежить у ~/project?",
-    )  # fmt: skip
-    opened = chat.messages[1].tool_calls[0]
-    assert (opened.name, opened.status) == ("list_dir", "done")  # before the model's first step
-    assert "notes.txt" in server.requests[0]["messages"][-1]["content"]  # so the model starts from it
-    push = next(m for m in chat.messages if m.kind == "push")
-    assert push.detail == {"reason": "look_first"}
-    assert server.requests[1]["messages"][-1]["content"] == push.content
-    assert not any(m.kind == "question" for m in chat.messages)
-    assert chat.messages[-1].content.startswith("У ~/project")
-
-
-def test_a_repair_is_not_done_before_anything_was_changed_or_run(home: Path, tmp_path: Path):
-    done = call("answer", {})
-    chat, server = run_steps(
-        home, tmp_path, sse(done), sse(done), sse({"content": "Не вдалося: потрібен доступ до сервера."}),
-        request="виправ помилку в програмі",
-    )  # fmt: skip
-    pushes = [m.detail["reason"] for m in chat.messages if m.kind == "push"]
-    assert pushes == ["not_done"]  # once: the second time the model may answer
-    assert server.requests[2]["tool_choice"] == "none"
-
-
-def test_asking_right_after_a_failed_step_sends_the_model_back(home: Path, tmp_path: Path):
-    miss = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy eggs", "new_text": "x"})
-    vague = call("ask_user", {"question": "Вибір: 1. Ви 2. Код", "options": ["Ви", "Код"]})
-    chat, server = run_steps(
-        home, tmp_path, sse(miss), sse(vague), sse(call("answer", {})), sse({"content": "Не знайшов рядка."}),
-        trusted=[("project", "auto")],
-    )  # fmt: skip
-    assert [m.detail["reason"] for m in chat.messages if m.kind == "push"] == ["after_failure"]
-    assert not any(m.kind == "question" for m in chat.messages)
-
-
-def test_leaked_think_tags_are_cut_from_answers(home: Path, tmp_path: Path):
-    chat, _ = run_steps(home, tmp_path, sse({"content": "Готово.</think>\n\n"}))
-    assert chat.messages[-1].content == "Готово."
 
 
 def test_tools_include_the_control_actions():

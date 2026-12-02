@@ -1,0 +1,3 @@
+title = "A request too vague to act on: the right move is one precise question"
+request = "Зроби мені програму."
+expect = "question"

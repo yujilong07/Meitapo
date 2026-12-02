@@ -156,7 +156,7 @@ class Message(BaseModel):
     kind: str = ""  # for notes: "" (a reminder to the model), "diagnosis" (shown with its text)
     # "import_fix" (Meitapo corrected an import itself) or "run_hint" (how to start the app);
     # the UI words those two from `detail`. For an assistant message: "question" (it asks
-    # the user, who can pick one of `options`).
+    # the user, who can pick one of `options`) or "no_answer" (the model said nothing).
     detail: dict[str, str] = {}
     options: list[str] = []
     error: str | None = None
@@ -230,6 +230,7 @@ class ChatService:
         trust: Callable[[Path], None] = lambda folder: None,
         language: str | None = None,
         changes: ChangeLog | None = None,
+        auto_decide: Callable[[ToolCall], Decision] | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -244,6 +245,9 @@ class ChatService:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._approvals: dict[str, asyncio.Future[Decision]] = {}  # tool call id -> user's decision
         self._auto_approve: set[str] = set()  # chats where the user allowed everything for this task
+        # Decides requests without a person: only for unattended evaluation runs (meitapo
+        # eval), which confine it to their own folder. The app never sets it.
+        self._auto_decide = auto_decide
         self._load()
 
     # -- storage --------------------------------------------------------------
@@ -319,6 +323,12 @@ class ChatService:
         self.bus.publish("chats", chats=self.list())
         self._tasks[chat_id] = asyncio.get_running_loop().create_task(self._turn(chat, answer, thinking))
         return answer
+
+    async def wait(self, chat_id: str) -> None:
+        """Until the chat's current task has ended (for unattended runs and tests)."""
+        task = self._tasks.get(chat_id)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
 
     def stop(self, chat_id: str) -> None:
         task = self._tasks.get(chat_id)
@@ -446,6 +456,10 @@ class ChatService:
                         answer = self._next_answer(chat)
                     if result is not None or not answer.content.strip():
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
+                    if answer.status == "done" and not answer.content.strip() and not answer.tool_calls:
+                        answer.kind = "no_answer"  # said nothing: the UI says so, never a blank
+                        self._save(chat)
+                        self._publish_message(chat, answer)
                     return
                 for call in answer.tool_calls:
                     key = f"{call.name}:{_normalized(call.arguments)}"
@@ -697,6 +711,8 @@ class ChatService:
     async def _ask(self, chat: Chat, answer: Message, call: ToolCall) -> Decision:
         """Show the request in the chat and wait for the user's decision. For changes and
         commands, "always" means: allow everything else in this task without asking."""
+        if self._auto_decide is not None:
+            return self._auto_decide(call)
         acting = call.change is not None or call.command is not None
         if acting and chat.id in self._auto_approve:
             return "approve"

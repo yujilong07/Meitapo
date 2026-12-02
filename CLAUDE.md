@@ -61,6 +61,11 @@ Read README.md first (goal, layout, roadmap).
   machine; say which. On CPUs, generation slows sharply as context grows and
   prompt processing is the bottleneck (a 2017 laptop reads ~15 tok/s with a
   4B model), so agent designs must reuse the prompt cache.
+- Bugs are found in batches, not one report at a time. Each way a model misbehaves
+  gets a scripted test in `tests/test_misbehaviour.py` (the table at its top); each
+  kind of task gets a scenario under `src/meitapo/eval/scenarios/` (request, starting
+  files, an outside check, a reference solution). `meitapo eval` runs them with the
+  real model in bounded sittings; read its report, fix whole classes of failure.
 - Network code takes an `httpx.Client` so tests use `httpx.MockTransport`;
   tests never touch the network or need a real model (see
   `tests/fake_llama_server.py`).
@@ -75,4 +80,5 @@ npm --prefix frontend run check|build     # type-check / build the interface
 .venv/bin/meitapo models list|show|pull|import|rm
 .venv/bin/meitapo engine install|status
 .venv/bin/meitapo serve [--model ID] | bench [--model ID]
+.venv/bin/meitapo eval [--minutes 30] [--only IDS] [--new-round] [--report]
 ```
