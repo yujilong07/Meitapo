@@ -126,6 +126,7 @@ class Message(BaseModel):
     tool_calls: list[ToolCall] = []
     status: Literal["done", "streaming", "stopped", "error"] = "done"
     repeat: bool = False  # cut off: it copied an earlier answer; left out of the history
+    kind: str = ""  # for notes: "" (a reminder to the model) or "diagnosis" (shown with its text)
     error: str | None = None
     stats: Stats | None = None
     created: float = Field(default_factory=_now)
@@ -194,6 +195,7 @@ class ChatService:
         self._chats: dict[str, Chat] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._approvals: dict[str, asyncio.Future[Decision]] = {}  # tool call id -> user's decision
+        self._auto_approve: set[str] = set()  # chats where the user allowed everything for this task
         self._load()
 
     # -- storage --------------------------------------------------------------
@@ -343,6 +345,7 @@ class ChatService:
             if answer.status == "streaming":
                 answer.status = "stopped"  # _stream / _run_one recorded the rest
         finally:
+            self._auto_approve.discard(chat.id)  # "allow everything" lasts one task
             chat.updated = _now()
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
@@ -445,16 +448,23 @@ class ChatService:
         return replace(self._policy(), granted_once=frozenset(self._granted.get(chat_id, ())))
 
     async def _ask(self, chat: Chat, answer: Message, call: ToolCall) -> Decision:
-        """Show the request in the chat and wait for the user's decision."""
+        """Show the request in the chat and wait for the user's decision. For changes and
+        commands, "always" means: allow everything else in this task without asking."""
+        acting = call.change is not None or call.command is not None
+        if acting and chat.id in self._auto_approve:
+            return "approve"
         call.status = "awaiting"
         self._save(chat)
         self._publish_message(chat, answer)
         future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
         self._approvals[call.id] = future
         try:
-            return await future
+            decision = await future
         finally:
             self._approvals.pop(call.id, None)
+        if acting and decision == "always":
+            self._auto_approve.add(chat.id)
+        return decision
 
     def _finish(self, chat: Chat, answer: Message, call: ToolCall, status: str, output: str) -> None:
         call.status, call.output = status, output  # type: ignore[assignment]
@@ -480,7 +490,7 @@ class ChatService:
                 if content is not None:
                     written[file.path] = content
             if guided.check_command(plan):
-                await self._guided_check(chat, answer, client, base_url, plan, written)
+                answer = await self._guided_check(chat, answer, client, base_url, request, plan, written)
         answer.status = "done"
         self._save(chat)
         self._publish_message(chat, answer)
@@ -513,35 +523,64 @@ class ChatService:
         return content if call.status == "done" else None
 
     async def _guided_check(
-        self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str,
+        self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
         plan: guided.Plan, written: dict[str, str],
-    ) -> None:  # fmt: skip
-        """Run the plan's check; on failure set up packages or repair the file it points to,
-        then run again — at most REPAIRS rounds."""
+    ) -> Message:  # fmt: skip
+        """Run the check; when it fails, debug: a missing package gets a .venv set up once,
+        anything else goes to the model, which states the cause and picks one action (edit a
+        file or run any command). Check again until it passes, the same error repeats, or
+        FIX_ROUNDS run out. Returns the message the last steps went into."""
+        policy = self._policy_for(chat.id)
+        assert policy is not None
         folder = plan.folder or "~"
-        command = guided.check_command(plan)
-        for _ in range(guided.REPAIRS + 1):
+        root = policy.locate(folder)
+        seen: set[str] = set()
+        set_up = False
+        for round_ in range(guided.FIX_ROUNDS + 1):
+            command = guided.check_command(plan)
+            if (root / ".venv" / "bin" / "python").exists():
+                command = guided.in_venv(command)
             run = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
             if run.status != "error" or run.command is None or run.command.status != "done":
-                return  # passed, rejected or timed out: nothing to fix automatically
-            found = guided.diagnose(run.command.output, plan)
-            if found.missing_module:
-                setup = await self._tool(
+                return answer  # passed, rejected or timed out
+            output = run.command.output
+            signature = guided.error_signature(output)
+            if signature in seen or round_ == guided.FIX_ROUNDS:
+                return answer  # no progress, or out of rounds: the user takes it from here
+            seen.add(signature)
+            found = guided.diagnose(output, plan)
+            if found.missing_module and not set_up:
+                set_up = True
+                await self._tool(
                     chat, answer, "run_command",
-                    command=guided.setup_command(found.missing_module, "requirements.txt" in written), cwd=folder,
+                    command=guided.setup_command(found.missing_module, (root / "requirements.txt").exists()), cwd=folder,
                 )  # fmt: skip
-                if setup.status != "done":
-                    return
-                command = guided.in_venv(command)
-            elif found.file is not None and found.file.path in written:
-                fixed = await guided.repair_file(client, base_url, found.file, written[found.file.path], found.error)
-                path = guided.target_path(plan, found.file)
-                call = await self._tool(chat, answer, "write_file", path=path, content=fixed)
-                if call.status != "done":
-                    return
-                written[found.file.path] = fixed
+                continue  # whatever the setup printed, the next check tells
+            files = {path: content for path, content in written.items()}
+            try:
+                remedy = await guided.think_fix(client, base_url, request, command, output, files, self._language)
+            except guided.GuidedError:
+                return answer
+            if remedy.cause:
+                # The diagnosis shows between the failed check and the fix: the steps after it
+                # go into a new message.
+                answer.status = "done"
+                self._publish_message(chat, answer)
+                chat.messages.append(Message(role="note", kind="diagnosis", content=remedy.cause))
+                answer = Message(role="assistant", status="streaming")
+                chat.messages.append(answer)
+                self._touch(chat)
+            if remedy.action == "edit_file" and remedy.path and remedy.content.strip():
+                path = remedy.path if remedy.path.startswith(("/", "~")) else f"{folder.rstrip('/')}/{remedy.path}"
+                content = guided.strip_fences(remedy.content, remedy.path)
+                call = await self._tool(chat, answer, "write_file", path=path, content=content)
+                if call.status == "done":
+                    written[remedy.path] = content
+            elif remedy.action == "run_command" and remedy.command:
+                await self._tool(chat, answer, "run_command", command=remedy.command, cwd=folder)
             else:
-                return
+                return answer  # the model gave up
+        return answer
 
     async def _run_tools(self, chat: Chat, answer: Message) -> None:
         for call in answer.tool_calls:

@@ -100,6 +100,7 @@ export interface Message {
   id: string;
   role: "user" | "assistant" | "note";
   repeat: boolean;
+  kind: string;
   content: string;
   reasoning: string;
   tool_calls: ToolCall[];

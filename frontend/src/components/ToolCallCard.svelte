@@ -134,6 +134,9 @@
       <button class="btn ghost small" disabled={busy} onclick={() => act(() => decide(call.id, "reject"))}>
         <X size={14} /> {t("tool.reject")}
       </button>
+      <button class="btn ghost small" title={t("tool.allow_all.hint")} disabled={busy} onclick={() => act(() => decide(call.id, "always"))}>
+        {t("tool.allow_all")}
+      </button>
       <button class="btn primary small" disabled={busy} onclick={() => act(() => decide(call.id, "approve"))}>
         {#if call.command}<Play size={14} /> {t("tool.run")}{:else}<Check size={14} /> {t("tool.approve")}{/if}
       </button>

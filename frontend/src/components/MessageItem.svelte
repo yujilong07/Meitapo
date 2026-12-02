@@ -36,7 +36,9 @@
   }
 </script>
 
-{#if message.role === "note"}
+{#if message.role === "note" && message.kind === "diagnosis"}
+  <div class="diagnosis"><strong>{t("message.diagnosis")}:</strong> {message.content}</div>
+{:else if message.role === "note"}
   <div class="note">{t("message.note")}</div>
 {:else if message.role === "user"}
   <div class="user">
@@ -103,6 +105,15 @@
     color: var(--faint);
     font-size: 12.5px;
     text-align: center;
+  }
+
+  .diagnosis {
+    margin-left: 42px;
+    padding: 9px 14px;
+    border-radius: var(--radius);
+    border-left: 3px solid var(--warn);
+    background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+    font-size: 13.5px;
   }
 
   .assistant.repeat .body > :not(.meta) {

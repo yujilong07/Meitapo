@@ -12,8 +12,9 @@ folder" requests:
          holds the files written so far (so imports and names agree)
       -> exact checks (syntax, classic mistakes) -> repair from the error, ≤ 2 times
       -> the user approves each file as a diff -> the check command
-      -> run-and-fix: a missing package -> set up .venv and install it;
-         a traceback in a written file -> repair that file; then run again
+      -> debug loop: the model reads the failure (command, output, the files
+         involved), states the cause, then edits a file or runs any command;
+         check again — until it passes, the same error repeats, or rounds run out
 
 No step sees the chat history, so earlier refusals cannot be copied.
 """
@@ -141,13 +142,22 @@ def strip_fences(text: str, path: str = "") -> str:
     """Keep only the file's content: models wrap it in ``` fences and often put the
     file's name on the first line (seen: "requirements.txt" inside requirements.txt)."""
     match = re.search(r"```[\w+.-]*\n(.*?)```", text, re.DOTALL)
-    body = (match.group(1) if match else text).strip("\n")
-    first, _, rest = body.partition("\n")
+    lines = (match.group(1) if match else text).strip("\n").splitlines()
     name = path.rsplit("/", 1)[-1]
-    label = first.strip().strip("#/<>!-* ").strip()
-    if name and (label == path or label == name or label.endswith("/" + name)):
-        body = rest.lstrip("\n")
-    return body + "\n"
+    # Leading junk: the file's name, separator lines ("====", "----"), blank lines.
+    while lines:
+        label = lines[0].strip().strip("#/<>!-* ").strip()
+        if not lines[0].strip() or _SEPARATOR.match(lines[0]) or (name and (label in (path, name) or label.endswith("/" + name))):
+            lines.pop(0)
+        else:
+            break
+    if name == "requirements.txt":
+        lines = [line for line in lines if not line.strip() or line.lstrip().startswith("#") or _REQUIREMENT.match(line.strip())]
+    return "\n".join(lines) + "\n"
+
+
+_SEPARATOR = re.compile(r"^\s*[=\-*#~_`]{3,}\s*$")
+_REQUIREMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[\w,\s-]+\])?\s*([<>=!~]=?\s*[\w.*+-]+\s*,?\s*)*(;.*)?$")
 
 
 WRITTEN_BUDGET = 6000  # characters of already-written files shown to the model
@@ -310,3 +320,100 @@ def check_command(plan: Plan) -> str:
         return ""
     names = ", ".join(repr(m) for m in modules)
     return f'python3 -c "import importlib, sys; sys.path.insert(0, \'.\'); [importlib.import_module(m) for m in ({names},)]; print(\'ok\')"'
+
+
+# -- the debug loop -------------------------------------------------------------------------
+
+FIX_ROUNDS = 4
+CONTEXT_BUDGET = 8000  # characters of project files shown when diagnosing
+
+FIX_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "cause": {"type": "string"},
+        "action": {"type": "string", "enum": ["edit_file", "run_command", "give_up"]},
+        "path": {"type": "string"},
+        "content": {"type": "string"},
+        "command": {"type": "string"},
+    },
+    "required": ["cause", "action", "path", "content", "command"],
+}
+
+
+@dataclass(frozen=True)
+class Remedy:
+    cause: str
+    action: str  # "edit_file" | "run_command" | "give_up"
+    path: str = ""
+    content: str = ""
+    command: str = ""
+
+
+def error_signature(output: str) -> str:
+    """The failure's last meaningful line, numbers blanked: the same error twice means no progress."""
+    lines = [line.strip() for line in output.strip().splitlines() if line.strip() and not line.startswith("[notice]")]
+    return re.sub(r"\d+", "#", lines[-1]) if lines else ""
+
+
+def evidence(output: str, files: dict[str, str]) -> str:
+    """Project files for the diagnosis: those the output mentions first, then the rest, within budget."""
+    named = [p for p in files if p.rsplit("/", 1)[-1] in output]
+    order = named + [p for p in files if p not in named]
+    parts, used = [], 0
+    for path in order:
+        content = files[path]
+        if used + len(content) > CONTEXT_BUDGET:
+            content = content[: max(0, CONTEXT_BUDGET - used)] + "\n[…]\n"
+        parts.append(f"--- {path} ---\n{content}")
+        used += len(content)
+        if used >= CONTEXT_BUDGET:
+            break
+    return "\n".join(parts)
+
+
+async def think_fix(
+    client: httpx.AsyncClient,
+    base_url: str,
+    request: str,
+    command: str,
+    output: str,
+    files: dict[str, str],
+    language: str | None,
+) -> Remedy:
+    """Ask the model to explain the failure and choose one action. `cause` comes first in
+    the answer on purpose: the model has to work out the problem before picking a fix."""
+    reply = f" Write `cause` in {language}." if language else ""
+    text = await _complete(
+        client,
+        base_url,
+        [
+            {
+                "role": "system",
+                "content": "You debug a small project. A check command failed. First write `cause`: what went "
+                "wrong and why, in one or two sentences. Then pick ONE action: edit_file (path relative to the "
+                "project folder, and the file's complete new content), run_command (any bash command run in the "
+                "project folder, e.g. creating a virtual environment or installing a package), or give_up if it "
+                "cannot be fixed from here. Use only real package names. The project's .venv, if it exists, is "
+                "used for the next check automatically." + reply,
+            },
+            {
+                "role": "user",
+                "content": f"Task: {request}\nCheck command: {command}\nOutput:\n{output[-3000:]}\n\n"
+                f"Project files:\n{evidence(output, files)}",
+            },
+        ],
+        max_tokens=3000,
+        schema=FIX_SCHEMA,
+    )
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise GuidedError("the diagnosis was not valid JSON") from None
+    action = data.get("action") if data.get("action") in ("edit_file", "run_command", "give_up") else "give_up"
+    return Remedy(
+        cause=str(data.get("cause", "")).strip(),
+        action=action,
+        path=str(data.get("path", "")).strip(),
+        content=str(data.get("content", "")),
+        command=str(data.get("command", "")).strip(),
+    )

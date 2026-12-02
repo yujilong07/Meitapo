@@ -513,3 +513,44 @@ def test_file_names_echoed_into_content_and_servers_as_checks():
     assert "flask run" not in command and "'models.review'" in command
     assert check_command(Plan(folder="~", files=[], run="pytest -q")) == "pytest -q"
     assert diagnose("/usr/bin/python3: No module named flask", plan).missing_module == "flask"
+
+
+def test_junk_lines_and_fake_requirements_are_cleaned():
+    from meitapo.agent.guided import error_signature, strip_fences
+
+    assert strip_fences("----------------\n\nflask\nflask_sqlalchemy>=3.0\n", "requirements.txt") == "flask\nflask_sqlalchemy>=3.0\n"
+    assert strip_fences("====================\n\n<!DOCTYPE html>\n", "templates/review.html") == "<!DOCTYPE html>\n"
+    cleaned = strip_fences("flask\nThese packages are needed:\nwerkzeug==3.0.1\n", "requirements.txt")
+    assert cleaned == "flask\nwerkzeug==3.0.1\n"  # prose dropped; real (even fake-named) specs kept for pip to judge
+    assert error_signature("Traceback...\nNameError: name 'x' is not defined at line 12") == error_signature(
+        "other\nNameError: name 'x' is not defined at line 40"
+    )
+
+
+def test_allow_everything_for_the_rest_of_the_task(home: Path, tmp_path: Path):
+    server = Scripted(
+        sse(
+            {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "write_file", "arguments": json.dumps({"path": "~/p/a.txt", "content": "a"})}}]},
+            {"tool_calls": [{"index": 1, "id": "b", "function": {"name": "write_file", "arguments": json.dumps({"path": "~/p/b.txt", "content": "b"})}}]},
+        ),
+        sse({"content": "Done."}),
+    )
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(server)),
+        policy=lambda: policy(home), changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+
+    async def scenario() -> None:
+        chat = service.create()
+        service.send(chat.id, "please")
+        for _ in range(300):
+            if "a" in service._approvals:
+                break
+            await asyncio.sleep(0.01)
+        service.decide(chat.id, "a", "always")  # the second write must not ask
+        await asyncio.wait_for(asyncio.gather(service._tasks[chat.id], return_exceptions=True), 5)
+        assert chat.id not in service._auto_approve  # it lasts one task only
+
+    asyncio.run(scenario())
+    assert (home / "p" / "a.txt").read_text() == "a" and (home / "p" / "b.txt").read_text() == "b"
