@@ -8,7 +8,7 @@
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import X from "@lucide/svelte/icons/x";
   import { bytes, memory, speed, tokens } from "../lib/format";
-  import { t } from "../lib/i18n";
+  import { errorText, t } from "../lib/i18n";
   import { app, chooseModel, notify, retry } from "../lib/store.svelte";
 
   let { dismissible, onClose }: { dismissible: boolean; onClose: () => void } = $props();
@@ -95,7 +95,11 @@
     {:else if runtime.phase === "error"}
       <div class="error">
         <div class="error-title"><CircleAlert size={18} /> {t("setup.error")}</div>
-        <pre>{runtime.error}</pre>
+        {#if errorText(runtime.error_code)}
+          <p>{errorText(runtime.error_code)}</p>
+        {:else}
+          <pre>{runtime.error}</pre>
+        {/if}
         <button class="btn ghost" onclick={() => retry().catch((e) => notify(String(e)))}>
           <RotateCw size={15} />
           {t("setup.retry")}

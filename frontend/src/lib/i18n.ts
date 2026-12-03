@@ -109,6 +109,7 @@ const uk = {
   "setup.loading": "Завантажую модель у пам'ять…",
   "setup.error": "Щось пішло не так",
   "setup.retry": "Спробувати знову",
+  "runtime.error.model.out_of_memory": "Система зупинила модель: закінчилася оперативна пам'ять. Тепер на цьому комп'ютері більше пам'яті лишатиметься вільною для інших програм. Запустіть модель знову: вона може отримати коротший контекст або меншу модель.",
   "setup.close": "Закрити",
   "unit.tps": "ток/с",
   "nav.chats": "Чати",
@@ -326,6 +327,7 @@ const en: Record<Key, string> = {
   "setup.loading": "Loading the model into memory…",
   "setup.error": "Something went wrong",
   "setup.retry": "Try again",
+  "runtime.error.model.out_of_memory": "The system stopped the model: memory ran out. From now on more memory stays free for other programs on this computer. Start the model again: it may get a shorter context or a smaller model.",
   "setup.close": "Close",
   "unit.tps": "tok/s",
   "nav.chats": "Chats",
@@ -437,6 +439,12 @@ const table: Record<Key, string> = lang === "uk" ? uk : en;
 
 export function t(key: Key): string {
   return table[key];
+}
+
+/** A known runtime error, in words; null for one the interface has no words for. */
+export function errorText(code: string | null): string | null {
+  const key = `runtime.error.${code}` as Key;
+  return code && key in table ? table[key] : null;
 }
 
 /** The runtime phase, in words. */

@@ -12,7 +12,8 @@ Decisions, in order:
    otherwise the main model judges risky actions, or only rules do.
 3. Reviewer: a model of another family loaded alongside, if one fits and is
    strong enough; otherwise the main model with a fresh context.
-4. Whatever memory is left grows the main model's context, up to the maximum.
+4. GPU memory that is left grows the main model's context, up to the maximum. RAM is
+   shared with the user's other programs, so it never pays for a longer context.
 """
 
 from __future__ import annotations
@@ -94,7 +95,7 @@ class Preferences(_Frozen):
     preferred_context: int = 16_384
     min_context: int = 8_192  # system prompt + tool schemas alone take ~2K tokens
     max_context: int = 32_768
-    ram_reserve_bytes: int | None = None  # None: max(1.5 GiB, 10% of RAM)
+    ram_reserve_bytes: int | None = None  # RAM kept for everything else; None: `ram_reserve`
     gpu_reserve_bytes: int = 512 * MiB  # per GPU, for the desktop and driver
 
 
@@ -284,12 +285,47 @@ def _speed_source_note(calibration: Calibration | None) -> Note:
     )
 
 
+RESERVE_SHARE = 0.25  # of RAM kept for the system and the user's programs
+RESERVE_MIN = 2 * GiB  # a desktop, a browser and an editor need at least this...
+RESERVE_MAX = 8 * GiB  # ...and rarely more, even on a big machine
+
+
+def ram_reserve(profile: HardwareProfile, calibration: Calibration | None = None) -> int:
+    """RAM the plan leaves to everything else. Free memory is a snapshot: the browser
+    and the editor grow after the model has loaded, and when RAM runs out the system
+    kills the model (or worse, the user's programs). A quarter of RAM, at least 2 GiB
+    (half of a tiny board's RAM), at most 8 GiB; more if a model already ran out of
+    memory on this machine (`Calibration.ram_reserve_bytes`)."""
+    total = profile.memory.total_bytes
+    base = min(max(int(total * RESERVE_SHARE), min(RESERVE_MIN, total // 2)), RESERVE_MAX)
+    learned = calibration.ram_reserve_bytes if calibration else None
+    return max(base, learned or 0)
+
+
+def raised_reserve(profile: HardwareProfile, calibration: Calibration | None = None) -> int:
+    """The reserve after a model ran out of memory here: a tenth of RAM (at least 1 GiB)
+    more each time, up to half of RAM (beyond that no model would fit anyway)."""
+    total = profile.memory.total_bytes
+    step = max(GiB, total // 10)
+    return max(ram_reserve(profile, calibration), min(ram_reserve(profile, calibration) + step, total // 2))
+
+
 def _budget(
     profile: HardwareProfile, prefs: Preferences, notes: list[Note], calibration: Calibration | None = None
 ) -> _Budget:
     reserve = prefs.ram_reserve_bytes
     if reserve is None:
-        reserve = max(int(1.5 * GiB), profile.memory.total_bytes // 10)
+        reserve = ram_reserve(profile, calibration)
+        if calibration and calibration.ram_reserve_bytes and calibration.ram_reserve_bytes >= reserve:
+            notes.append(
+                Note(
+                    code="memory.reserve_learned",
+                    message=(
+                        f"A model ran out of memory here before, so {_gib(reserve)} of RAM "
+                        "is kept free for other programs."
+                    ),
+                )
+            )
     ram = max(0, profile.memory.available_bytes - reserve)
     cpu = cpu_speed(profile, calibration)
 
@@ -520,14 +556,20 @@ def _alternatives(
 
 
 def _grow_context(main: _Candidate, budget: _Budget, max_context: int) -> Assignment:
-    """Spend memory left after the guard and reviewer on a longer main context,
-    as long as that does not push layers off the GPU and slow generation."""
+    """Spend GPU memory left after the guard and reviewer on a longer main context, as
+    long as that does not push layers off the GPU and slow generation. Never RAM: the
+    user's programs share it, and filling it got the model killed when they grew. (On
+    unified memory the GPU's memory is that same RAM.)"""
     current = main.assignment
+    if budget.unified:
+        return current
     trial = replace(budget)
     trial.release(current)
     for context in _context_ladder(main.model, max_context, current.context * 2):
         bigger = _fit(main.model, current.quant, context, current.kv_cache_type, trial)
-        if bigger is not None and bigger.est_decode_tps >= current.est_decode_tps * 0.95:
+        if bigger is not None and bigger.cpu_bytes <= current.cpu_bytes and (
+            bigger.est_decode_tps >= current.est_decode_tps * 0.95
+        ):
             budget.release(current)
             budget.take(bigger)
             return bigger

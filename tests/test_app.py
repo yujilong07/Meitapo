@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import signal
 import time
 from pathlib import Path
 
@@ -20,7 +21,10 @@ from meitapo.app.runtime import ModelRuntime, Phase, RuntimeBusy, RuntimeDeps
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.calibration import CalibrationStore
 from meitapo.engines.llamacpp import EngineInstall, Variant
-from meitapo.models.store import ModelStore
+from meitapo.catalog import Catalog
+from meitapo.models.store import ModelStore, with_installed
+from meitapo.planner import plan
+from meitapo.planner.planner import raised_reserve
 from meitapo.settings import ModelRef, Settings, load_settings, save_settings
 
 
@@ -149,6 +153,7 @@ class FakeServer:
         self.base_url = f"http://127.0.0.1:{port}"
         self.started = False
         self.alive = True
+        self.code = 1  # how it ends when it dies
 
     def start(self, timeout: float = 600.0) -> None:
         self.started = True
@@ -156,6 +161,10 @@ class FakeServer:
     @property
     def running(self) -> bool:
         return self.started and self.alive
+
+    @property
+    def exit_code(self) -> int | None:
+        return None if self.running else self.code
 
     def stop(self) -> None:
         self.alive = False
@@ -265,6 +274,34 @@ def test_a_crashed_model_is_reported(tmp_path: Path, monkeypatch):
     while runtime.state.phase is not Phase.ERROR and time.monotonic() < deadline:
         time.sleep(0.02)
     assert runtime.state.phase is Phase.ERROR and "stopped unexpectedly" in runtime.state.error
+    assert runtime.state.error_code is None
+    assert deps.calibrations.load(deps.detect()) is None  # a crash is not a memory shortage
+
+
+def test_a_model_killed_for_memory_is_said_so_and_the_next_plan_keeps_more_free(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(runtime_module, "WATCH_INTERVAL", 0.05)
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    profile = deps.detect()
+    before = plan(profile, with_installed(Catalog.load_default(), deps.store.list())).ram_budget_bytes
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    servers[-1].code = -signal.SIGKILL  # what the OOM killer sends
+    servers[-1].alive = False
+    deadline = time.monotonic() + 3
+    while runtime.state.phase is not Phase.ERROR and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert runtime.state.phase is Phase.ERROR and runtime.state.error_code == "model.out_of_memory"
+    learned = deps.calibrations.load(profile)
+    assert learned is not None and learned.ram_reserve_bytes == raised_reserve(profile)
+    after = plan(profile, with_installed(Catalog.load_default(), deps.store.list()), calibration=learned)
+    assert after.ram_budget_bytes < before
+
+    runtime.choose("tiny", "Q4_K_M")  # starting again clears the error
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY and runtime.state.error_code is None
+    runtime.stop()
 
 
 def test_installed_models_that_do_not_fit_now_are_shown_but_disabled(tmp_path: Path, monkeypatch):

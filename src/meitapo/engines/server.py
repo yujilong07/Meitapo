@@ -73,6 +73,14 @@ def server_command(
     return command
 
 
+def killed_for_memory(exit_code: int | None) -> bool:
+    """Whether the system killed the server, which on Linux means memory ran out: the
+    kernel's OOM killer and systemd-oomd both send SIGKILL, and we only ever stop it
+    with SIGTERM. (Windows and macOS report no such signal; there it reads as a crash.)"""
+    sigkill = getattr(signal, "SIGKILL", None)
+    return sigkill is not None and exit_code == -sigkill
+
+
 def _die_with_parent() -> None:
     """Linux: have the kernel send SIGTERM to the server if Meitapo dies,
     even by SIGKILL, so a model never keeps holding RAM on its own."""
@@ -145,6 +153,11 @@ class LlamaServer:
     @property
     def running(self) -> bool:
         return self._process is not None and self._process.poll() is None
+
+    @property
+    def exit_code(self) -> int | None:
+        """How the process ended (negative: the signal that killed it); None while it runs."""
+        return self._process.poll() if self._process is not None else None
 
     def start(self, timeout: float = 600.0) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)

@@ -107,6 +107,8 @@ class Calibration(BaseModel):
     gpu_source_bytes: int = 0
     results: tuple[BenchResult, ...] = ()
     flags: dict[str, EngineFlags] = {}  # the fastest settings found here, by flags_key
+    # RAM to keep free for other programs, raised each time a model ran out of memory here.
+    ram_reserve_bytes: int | None = None
 
     def flags_for(self, placement: str, kv_cache_type: str) -> EngineFlags | None:
         return self.flags.get(flags_key(placement, kv_cache_type))
@@ -167,6 +169,10 @@ class CalibrationStore:
     def set_flags(self, profile: HardwareProfile, placement: str, kv_cache_type: str, flags: EngineFlags) -> Calibration:
         key = fingerprint(profile)
         return self._update(key, lambda c: c.model_copy(update={"flags": c.flags | {flags_key(placement, kv_cache_type): flags}}))
+
+    def set_ram_reserve(self, profile: HardwareProfile, reserve: int) -> Calibration:
+        key = fingerprint(profile)
+        return self._update(key, lambda c: c.model_copy(update={"ram_reserve_bytes": reserve}))
 
     def _update(self, key: str, change: Callable[[Calibration], Calibration]) -> Calibration:
         data = self._read()

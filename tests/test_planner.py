@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from conftest import RUNNABLE_PROFILES, load_profile
 
+from meitapo.calibration import Calibration
 from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import model_quant_quality
 from meitapo.hardware.types import Backend, CpuInfo, GiB, HardwareProfile, MemoryInfo
@@ -17,7 +18,7 @@ from meitapo.planner import (
     SpeedPreference,
     plan,
 )
-from meitapo.planner.planner import SPEED_FLOOR_TPS
+from meitapo.planner.planner import SPEED_FLOOR_TPS, raised_reserve, ram_reserve
 
 
 def _loaded(result: RuntimePlan) -> list[Assignment]:
@@ -149,15 +150,58 @@ def test_guard_is_never_a_second_copy_of_the_main_model(catalog: Catalog):
             assert result.guard.model_id != result.main.model_id, name
 
 
-def test_spare_memory_grows_the_main_context(catalog: Catalog):
+def test_spare_ram_never_grows_the_context(catalog: Catalog):
+    # Seen: a context grown into all free RAM got the model killed when the browser grew.
     big_cpu_box = HardwareProfile(
         os="linux",
         cpu=CpuInfo(name="test", arch="x86_64", physical_cores=16, logical_cores=32),
         memory=MemoryInfo(total_bytes=256 * GiB, available_bytes=240 * GiB),
     )
-    assert plan(big_cpu_box, catalog).main.context == Preferences().max_context
+    assert plan(big_cpu_box, catalog).main.context == Preferences().preferred_context
+    mac = plan(load_profile("macbook_m3_max_64gb"), catalog)  # unified: the GPU's memory is RAM
+    assert mac.main.context == Preferences().preferred_context
+
+
+def test_spare_gpu_memory_grows_the_context(catalog: Catalog):
+    small = Catalog([catalog.get("qwen3-4b")])
+    result = plan(load_profile("workstation_rtx4090_64gb"), small)
+    assert result.main.placement == Placement.GPU
+    assert result.main.context == Preferences().max_context
+    assert result.main.cpu_bytes == plan(
+        load_profile("workstation_rtx4090_64gb"), small, Preferences(max_context=Preferences().preferred_context)
+    ).main.cpu_bytes  # the longer context costs no RAM
+
+
+@pytest.mark.parametrize(
+    ("total_gib", "reserve_gib"),
+    [(2, 1), (8, 2), (16, 4), (32, 8), (128, 8)],  # half of a tiny board; a quarter; at most 8
+)
+def test_ram_kept_for_other_programs(total_gib: int, reserve_gib: float):
+    profile = load_profile("laptop_cpu_only_8gb").model_copy(
+        update={"memory": MemoryInfo(total_bytes=total_gib * GiB, available_bytes=total_gib * GiB)}
+    )
+    assert ram_reserve(profile) == reserve_gib * GiB
+
+
+def test_a_machine_that_ran_out_of_memory_keeps_more_free(catalog: Catalog):
+    profile = load_profile("laptop_i7_mx150_nouveau")
+    usual = plan(profile, catalog)
+    learned = Calibration(fingerprint="x", ram_reserve_bytes=ram_reserve(profile) + 2 * GiB)
+    careful = plan(profile, catalog, calibration=learned)
+    assert careful.ram_budget_bytes == usual.ram_budget_bytes - 2 * GiB
+    assert "memory.reserve_learned" in _codes(careful) and "memory.reserve_learned" not in _codes(usual)
 
 
 def test_disk_shortage_is_reported(catalog: Catalog):
     profile = load_profile("laptop_i7_mx150_nouveau").model_copy(update={"disk_free_bytes": 100 * 1024**2})
     assert "disk.insufficient" in _codes(plan(profile, catalog))
+
+
+def test_each_memory_shortage_keeps_more_free_up_to_half_of_ram():
+    profile = load_profile("laptop_i7_mx150_nouveau")  # 15.5 GiB
+    reserves = [ram_reserve(profile)]
+    for _ in range(6):
+        learned = Calibration(fingerprint="x", ram_reserve_bytes=reserves[-1])
+        reserves.append(raised_reserve(profile, learned))
+    assert reserves == sorted(reserves) and reserves[1] > reserves[0]
+    assert reserves[-1] == profile.memory.total_bytes // 2

@@ -28,12 +28,14 @@ from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import compute_overhead_bytes, kv_bytes_per_token, weight_bytes
 from meitapo.download import ProgressFn
 from meitapo.engines.llamacpp import EngineInstall, install, installed_engine
-from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, server_command
+from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, killed_for_memory, server_command
 from meitapo.hardware import HardwareProfile, detect
+from meitapo.hardware.types import GiB
 from meitapo.models.hub import find_quant, list_quants
 from meitapo.models.store import ModelStore, with_installed
 from meitapo.paths import data_dir
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, assign, plan
+from meitapo.planner.planner import raised_reserve
 from meitapo.settings import ModelRef, load_settings, save_settings
 
 WATCH_INTERVAL = 2.0
@@ -96,6 +98,9 @@ class RuntimeState(BaseModel):
     progress: DownloadProgress | None = None
     model: Assignment | None = None
     error: str | None = None
+    # A known error the interface words itself (see i18n "runtime.error.*"); `error` is
+    # the English text and details.
+    error_code: str | None = None
 
 
 class RuntimeBusy(RuntimeError):
@@ -173,14 +178,14 @@ class ModelRuntime:
             try:
                 target(*args)
             except Exception as exc:  # shown in the UI with a retry button
-                self._set(phase=Phase.ERROR, error=str(exc) or type(exc).__name__, progress=None)
+                self._set(phase=Phase.ERROR, error=str(exc) or type(exc).__name__, error_code=None, progress=None)
             finally:
                 self._busy.release()
 
         threading.Thread(target=run, name="meitapo-runtime", daemon=True).start()
 
     def _prepare(self) -> None:
-        self._set(phase=Phase.DETECTING, step="Detecting hardware", error=None, progress=None)
+        self._set(phase=Phase.DETECTING, step="Detecting hardware", error=None, error_code=None, progress=None)
         profile = self.deps.detect()
         self._profile = profile
         settings = load_settings(self.deps.settings_path)
@@ -207,7 +212,7 @@ class ModelRuntime:
         profile = self._profile or self.deps.detect()
         self._profile = profile
         if self.deps.find_engine() is None:
-            self._set(phase=Phase.INSTALLING, step="Installing llama.cpp", error=None)
+            self._set(phase=Phase.INSTALLING, step="Installing llama.cpp", error=None, error_code=None)
             with self.deps.http_client() as client:
                 self.deps.install_engine(client, profile, self._progress("llama.cpp"))
             self._set(engine_installed=True)
@@ -216,7 +221,7 @@ class ModelRuntime:
             spec = self._catalog().get(ref.id)
             if not spec.gguf_repo:
                 raise RuntimeError(f"{spec.name} has no download source; import its GGUF file instead")
-            self._set(phase=Phase.INSTALLING, step=f"Downloading {spec.name}", error=None)
+            self._set(phase=Phase.INSTALLING, step=f"Downloading {spec.name}", error=None, error_code=None)
             with self.deps.http_client() as client:
                 remote = find_quant(list_quants(client, spec.gguf_repo), ref.quant)
                 if remote is None:
@@ -232,7 +237,7 @@ class ModelRuntime:
         assert profile is not None
         catalog = self._catalog()
         name = catalog.get(ref.id).name
-        self._set(phase=Phase.LOADING, step=f"Loading {name}", progress=None, error=None, model=None)
+        self._set(phase=Phase.LOADING, step=f"Loading {name}", progress=None, error=None, error_code=None, model=None)
         old, self._server = self._server, None
         if old:
             old.stop()
@@ -258,20 +263,41 @@ class ModelRuntime:
         threading.Thread(target=self._watch, args=(server,), name="meitapo-watch", daemon=True).start()
 
     def _watch(self, server: LlamaServer) -> None:
-        """Report a crash of the model process (e.g. killed when memory ran out)."""
+        """Report a crash of the model process. Killed because memory ran out, it is
+        said so, and this machine keeps more RAM free from then on."""
         while self._server is server:
             if not server.running:
                 if self._server is server:
                     self._server = None
-                    self._set(
-                        phase=Phase.ERROR,
-                        model=None,
-                        error=f"The model process stopped unexpectedly.\n{server.log_tail(8)}",
-                    )
+                    if killed_for_memory(server.exit_code):
+                        reserve = self._remember_out_of_memory()
+                        self._set(
+                            phase=Phase.ERROR, model=None, error_code="model.out_of_memory",
+                            error=(
+                                "The system stopped the model: memory ran out. From now on "
+                                f"{reserve / GiB:.1f} GiB of RAM is kept free for other programs; "
+                                "start the model again (it may pick a shorter context or a smaller model)."
+                            ),
+                        )  # fmt: skip
+                    else:
+                        self._set(
+                            phase=Phase.ERROR,
+                            model=None,
+                            error=f"The model process stopped unexpectedly.\n{server.log_tail(8)}",
+                        )
                 return
             time.sleep(WATCH_INTERVAL)
 
     # -- helpers ----------------------------------------------------------------
+
+    def _remember_out_of_memory(self) -> int:
+        """Keep more RAM free on this machine from now on; returns the new reserve."""
+        profile = self._profile
+        if profile is None:
+            return 0
+        reserve = raised_reserve(profile, self._calibration(profile))
+        self.deps.calibrations.set_ram_reserve(profile, reserve)
+        return reserve
 
     def _catalog(self) -> Catalog:
         return with_installed(Catalog.load_default(), self.deps.store.list())

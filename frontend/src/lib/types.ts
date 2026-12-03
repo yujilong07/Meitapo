@@ -45,6 +45,7 @@ export interface RuntimeState {
   progress: { label: string; done: number; total: number } | null;
   model: Assignment | null;
   error: string | null;
+  error_code: string | null;
 }
 
 export interface Stats {

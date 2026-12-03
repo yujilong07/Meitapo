@@ -25,12 +25,20 @@ from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.download import DownloadError
 from meitapo.engines.bench import measure
 from meitapo.engines.llamacpp import EngineError, Variant, choose_variant, install, installed_engine
-from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, port_is_free, server_command
+from meitapo.engines.server import (
+    DEFAULT_HOST,
+    LlamaServer,
+    free_port,
+    killed_for_memory,
+    port_is_free,
+    server_command,
+)
 from meitapo.engines.tuning import candidates, fastest, step_seconds
-from meitapo.hardware.types import HardwareProfile
+from meitapo.hardware.types import GiB, HardwareProfile
 from meitapo.models.store import InstalledModel, ModelStore
 from meitapo.paths import data_dir
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, SpeedPreference, assign
+from meitapo.planner.planner import raised_reserve
 
 DEFAULT_PORT = 8080
 
@@ -202,6 +210,14 @@ def run_serve(args: argparse.Namespace) -> int:
         print(f"Ready: {server.base_url}  (chat page in the browser; OpenAI-compatible API at {server.base_url}/v1)")
         print("Press Ctrl-C to stop.")
         code = server.wait()
+        if killed_for_memory(code):
+            reserve = raised_reserve(profile, calibration_for(profile))
+            CalibrationStore().set_ram_reserve(profile, reserve)
+            raise CliError(
+                "the system stopped the model: memory ran out. From now on "
+                f"{reserve / GiB:.1f} GiB of RAM is kept free for other programs; start it again "
+                "(it may pick a shorter context or a smaller model)"
+            )
         raise CliError(f"llama-server stopped by itself (code {code}):\n{server.log_tail()}")
     except EngineError as exc:
         raise CliError(str(exc)) from exc

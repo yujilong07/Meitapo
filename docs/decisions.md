@@ -88,3 +88,21 @@ nothing in the separate words step. None of it showed on the one test machine. S
   measurements). Limits that depend on speed come from the plan, not constants.
 - Hardware-dependent decisions are tested on the fixture profiles, like the planner.
 Rejected: tuning for the stronger machine instead (the same mistake, the other way).
+
+## 11. RAM is the user's; the model takes a fixed share and never grows into the rest (2026-12-03)
+
+On a 15 GiB laptop with an editor and a browser open, the plan took all RAM free at
+launch minus 1.5 GiB, then spent what was left on a 32K context. The other programs
+grew, the kernel's OOM killer stopped the model and took the editor with it; before
+that, swapping made the whole desktop stutter. So:
+- The reserve for everything else is a quarter of RAM, at least 2 GiB (half of a tiny
+  board's), at most 8 GiB (`planner.ram_reserve`).
+- Leftover memory grows the context only on the GPU; RAM (and unified memory, which is
+  RAM) never pays for a longer context.
+- A model killed by SIGKILL (the OOM killer and systemd-oomd both send it; Meitapo
+  stops it with SIGTERM) is reported as running out of memory, and the machine's
+  calibration keeps a larger reserve from then on (`raised_reserve`: +10% of RAM each
+  time, up to half).
+Rejected: reading free memory again while the model runs and shrinking it (llama.cpp
+cannot shrink a loaded context; restarting mid-task loses the prompt cache), and
+lowering the model's OOM priority (the kernel would kill the user's programs instead).

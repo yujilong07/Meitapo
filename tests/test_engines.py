@@ -300,3 +300,13 @@ def test_assign_rejects_unknown_quant_and_models_that_do_not_fit(catalog: Catalo
         assign(profile, catalog, "qwen3-0.6b", "Q2_K")
     with pytest.raises(NoFeasiblePlan):
         assign(profile, catalog, "gpt-oss-120b", "MXFP4")
+
+
+def test_only_a_kill_by_the_system_reads_as_out_of_memory():
+    import signal
+
+    from meitapo.engines.server import killed_for_memory
+
+    assert killed_for_memory(-signal.SIGKILL)
+    assert not killed_for_memory(-signal.SIGTERM)  # how Meitapo stops it
+    assert not killed_for_memory(1) and not killed_for_memory(None)
