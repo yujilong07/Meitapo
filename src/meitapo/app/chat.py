@@ -676,9 +676,20 @@ class ChatService:
         path is about the project's folder, so the app opens it first, checks it after a
         change and builds into it, as if the user had named it."""
         found = self._project_of(chat)
-        if found is None or guided.named_paths(request):
+        if found is None or any(self._names_a_place(chat, named) for named in guided.named_paths(request)):
             return request
         return f"{request}\n(In {self._shown(Path(found[0].path))}.)"
+
+    def _names_a_place(self, chat: Chat, named: str) -> bool:
+        """A path the user means: one in the home folder (~/...), or one that exists. Not
+        an address in a specification (`/bookings`, `/api/v1`), which looks like a path."""
+        if named.startswith("~"):
+            return True
+        policy = self._policy_for(chat.id)
+        try:
+            return policy is not None and policy.locate(named).exists()
+        except (PathError, OSError):
+            return False
 
     def decide(self, chat_id: str, call_id: str, decision: Decision) -> None:
         """The user's answer to a request: folder access, a file change, a command."""

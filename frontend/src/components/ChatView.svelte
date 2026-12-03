@@ -104,6 +104,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
+    min-height: 0; /* in a grid row (a project's chat) too: the messages scroll, not the window */
   }
 
   .scroll {

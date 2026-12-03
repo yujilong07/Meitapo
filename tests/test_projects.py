@@ -203,3 +203,14 @@ def test_the_dialog_opens_in_the_nearest_folder_that_exists(tmp_path: Path):
     assert picker(str(tmp_path / "projects" / "new-game" / "src")) == str(tmp_path / "projects" / "shop")
     assert picker("") is None  # cancelled
     assert opened == [str(tmp_path / "projects"), str(Path.home())]
+
+
+def test_addresses_in_a_specification_are_not_paths_the_user_named(home: Path, tmp_path: Path):
+    """A spec lists `/bookings` and `/api/v1`: they look like paths, but the request still
+    names no place, so in a project's chat it is about the project's folder."""
+    chat, model = run_task(
+        home, tmp_path, "API: POST /bookings, GET /api/v1/resources. Що вже є?",
+        [sse(call("answer", {})), words("Є main.py.")], trusted=(("shop", "auto"),), chat=_feature_chat(home, "API"),
+    )  # fmt: skip
+    first = [c for m in chat.messages for c in m.tool_calls][0]
+    assert first.name == "list_dir" and json.loads(first.arguments)["path"] == "~/shop"

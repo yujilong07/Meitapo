@@ -83,7 +83,8 @@ _PATH = re.compile(r"(?:~|/)[^\s'\"`,;:()]*[^\s'\"`,;:().!?]")
 
 def wants_new_files(request: str) -> bool:
     """A request to create something new, from its words alone. The caller also checks
-    the disk: a request that names an existing folder of code is about that code."""
+    the disk: a request that names an existing folder of code is about that code. Repair
+    words anywhere rule it out: building a new project unasked is worse than not."""
     return bool(_CREATE.search(request) and _PLACE.search(request) and not _REPAIR.search(request))
 
 
@@ -93,8 +94,23 @@ def names_place(request: str) -> bool:
 
 
 def wants_repair(request: str) -> bool:
-    """The request asks to fix something that does not work."""
-    return bool(_REPAIR.search(request))
+    """The request asks to fix something that does not work: said in its instruction
+    (see `_instruction`), not in what it describes."""
+    return bool(_REPAIR.search(_instruction(request)))
+
+
+INSTRUCTION_ENDS = 300  # characters at each end of a long request where its instruction is
+
+
+def _instruction(request: str) -> str:
+    """Where a request says what the user wants: all of a short one; the opening and the
+    closing of a long one (a specification, pasted code or a log), where people put
+    "fix this" or "build this". The middle describes the thing: a specification's
+    "errors" and "if it fails" are requirements, not a broken program (seen: a project
+    spec was taken for a repair and the model was pushed to "run and fix" nothing)."""
+    if len(request) <= 2 * INSTRUCTION_ENDS:
+        return request
+    return f"{request[:INSTRUCTION_ENDS]}\n{request[-INSTRUCTION_ENDS:]}"
 
 
 def named_paths(request: str) -> list[str]:

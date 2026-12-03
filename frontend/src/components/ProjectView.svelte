@@ -197,7 +197,7 @@
 <style>
   .project {
     display: grid;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr); /* rows no taller than the window: their content scrolls */
     height: 100%;
     min-height: 0;
     animation: fade var(--t) var(--ease) both;
@@ -306,7 +306,7 @@
 
   .chat {
     display: grid;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr); /* rows no taller than the window: their content scrolls */
     min-height: 0;
   }
 

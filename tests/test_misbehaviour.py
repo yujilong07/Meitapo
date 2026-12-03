@@ -61,6 +61,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     the app's build failed)                        build failed and which files were written
     (a check that cannot be planned)               checked anyway with what the files show; a
                                                    program nobody could start is said to be so
+    (the app takes a specification for a repair:   the intent to repair is read from where a long
+    its "Errors:" and "if it fails" are            request states it (its opening and closing),
+    requirements) and pushes "run and fix"          so the model's question is kept as a question
 """
 
 from __future__ import annotations
@@ -605,3 +608,24 @@ def test_a_check_that_cannot_be_planned_still_runs(home: Path, tmp_path: Path):
     )  # fmt: skip
     assert [m.kind for m in chat.messages if m.role == "note"] == ["unchecked"]
     assert "Do not say that it runs" in model.stepped[-1]["messages"][-1]["content"]
+
+
+def test_a_specification_that_mentions_errors_is_not_a_repair(home: Path, tmp_path: Path):
+    """Seen in the app: a project spec ("Errors: a consistent error schema", "if credits are
+    insufficient the offer fails") was taken for a request to fix something; the model's
+    question about its assumptions was pushed back with "run, read the error, fix"."""
+    spec = (
+        "# ROLE\nYou are a senior Python backend engineer. You design first, then implement.\n"
+        + "R1. Opening hours: 08:00-20:00.\n" * 20
+        + "R13. If credits are insufficient the offer fails and passes to the next user.\n"
+        + "Errors: a consistent error schema {code, message, detail}.\n"
+        + "R2. Granularity: 30-minute slots.\n" * 20
+        + "Start with the assumptions and ambiguities; wait for my confirmation."
+    )
+    asked = "Припущення: кредити цілі. Чи підходять вам ці рішення?"
+    waits = json.dumps({"waits": True, "options": ["Так", "Ні"]})
+    chat, model = run_task(home, tmp_path, spec, [words(asked)], guided=[waits])
+    assert kinds(chat, "push") == []
+    assert (chat.messages[-1].kind, chat.messages[-1].content) == ("question", asked)
+    # A repair said where requests say it, after pasted text, is still a repair.
+    assert chat_module.guided.wants_repair("x = 1\n" * 200 + "Traceback ... ValueError\nВиправ це")
