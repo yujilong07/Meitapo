@@ -258,7 +258,7 @@ def test_creating_a_script_in_any_home_folder(home: Path, tmp_path: Path):
     tool = call("write_file", {"path": "~/sublimeproj/hello.py", "content": "print('hi')\n"})
     chat, server, _ = run_agent(home, tmp_path, tool, ["approve"])
     assert (home / "sublimeproj" / "hello.py").read_text() == "print('hi')\n"
-    first, second = server.requests
+    first, second = [r for r in server.requests if r.get("stream")]  # the steps (not the check of the words)
     assert first["tools"] and str(home) in first["messages"][0]["content"]
     assert second["messages"][: len(first["messages"])] == first["messages"]  # the prompt cache stays valid
     assert second["messages"][-1]["content"] == "Created ~/sublimeproj/hello.py (+1 -0 lines)."

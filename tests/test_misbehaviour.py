@@ -64,6 +64,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     (the app takes a specification for a repair:   the intent to repair is read from where a long
     its "Errors:" and "if it fails" are            request states it (its opening and closing),
     requirements) and pushes "run and fix"          so the model's question is kept as a question
+    announces its next steps and stops ("I am      words in a chat that works on files are checked
+    writing the services now... Continuing.",      (the same short request): sent back to make the
+    Gemma 4 12B, three times on a long build)      step, again after each step that did something
+    writes relative paths in a project's chat      they are taken in the project's folder; a
+    (`app/core/config.py` landed in ~/app)         command in its folder before it exists is told
+                                                   how to make it
 """
 
 from __future__ import annotations
@@ -629,3 +635,58 @@ def test_a_specification_that_mentions_errors_is_not_a_repair(home: Path, tmp_pa
     assert (chat.messages[-1].kind, chat.messages[-1].content) == ("question", asked)
     # A repair said where requests say it, after pasted text, is still a repair.
     assert chat_module.guided.wants_repair("x = 1\n" * 200 + "Traceback ... ValueError\nВиправ це")
+
+
+def _project_chat(folder: str):
+    def make(chats):
+        project = chats.new_project(folder)
+        return chats.get(chats.new_feature(project.id, "DeskFlow").chat_id)
+
+    return make
+
+
+def test_announces_its_next_steps_and_stops(home: Path, tmp_path: Path):
+    """Gemma 4 12B on a long build: wrote three files, then "Next I create the repositories.
+    Continuing." and stopped; asked why, it said again what it was "now writing", with no
+    call. The words are checked; it is sent back to make the step, and again after a step
+    that did something, never twice in a row for nothing."""
+    first = call("write_file", {"path": "app/rules.py", "content": "OPEN = 8\n"})
+    second = call("write_file", {"path": "app/config.py", "content": "ZONE = 'Europe/Rome'\n"})
+    going = "Створив правила. Наступний крок: конфігурація. Продовжую виконання."
+    still = "Зараз створюю репозиторії та сервіси. Продовжую."
+    goes_on, done = json.dumps({"waits": False, "goes_on": True, "options": []}), json.dumps(
+        {"waits": False, "goes_on": False, "options": []}
+    )
+    chat, model = run_task(
+        home, tmp_path, "Напиши DeskFlow повністю сам.",
+        [sse(first), words(going), sse(second), words(still), words(still)],
+        guided=[goes_on, goes_on, goes_on], trusted=(("desk", "auto"),), chat=_project_chat("~/desk"),
+    )  # fmt: skip
+    assert kinds(chat, "push") == ["goes_on", "goes_on"]  # after each step that wrote a file
+    assert (home / "desk" / "app" / "rules.py").exists() and (home / "desk" / "app" / "config.py").exists()
+    assert chat.messages[-1].content == still  # pushed for nothing once: then it ends, bounded
+    note = next(m for m in chat.messages if m.kind == "push").content
+    assert "called no tool, so nothing more was done" in note
+
+    # A finished answer in a working chat is checked and stays the answer.
+    chat, _ = run_task(
+        home, tmp_path / "done", "Напиши правила.", [sse(first), words("Готово: app/rules.py.")], guided=[done],
+        trusted=(("desk", "auto"),), chat=_project_chat("~/desk"),
+    )  # fmt: skip
+    assert kinds(chat, "push") == [] and chat.messages[-1].content == "Готово: app/rules.py."
+
+
+def test_writes_relative_paths_in_a_projects_chat(home: Path, tmp_path: Path):
+    """The project's folder did not exist yet: `mkdir` in it failed with "is not a folder",
+    the model switched to `app/core/config.py`, and the file landed in ~/app."""
+    mkdir = call("run_command", {"command": "mkdir -p app/core", "cwd": "~/Тест"})
+    write = call("write_file", {"path": "app/core/config.py", "content": "DEBUG = False\n"})
+    chat, model = run_task(
+        home, tmp_path, "Створи config.py.", [sse(mkdir), sse(write), sse(call("answer", {})), words("Створив.")],
+        guided=[json.dumps({"waits": False, "goes_on": False, "options": []})],
+        trusted=(("Тест", "auto"),), chat=_project_chat("~/Тест"),
+    )  # fmt: skip
+    failed = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"][0]
+    assert "~/Тест does not exist yet. write_file creates a file together with its folders" in failed.output
+    assert (home / "Тест" / "app" / "core" / "config.py").read_text() == "DEBUG = False\n"
+    assert not (home / "app").exists()

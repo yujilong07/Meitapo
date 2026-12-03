@@ -112,7 +112,7 @@ def test_the_model_is_told_the_project_and_the_feature(home: Path, tmp_path: Pat
         trusted=(("shop", "auto"),), chat=_feature_chat(home, "Кошик", "Сторінка кошика."),
     )  # fmt: skip
     system = model.stepped[0]["messages"][0]["content"]
-    assert "This chat is about the project 'shop' in ~/shop: work in that folder." in system
+    assert "This chat is about the project 'shop' in ~/shop: work in that folder " in system
     assert "The feature this chat is for: Кошик. What it should do: Сторінка кошика." in system
     assert all(r["messages"][0] == model.stepped[0]["messages"][0] for r in model.stepped)  # one prefix: cached
     _, plain = run_task(home, tmp_path / "plain", "Що тут є?", [sse(call("answer", {})), words("Не знаю.")])

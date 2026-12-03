@@ -411,6 +411,12 @@ class Toolbox:
         if not command.strip():
             raise ValueError("empty command")
         folder = self.policy.locate(cwd)
+        if not folder.exists():
+            # Facts and the way on: a project's new folder does not exist before its first file.
+            raise ValueError(
+                f"{self.policy.show(folder)} does not exist yet. write_file creates a file together with its "
+                "folders; or run the command in a folder that exists (mkdir -p makes new ones)"
+            )
         if not folder.is_dir():
             raise ValueError(f"{cwd} is not a folder")
         return ToolResult(command=Command(command=command, cwd=folder, shown_cwd=self.policy.show(folder)))

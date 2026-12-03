@@ -74,6 +74,9 @@ class Policy:
     trusted: tuple[Workspace, ...] = ()
     granted_once: frozenset[Path] = frozenset()  # folders allowed for this chat only
     private: tuple[Path, ...] = ()  # e.g. Meitapo's own data folder: never written, never read
+    # Where a relative path starts: a project's folder in its chats, else the home folder.
+    # Gemma 4 wrote `app/core/config.py` meaning the project's; it landed in ~/app.
+    base: Path | None = None
 
     def locate(self, path: str) -> Path:
         raw = path.strip() or "~"
@@ -82,7 +85,7 @@ class Policy:
         else:
             candidate = Path(raw)
             if not candidate.is_absolute():
-                candidate = self.home / candidate
+                candidate = (self.base or self.home) / candidate
         real = candidate.resolve()
         if self._secret(real):
             raise PathError(f"{path} holds private credentials; it is never accessible")

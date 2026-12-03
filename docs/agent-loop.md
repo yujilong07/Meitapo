@@ -40,10 +40,17 @@ questions are answered in words, as the model would answer them on its own.
   builds a project nobody described.
 - **A task never stops silently.** It ends in a result, an honest report, or one
   precise question. Empty last words are marked `no_answer` so the UI never shows a blank.
-- **A question in words is a question.** Final words with a question mark get one
-  short structured request (`guided.waits_for_user`): if they wait for something only
+- **A question in words is a question.** Final words with a question mark, and any
+  final words in a chat that works on files (a project's, or one where tools ran), get
+  one short structured request (`guided.read_reply`): if they wait for something only
   the user can give, they become the question (`kind: question`, with options), as an
   `ask_user` call would. A closing offer ("want me to show more?") stays an answer.
+- **Announced work is not work.** Words that say the model goes on ("I am writing the
+  services now. Continuing.") with no tool called have stopped the task: the model is
+  sent back to make the step (`goes_on`), again after each step that did something,
+  never twice in a row for nothing.
+- **Relative paths in a project's chat** are taken in the project's folder (`Policy.base`),
+  not the home folder.
 
 ## Who leads
 

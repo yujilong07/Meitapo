@@ -146,7 +146,10 @@ class ProjectStore:
 def scope(project: Project, feature: Feature | None, shown: str) -> str:
     """What the model is told about the chat's project: where it is and, in a feature's
     chat, what the feature is. Facts only; `shown` is the folder as the model writes it."""
-    text = f"This chat is about the project {project.name!r} in {shown}: work in that folder."
+    text = (
+        f"This chat is about the project {project.name!r} in {shown}: work in that folder "
+        "(a path without ~ or / is taken in it)."
+    )
     if feature is not None:
         text += f" The feature this chat is for: {feature.title}."
         if feature.details:

@@ -220,9 +220,10 @@ WAITS_SCHEMA = {
     "type": "object",
     "properties": {
         "waits": {"type": "boolean"},
+        "goes_on": {"type": "boolean"},
         "options": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
     },
-    "required": ["waits", "options"],
+    "required": ["waits", "goes_on", "options"],
 }
 WAITS_CHARS = 1500  # of the request and of the reply, from their ends
 
@@ -231,6 +232,7 @@ WAITS_CHARS = 1500  # of the request and of the reply, from their ends
 class Waiting:
     waits: bool
     options: tuple[str, ...] = ()
+    goes_on: bool = False  # it says it is going on with the work itself (and called nothing)
 
 
 def may_ask(reply: str) -> bool:
@@ -238,12 +240,14 @@ def may_ask(reply: str) -> bool:
     return any(mark in reply for mark in "?？؟")
 
 
-async def waits_for_user(client: httpx.AsyncClient, base_url: str, request: str, reply: str) -> Waiting:
-    """Whether a reply in words is a question the task waits on (information or a choice
-    only the user can give), not a finished answer that offers more help; with up to four
-    short answers to offer as buttons. A small separate request, made only for words that
-    may ask (`may_ask`): a model that asks in words instead of calling ask_user is still
-    asking, and the app must know a task waits for the user."""
+async def read_reply(client: httpx.AsyncClient, base_url: str, request: str, reply: str) -> Waiting:
+    """What a reply in words that ends a step does: waits on a question (information or a
+    choice only the user can give), not a finished answer that offers more help, with up
+    to four short answers to offer as buttons; or goes on, saying what the model is doing
+    or about to do itself ("I am writing the services now… Continuing."), with no tool
+    called, so nothing is being done. A small separate request: a model that asks in
+    words instead of calling ask_user is still asking, and one that announces its next
+    steps has stopped (Gemma 4 12B did so three times in a row on a long build)."""
     text = await _complete(
         client,
         base_url,
@@ -253,8 +257,11 @@ async def waits_for_user(client: httpx.AsyncClient, base_url: str, request: str,
                 "content": "You read an assistant's reply to a user's request. waits: true if the reply asks "
                 "for information or a decision that only the user can give, and the task cannot go on without "
                 "it; false if the reply answers or finishes the request (a closing offer such as \"want me to "
-                "show more?\" is not waiting). options: when waits, up to four short answers the user could "
-                "pick, in the reply's language; otherwise empty.",
+                "show more?\" is not waiting). goes_on: true if the reply says the assistant is going on with "
+                "the work itself, now or next (it announces steps it is taking, files it is writing, that it "
+                "continues), instead of finishing or asking; false if it finished, asks, or only offers more "
+                "help. options: when waits, up to four short answers the user could pick, in the reply's "
+                "language; otherwise empty.",
             },
             {"role": "user", "content": f"Request:\n{request[-WAITS_CHARS:]}\n\nReply:\n{reply[-WAITS_CHARS:]}"},
         ],
@@ -268,7 +275,8 @@ async def waits_for_user(client: httpx.AsyncClient, base_url: str, request: str,
     if not isinstance(data, dict) or not isinstance(data.get("waits"), bool):
         raise GuidedError("the answer did not say whether the reply waits")
     options = data.get("options") if data["waits"] and isinstance(data.get("options"), list) else []
-    return Waiting(data["waits"], tuple(str(o).strip() for o in options if str(o).strip())[:4])
+    goes_on = data.get("goes_on") is True and not data["waits"]
+    return Waiting(data["waits"], tuple(str(o).strip() for o in options if str(o).strip())[:4], goes_on)
 
 
 async def verify_plan(

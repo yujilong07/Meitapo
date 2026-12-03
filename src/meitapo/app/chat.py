@@ -117,8 +117,15 @@ PUSHES = {
     "words_only": "tools are closed now. Answer the user in plain words, from what the steps above found",
     "copied": "that repeated an earlier answer word for word. Answer the user's last message itself, in new "
     "words",
+    # Facts first: the words said the work goes on, and no tool ran, so none was done.
+    "goes_on": "your reply says you are going on with the work, but it called no tool, so nothing more was "
+    "done. Make the next step now with a tool call (write_file, edit_file, run_command, ...). Reply in words "
+    "when the whole request is done; call ask_user only for a decision only the user can make",
 }
-PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1}
+# goes_on: again after each step that did something (a long build stops more than once).
+PUSH_LIMITS = {
+    "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
+}  # fmt: skip
 PUSH = "[Meitapo] Note from the app: {reason}."
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
 COMPACT_STEPS = 12  # steps listed for a finished task in the history
@@ -894,7 +901,14 @@ class ChatService:
                         answer.kind = "no_answer"  # said nothing: the UI says so, never a blank
                         self._save(chat)
                         self._publish_message(chat, answer)
-                    await self._asks_in_words(chat, answer, request)
+                    goes_on = await self._read_words(chat, answer, request)
+                    if goes_on and not final and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
+                        pushed["goes_on"] = pushed.get("goes_on", 0) + 1
+                        self._add_note(chat, answer, Message(
+                            role="note", kind="push", detail={"reason": "goes_on"},
+                            content=PUSH.format(reason=PUSHES["goes_on"]),
+                        ))  # fmt: skip
+                        continue
                     return
                 for call in answer.tool_calls:
                     key = f"{call.name}:{_normalized(call.arguments)}"
@@ -918,6 +932,8 @@ class ChatService:
                     )
                     failures = failures + 1 if call.status == "error" else 0
                     last_failed = call.status == "error"
+                    if not last_failed:
+                        pushed.pop("goes_on", None)  # it did something: the next stop may be pushed again
                     if last_failed:
                         last_error = done[key]
                     if call.change is not None and call.change.status == "applied":
@@ -1070,22 +1086,30 @@ class ChatService:
         )  # fmt: skip
         self._add_note(chat, result.answer, note)
 
-    async def _asks_in_words(self, chat: Chat, answer: Message, request: str) -> None:
+    async def _read_words(self, chat: Chat, answer: Message, request: str) -> bool:
         """Final words that ask the user (in place of ask_user) become the question, with
-        options, so the task is known to wait for the user. Only words with a question
-        mark are looked at (one short request); unknown means an answer, as before."""
+        options, so the task is known to wait for the user. True when the words say the
+        model goes on with the work itself, with no tool called: it has stopped.
+
+        One short request, only where it can matter: words with a question mark, or words
+        in a chat that works on files (a project's, or one where tools ran). A plain
+        answer in a plain chat costs nothing extra. Unknown means an answer, as before."""
         base_url = self._base_url()
-        if answer.status != "done" or answer.kind or base_url is None or not guided.may_ask(answer.content):
-            return
+        if answer.status != "done" or answer.kind or base_url is None or not answer.content.strip():
+            return False
+        works = bool(chat.project) or any(m.tool_calls for m in chat.messages if m is not answer)
+        if not (guided.may_ask(answer.content) or works):
+            return False
         async with self._client_factory() as client:
             try:
-                waiting = await guided.waits_for_user(client, base_url, request, answer.content)
+                reply = await guided.read_reply(client, base_url, request, answer.content)
             except (guided.GuidedError, httpx.HTTPError):
-                return
-        if waiting.waits:
-            answer.kind, answer.options = "question", list(waiting.options)
+                return False
+        if reply.waits:
+            answer.kind, answer.options = "question", list(reply.options)
             self._save(chat)
             self._publish_message(chat, answer)
+        return reply.goes_on and self._policy is not None
 
     def _question(self, chat: Chat, answer: Message, call: ToolCall) -> None:
         """The model asks the user: the question becomes the message, with its options as
@@ -1285,7 +1309,10 @@ class ChatService:
     def _policy_for(self, chat_id: str) -> Policy | None:
         if self._policy is None:
             return None
-        return replace(self._policy(), granted_once=frozenset(self._granted.get(chat_id, ())))
+        chat = self._chats.get(chat_id)
+        found = self._project_of(chat) if chat is not None else None
+        base = Path(found[0].path) if found is not None else None
+        return replace(self._policy(), granted_once=frozenset(self._granted.get(chat_id, ())), base=base)
 
     async def _ask(self, chat: Chat, answer: Message, call: ToolCall) -> Decision:
         """Show the request in the chat and wait for the user's decision. For changes and
