@@ -215,6 +215,7 @@ export interface Project {
   folder: string; // as shown: ~/projects/shop
   exists: boolean; // false until something is built into it
   git: boolean;
+  instructions: string; // the project's instruction file the model is told (AGENTS.md), or ""
   features: Feature[];
   created: number;
 }
@@ -224,6 +225,7 @@ export type Speed = "fast" | "balanced" | "quality";
 export interface Settings {
   thinking: boolean;
   search_key_set: boolean; // the key itself is never sent to the interface
+  instructions: string; // the user's own instructions, in every chat
   workspaces: Workspace[];
   speed: Speed;
   appearance: Appearance;

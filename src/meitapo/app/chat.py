@@ -940,6 +940,8 @@ class ChatService:
                         # The files changed: running the same check or reading the same file
                         # again is progress now, not a repeat.
                         done = {key: done[key]}
+                        if Path(call.change.path).name in instructions.FILES and chat.project:
+                            self._publish_projects()  # the project view shows the file it has now
                         path = _call_path(call)
                         policy = self._policy_for(chat.id)
                         if path and policy is not None:

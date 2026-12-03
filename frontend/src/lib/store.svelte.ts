@@ -281,6 +281,10 @@ export async function setSearchKey(key: string): Promise<void> {
   app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ search_key: key }) });
 }
 
+export async function setInstructions(instructions: string): Promise<void> {
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ instructions }) });
+}
+
 // -- projects -------------------------------------------------------------------
 
 /** The project and feature a chat belongs to, if any. */
@@ -329,6 +333,12 @@ export async function newProjectChat(projectId: string): Promise<void> {
   const empty = emptyChat((c) => c.project === projectId);
   if (empty) await openProjectChat(empty.id);
   else await openProjectChat((await post<Chat>(`/projects/${projectId}/chats`)).id);
+}
+
+/** A chat of the project where the model writes its AGENTS.md (the write is approved). */
+export async function writeInstructions(projectId: string, request: string): Promise<void> {
+  await newProjectChat(projectId);
+  await send(request);
 }
 
 export async function createFeature(projectId: string, title: string, details: string, begin: boolean): Promise<void> {

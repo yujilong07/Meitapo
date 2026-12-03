@@ -13,6 +13,7 @@
     notify,
     pickFolder,
     restartModel,
+    setInstructions,
     setSearchKey,
     setSpeed,
     setThinking,
@@ -46,6 +47,7 @@
         { id: "model" },
         { id: "speed", changed: settings?.speed !== "balanced" },
         { id: "thinking", changed: settings?.thinking === true },
+        { id: "instructions", changed: !!settings?.instructions },
       ],
     },
     { id: "access", rows: [{ id: "folders", changed: folders.length > 0 }] },
@@ -110,6 +112,13 @@
     event.preventDefault();
     addPath(typed.trim());
     typed = "";
+  }
+
+  const INSTRUCTIONS_LENGTH = 4000; // as the core takes them (agent/instructions.py)
+  let rules = $state<string | null>(null); // being edited; null: the saved ones are shown
+  const rulesText = $derived(rules ?? settings?.instructions ?? "");
+  function saveRules() {
+    if (rules !== null) run(() => setInstructions(rules!.trim()).then(() => (rules = null)));
   }
 
   let key = $state("");
@@ -249,6 +258,21 @@
                       <button class="btn small" type="submit" disabled={!typed.trim()}><FolderPlus size={14} /> {t("ws.add")}</button>
                     </form>
                   {/if}
+                {:else if row.id === "instructions"}
+                  <div class="rules">
+                    <textarea
+                      rows="4"
+                      maxlength={INSTRUCTIONS_LENGTH}
+                      placeholder={t("settings.instructions.placeholder")}
+                      value={rulesText}
+                      oninput={(e) => (rules = e.currentTarget.value)}
+                    ></textarea>
+                    <div class="rules-foot">
+                      <span class="auto">{rulesText.length} / {INSTRUCTIONS_LENGTH}</span>
+                      <button class="btn small" disabled={rules === null || rules.trim() === (settings?.instructions ?? "")}
+                        onclick={saveRules}>{t("settings.instructions.save")}</button>
+                    </div>
+                  </div>
                 {:else if row.id === "search"}
                   <span class="auto">
                     {t("settings.search.now")}
@@ -633,6 +657,35 @@
 
   .key input:focus {
     border-color: var(--acid);
+  }
+
+  .rules {
+    display: grid;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .rules textarea {
+    width: 100%;
+    min-height: 84px;
+    resize: vertical;
+    border: 1px solid var(--rule-2);
+    background: none;
+    padding: 7px 10px;
+    color: var(--bright);
+    font: inherit;
+    line-height: 1.5;
+    outline: none;
+  }
+
+  .rules textarea:focus {
+    border-color: var(--acid);
+  }
+
+  .rules-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
 
   .swatches {

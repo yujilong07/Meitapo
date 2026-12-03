@@ -1,5 +1,6 @@
 <script lang="ts">
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import FileText from "@lucide/svelte/icons/file-text";
   import MessageSquarePlus from "@lucide/svelte/icons/message-square-plus";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Play from "@lucide/svelte/icons/play";
@@ -20,6 +21,7 @@
     renameProject,
     startFeature,
     updateFeature,
+    writeInstructions,
   } from "../lib/store.svelte";
   import type { Feature, Project } from "../lib/types";
   import Board from "./Board.svelte";
@@ -73,6 +75,14 @@
       {t("nav.projects")} · <span class="path">{project.folder}</span>
       {#if project.git}<span class="tag">git</span>{/if}
       {#if !project.exists}<span class="tag">{t("project.new_folder")}</span>{/if}
+      {#if project.instructions}
+        <span class="tag file" title={t("project.instructions.used")}>{project.instructions}</span>
+      {:else if project.exists}
+        <button class="tag file" disabled={!ready} title={t("project.instructions.hint")}
+          onclick={() => run(() => writeInstructions(project.id, t("project.instructions.request")))}>
+          <FileText size={11} /> {t("project.instructions.write")}
+        </button>
+      {/if}
     </div>
     <div class="title-row">
       {#if naming !== null}
@@ -219,6 +229,35 @@
     padding: 1px 6px;
     border: 1px solid var(--rule-2);
     color: var(--dim);
+  }
+
+  .tag.file {
+    text-transform: none; /* a file name is shown as it is written */
+  }
+
+  button.tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    vertical-align: bottom;
+    height: 16px; /* no taller than the line it sits in: the header keeps its height */
+    padding: 0 6px;
+    background: none;
+    font: inherit;
+    line-height: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+  }
+
+  button.tag:hover:not(:disabled) {
+    color: var(--acid);
+    border-color: var(--acid);
+  }
+
+  button.tag:disabled {
+    cursor: default;
+    opacity: 0.5;
   }
 
   .title-row {
