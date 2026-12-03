@@ -3,7 +3,7 @@
   import Zap from "@lucide/svelte/icons/zap";
   import Layers from "@lucide/svelte/icons/layers";
   import { memory, speed, tokens } from "../lib/format";
-  import { phaseText, t } from "../lib/i18n";
+  import { phaseText, t, tf } from "../lib/i18n";
   import { app } from "../lib/store.svelte";
   import StatusDot from "./StatusDot.svelte";
 
@@ -45,6 +45,12 @@
       <span class="badge">{lastStats?.decode_tps ? t("status.measured") : t("status.estimated")}</span>
     </span>
     <span class="grow"></span>
+    {#if runtime?.substitute?.running_name}
+      <button class="offer warn" onclick={onChangeModel}>
+        {tf("status.substitute", { wanted: runtime.substitute.wanted_name })}
+      </button>
+      <span class="sep"></span>
+    {/if}
     {#if runtime?.cuda_offer}
       <button class="offer" onclick={onChangeModel} title={t("status.cuda.offer.title")}>
         <Zap size={13} />
@@ -139,5 +145,10 @@
     color: var(--accent);
     font: inherit;
     cursor: pointer;
+  }
+
+  .offer.warn {
+    border-color: var(--warn);
+    color: var(--warn);
   }
 </style>

@@ -310,6 +310,14 @@ def raised_reserve(profile: HardwareProfile, calibration: Calibration | None = N
     return max(ram_reserve(profile, calibration), min(ram_reserve(profile, calibration) + step, total // 2))
 
 
+def free_for_models(
+    profile: HardwareProfile, prefs: Preferences | None = None, calibration: Calibration | None = None
+) -> tuple[int, int]:
+    """RAM and GPU memory a model may use now (after the reserve for other programs)."""
+    budget = _budget(profile, prefs or Preferences(), [], calibration)
+    return budget.ram, budget.gpu
+
+
 def _budget(
     profile: HardwareProfile, prefs: Preferences, notes: list[Note], calibration: Calibration | None = None
 ) -> _Budget:

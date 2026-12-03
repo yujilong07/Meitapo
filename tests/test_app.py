@@ -715,3 +715,61 @@ def test_trying_cuda_over_the_api_needs_the_token(tmp_path: Path):
         assert client.post("/api/runtime/try-cuda", headers={TOKEN_HEADER: "secret"}).json() == {"ok": True}
     assert ctx.runtime.wait_idle(10)
     assert ctx.runtime.state.phase is Phase.ERROR  # no model chosen yet: nothing to compare on
+
+
+# --- the saved model does not fit in the memory free now --------------------------------------
+
+
+def _too_big(monkeypatch, *too_big: str) -> None:
+    real_assign = runtime_module.assign
+
+    def assign(profile, catalog, model_id, *args, **kwargs):
+        if model_id in too_big:
+            raise runtime_module.NoFeasiblePlan(f"{model_id} does not fit in 5.2 GiB of free RAM")
+        return real_assign(profile, catalog, model_id, *args, **kwargs)
+
+    monkeypatch.setattr(runtime_module, "assign", assign)
+
+
+def test_a_model_that_fits_runs_when_the_saved_one_does_not(tmp_path: Path, monkeypatch):
+    _too_big(monkeypatch, "tiny")
+    deps, servers = _deps(tmp_path)
+    small = tmp_path / "Small-Q4_K_M.gguf"
+    small.write_bytes(dense_model(layers=4))
+    deps.store.import_file(small)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    # Never stuck on an error the retry button cannot fix: the app runs what fits, and says so.
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert runtime.state.model.model_id == "small"
+    substitute = runtime.state.substitute
+    assert substitute.wanted_id == "tiny" and substitute.running_name and substitute.needed_bytes > 0
+    assert substitute.free_ram_bytes > 0
+    assert load_settings(deps.settings_path).main_model.id == "tiny"  # tried again on the next start
+
+    runtime.choose("small", "Q4_K_M")  # the user chose: nothing to explain any more
+    assert runtime.wait_idle(10)
+    assert runtime.state.substitute is None
+    runtime.stop()
+
+
+def test_when_nothing_installed_fits_the_user_is_asked_with_the_reason(tmp_path: Path, monkeypatch):
+    _too_big(monkeypatch, "tiny")
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.NEEDS_SETUP and runtime.state.error is None
+    assert runtime.state.substitute.running_name is None and servers == []
+
+
+def test_choosing_a_model_that_does_not_fit_is_a_worded_error(tmp_path: Path, monkeypatch):
+    deps, _ = _deps(tmp_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    _too_big(monkeypatch, "tiny")
+    runtime.choose("tiny", "Q4_K_M")
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.ERROR and runtime.state.error_code == "model.does_not_fit"

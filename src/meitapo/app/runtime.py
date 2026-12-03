@@ -55,7 +55,7 @@ from meitapo.paths import data_dir
 from meitapo.catalog.spec import ModelSpec
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, assign, plan
 from meitapo.planner.measuring import cpu_alternative, should_measure, worth_checking_cpu
-from meitapo.planner.planner import raised_reserve
+from meitapo.planner.planner import free_for_models, raised_reserve
 from meitapo.settings import ModelRef, load_settings, save_settings
 
 WATCH_INTERVAL = 2.0
@@ -131,6 +131,30 @@ class RuntimeState(BaseModel):
     # The NVIDIA GPU runs without CUDA: trying the CUDA build is offered (engines/trial.py).
     cuda_offer: CudaOffer | None = None
     build_trial: BuildTrial | None = None  # how the last try went
+    substitute: Substitute | None = None
+
+
+class Substitute(BaseModel):
+    """The saved model does not fit in the memory free now; another one runs (or none
+    fits). The saved choice is kept: the next start tries it again."""
+
+    model_config = ConfigDict(frozen=True)
+
+    wanted_id: str
+    wanted_quant: str
+    wanted_name: str
+    needed_bytes: int | None
+    free_ram_bytes: int
+    free_gpu_bytes: int
+    running_name: str | None  # None: no installed model fits now
+
+
+class KnownError(RuntimeError):
+    """An error the interface words itself, by code (i18n "runtime.error.*")."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class RuntimeBusy(RuntimeError):
@@ -233,7 +257,8 @@ class ModelRuntime:
             try:
                 target(*args)
             except Exception as exc:  # shown in the UI with a retry button
-                self._set(phase=Phase.ERROR, error=str(exc) or type(exc).__name__, error_code=None, progress=None)
+                code = exc.code if isinstance(exc, KnownError) else None
+                self._set(phase=Phase.ERROR, error=str(exc) or type(exc).__name__, error_code=code, progress=None)
             finally:
                 self._busy.release()
 
@@ -259,6 +284,11 @@ class ModelRuntime:
         if wanted is None or (wanted.id, wanted.quant) not in installed:
             recommended = next((c for c in choices if c.recommended), None)
             wanted = ModelRef(id=recommended.id, quant=recommended.quant) if recommended else None
+        substitute = None
+        saved = next((c for c in choices if wanted and (c.id, c.quant) == (wanted.id, wanted.quant)), None)
+        if engine is not None and saved is not None and saved.installed and not saved.fits:
+            wanted, substitute = self._substitute(profile, saved, choices)
+        self._set(substitute=substitute)
         self._set(build_trial=self.deps.trials.load())
         if engine is not None and wanted is not None and (wanted.id, wanted.quant) in installed:
             self._launch(wanted)  # measured on a first run: the offer can show it
@@ -266,7 +296,23 @@ class ModelRuntime:
             self._set(phase=Phase.NEEDS_SETUP, step="Waiting for the user to choose a model")
         self._offer_cuda(engine, wanted.id if wanted else None)
 
+    def _substitute(
+        self, profile: HardwareProfile, saved: ModelChoice, choices: tuple[ModelChoice, ...]
+    ) -> tuple[ModelRef | None, Substitute]:
+        """The strongest installed model that fits now, to run instead of the saved one."""
+        catalog = self._catalog()
+        fitting = [c for c in choices if c.installed and c.fits]
+        best = max(fitting, key=lambda c: catalog.get(c.id).score, default=None)
+        prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
+        ram, gpu = free_for_models(profile, prefs, self._calibration(profile))
+        substitute = Substitute(
+            wanted_id=saved.id, wanted_quant=saved.quant, wanted_name=saved.name, needed_bytes=saved.needed_bytes,
+            free_ram_bytes=ram, free_gpu_bytes=gpu, running_name=best.name if best else None,
+        )  # fmt: skip
+        return (ModelRef(id=best.id, quant=best.quant) if best else None), substitute
+
     def _install_and_launch(self, ref: ModelRef) -> None:
+        self._set(substitute=None)  # the user chose
         if self._hardware is None:
             self._hardware = self.deps.detect()
         if self._usable_engine() is None:
@@ -310,7 +356,10 @@ class ModelRuntime:
             raise RuntimeError("llama.cpp or the model is missing; choose the model again to install it")
         launch = _Launcher(self, profile, engine, installed.path, spec)
         prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
-        assignment = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
+        try:
+            assignment = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
+        except NoFeasiblePlan as exc:
+            raise KnownError("model.does_not_fit", str(exc)) from exc
         server = launch.start(assignment)
         if should_measure(self._calibration(profile), assignment):
             self._set(phase=Phase.MEASURING, step=f"Measuring {spec.name} on this computer")

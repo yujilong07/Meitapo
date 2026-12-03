@@ -49,6 +49,17 @@ export interface RuntimeState {
   error_code: string | null;
   cuda_offer: { download_bytes: number; current: BuildSpeed | null } | null;
   build_trial: BuildTrial | null;
+  substitute: Substitute | null;
+}
+
+export interface Substitute {
+  wanted_id: string;
+  wanted_quant: string;
+  wanted_name: string;
+  needed_bytes: number | null;
+  free_ram_bytes: number;
+  free_gpu_bytes: number;
+  running_name: string | null;
 }
 
 export interface BuildSpeed {

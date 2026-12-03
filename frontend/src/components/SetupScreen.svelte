@@ -61,6 +61,19 @@
       step: s.step_seconds.toFixed(1),
     });
   const trial = $derived(runtime.build_trial);
+  const substitute = $derived(runtime.substitute);
+  const substituteText = $derived.by(() => {
+    if (!substitute) return "";
+    const values = {
+      wanted: substitute.wanted_name,
+      needed: bytes(substitute.needed_bytes),
+      ram: bytes(substitute.free_ram_bytes),
+      gpu: bytes(substitute.free_gpu_bytes),
+      running: substitute.running_name ?? "",
+    };
+    const free = substitute.free_gpu_bytes ? tf("substitute.free.gpu", values) : tf("substitute.free", values);
+    return tf(substitute.running_name ? "substitute.running" : "substitute.none", { ...values, free });
+  });
   const trialText = $derived.by(() => {
     if (!trial) return "";
     if (!trial.speeds.length) return tf("setup.cuda.no_gpu", { missing: trial.missing.join(", ") || "?" });
@@ -134,6 +147,16 @@
         </button>
       </div>
     {:else}
+      {#if substitute}
+        <div class="substitute">
+          <CircleAlert size={16} />
+          <span>{substituteText}</span>
+          <button class="btn ghost" onclick={() => retry().catch((e) => notify(String(e)))}>
+            <RotateCw size={15} />
+            {t("substitute.retry")}
+          </button>
+        </div>
+      {/if}
       <dl class="facts">
         <div><dt><Cpu size={15} /> {t("setup.hardware")}</dt><dd>{hardware}</dd></div>
         <div>
@@ -290,6 +313,23 @@
   .cuda {
     display: flex;
     margin-top: 8px;
+  }
+
+  .substitute {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 8px 10px;
+    align-items: start;
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--warn) 12%, transparent);
+    font-size: 13px;
+  }
+
+  .substitute .btn {
+    grid-column: 2;
+    justify-self: start;
   }
 
   h3 {
