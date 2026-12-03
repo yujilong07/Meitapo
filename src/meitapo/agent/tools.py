@@ -21,7 +21,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from meitapo.agent import facts, web
+from meitapo.agent import codecheck, facts, web
 from meitapo.agent.changes import Change, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
@@ -404,7 +404,7 @@ class Toolbox:
             return ToolResult("No change: the file already has this content.")
         if auto:
             change = self.changes.apply(change.id)
-            return ToolResult(applied_message(change), change=change, applied=True)
+            return ToolResult(applied_message(change, self.policy), change=change, applied=True)
         return ToolResult(change=change)
 
     def _run_command(self, command: str, cwd: str = "~") -> ToolResult:
@@ -436,10 +436,15 @@ class Toolbox:
         return ToolResult(web=web.WebRequest(kind="page", target=url, start=max(0, int(start))))
 
 
-def applied_message(change: Change) -> str:
+def applied_message(change: Change, policy: Policy | None = None) -> str:
+    """What a write did; with `policy`, also what is wrong in the file as written
+    (`agent/codecheck.py`), so the model fixes it at once."""
     summary = change.summary()
     verb = "Created" if summary["new_file"] else "Changed"
-    return f"{verb} {change.shown_path} (+{summary['added']} -{summary['removed']} lines)."
+    text = f"{verb} {change.shown_path} (+{summary['added']} -{summary['removed']} lines)."
+    if policy is not None:
+        text += codecheck.report(Path(change.path), change.after, policy.base or policy.home, change.shown_path)
+    return text
 
 
 def run_command(command: Command, timeout: float = COMMAND_TIMEOUT) -> tuple[int | None, str]:

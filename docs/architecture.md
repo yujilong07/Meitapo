@@ -20,6 +20,7 @@ the internet except model downloads and, when the user approves it, web search.
    │       ├── agent/changes.py    proposed edits as diffs: approve, apply, undo
    │       ├── agent/guided.py     app-led builds and repairs (narrow JSON questions)
    │       ├── agent/structured.py one narrow JSON question, with room for reasoning
+   │       ├── agent/codecheck.py  what a written file shows is wrong (syntax, missing modules, stubs)
    │       ├── agent/instructions.py the user's and a project's instructions (AGENTS.md) for the prompt
    │       ├── agent/trial.py      start a program like its user would and use it
    │       ├── agent/toolchains.py recipes from catalog/toolchains.toml

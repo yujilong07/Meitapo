@@ -77,6 +77,13 @@ questions are answered in words, as the model would answer them on its own.
 
 The same way in every language, never per framework:
 
+- **Every write is read at once** (`agent/codecheck.py`): the write's result names what
+  the files show is wrong (a syntax error, an import of a project module or a name that
+  does not exist, a function whose body is `pass`), so the model fixes it while the file
+  is in front of it. Nothing is run; packages from outside the project are never judged.
+- **The whole project is checked when the work ends**, not at every stop: words that
+  announce more work are sent back first (`goes_on`). In a project's chat the project's
+  folder is the project, with or without a manifest.
 - Toolchain recipes are data (`catalog/toolchains.toml`): setup, static check,
   missing-dependency patterns, start command.
 - `agent/trial.py` starts the program as its user would, in a temporary copy, and uses

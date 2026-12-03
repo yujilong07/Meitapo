@@ -70,6 +70,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes relative paths in a project's chat      they are taken in the project's folder; a
     (`app/core/config.py` landed in ~/app)         command in its folder before it exists is told
                                                    how to make it
+    writes code that cannot run and goes on        the write's result names what the files show
+    (Gemma 4 12B: a syntax error, imports of the   is wrong (syntax, modules and names that do not
+    project's modules it never wrote, `pass`       exist, `pass` bodies), so it is fixed while the
+    bodies)                                        file is in front of the model
     (the app stopped a whole spec after 16 steps   no step count: the task goes on while it makes
     and waited for "continue")                     progress; a task that fills the context has its
                                                    older steps shortened to a line each
@@ -651,32 +655,30 @@ def _project_chat(folder: str):
 def test_announces_its_next_steps_and_stops(home: Path, tmp_path: Path):
     """Gemma 4 12B on a long build: wrote three files, then "Next I create the repositories.
     Continuing." and stopped; asked why, it said again what it was "now writing", with no
-    call. The words are checked; it is sent back to make the step, and again after a step
-    that did something, never twice in a row for nothing."""
+    call. The words are read first: it is sent back to make the step (again after a step
+    that did something, never twice in a row for nothing), and the project is checked
+    only when the work ends."""
+    (home / "desk").mkdir()
+    (home / "desk" / "README.md").write_text("DeskFlow\n")
     first = call("write_file", {"path": "app/rules.py", "content": "OPEN = 8\n"})
     second = call("write_file", {"path": "app/config.py", "content": "ZONE = 'Europe/Rome'\n"})
-    going = "Створив правила. Наступний крок: конфігурація. Продовжую виконання."
-    still = "Зараз створюю репозиторії та сервіси. Продовжую."
-    goes_on, done = json.dumps({"waits": False, "goes_on": True, "options": []}), json.dumps(
-        {"waits": False, "goes_on": False, "options": []}
-    )
+    going, still = "Створив правила. Наступний крок: конфігурація. Продовжую виконання.", "Зараз створюю сервіси. Продовжую."
+    reply = lambda goes_on: json.dumps({"waits": False, "goes_on": goes_on, "options": []})  # noqa: E731
+    no_plan = "{}"  # the build planner (the request asks for a whole program) gives up: the loop does it
+    library = json.dumps({"start": "", "kind": "library"})  # the check at the end
     chat, model = run_task(
         home, tmp_path, "Напиши DeskFlow повністю сам.",
-        [sse(first), words(going), sse(second), words(still), words(still)],
-        guided=[goes_on, goes_on, goes_on], trusted=(("desk", "auto"),), chat=_project_chat("~/desk"),
+        [sse(first), words(going), sse(second), words(still), words(still), words("Створено два модулі.")],
+        guided=[no_plan, reply(True), reply(True), reply(True), library, reply(False)],
+        trusted=(("desk", "auto"),), chat=_project_chat("~/desk"),
     )  # fmt: skip
     assert kinds(chat, "push") == ["goes_on", "goes_on"]  # after each step that wrote a file
     assert (home / "desk" / "app" / "rules.py").exists() and (home / "desk" / "app" / "config.py").exists()
-    assert chat.messages[-1].content == still  # pushed for nothing once: then it ends, bounded
+    asked = [r["messages"][0]["content"][:20] for r in model.requests if not r.get("stream")]
+    assert asked.index("You tell how to chec") > 3  # checked once, after the pushes, not at every stop
+    assert chat.messages[-1].content == "Створено два модулі."
     note = next(m for m in chat.messages if m.kind == "push").content
     assert "called no tool, so nothing more was done" in note
-
-    # A finished answer in a working chat is checked and stays the answer.
-    chat, _ = run_task(
-        home, tmp_path / "done", "Напиши правила.", [sse(first), words("Готово: app/rules.py.")], guided=[done],
-        trusted=(("desk", "auto"),), chat=_project_chat("~/desk"),
-    )  # fmt: skip
-    assert kinds(chat, "push") == [] and chat.messages[-1].content == "Готово: app/rules.py."
 
 
 def test_writes_relative_paths_in_a_projects_chat(home: Path, tmp_path: Path):
@@ -735,3 +737,24 @@ def test_a_long_task_is_shortened_when_it_fills_the_context(home: Path, tmp_path
     prefixes = [r[:4] for r in after]
     assert all(p == prefixes[0] for p in prefixes)  # one rebuild of the cache, then it holds
     assert all((home / "project" / f"m{n}.py").exists() for n in range(8))
+
+
+def test_writes_code_that_cannot_run(home: Path, tmp_path: Path):
+    broken = "from app.db.session import get_db\n\ndef join(db):\n    service = Waitlist(db.connect()...)\n"
+    write = call("write_file", {"path": "~/project/app/waitlist.py", "content": broken})
+    (home / "project" / "app").mkdir()
+    chat, _ = run_task(
+        home, tmp_path, "Напиши роутер черги.", [sse(write), sse(call("answer", {})), words("Є помилки, виправлю.")],
+        guided=[json.dumps({"start": "", "kind": "library"}), json.dumps({"waits": False, "goes_on": False, "options": []})],
+    )  # fmt: skip
+    result = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"][0].output
+    assert result.startswith("Created ~/project/app/waitlist.py (+4 -0 lines).\nProblems in ~/project/app/waitlist.py")
+    assert "line 4: syntax error" in result and "nothing was run" in result
+    fixed = "from app.db.session import get_db\n\ndef join(db):\n    return db\n"
+    write = call("write_file", {"path": "~/project/app/waitlist.py", "content": fixed})
+    chat, _ = run_task(
+        home, tmp_path / "2", "Виправ.", [sse(write), sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps({"start": "", "kind": "library"}), json.dumps({"waits": False, "goes_on": False, "options": []})],
+    )  # fmt: skip
+    result = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"][0].output
+    assert "line 1: imports app.db.session, which is not in the project (no such file)" in result

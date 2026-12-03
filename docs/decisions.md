@@ -438,3 +438,36 @@ are still approved.
 Rejected: reading the file at every step (breaks the cache mid-task); a fixed length
 (tuned on one context size); instructions in a user message (compacted away with the
 task).
+
+## 29. A task goes on while it makes progress (2026-12-03)
+
+A whole project spec ("write it all yourself") ended after 16 steps and waited for
+"continue"; the owner compared it with Claude Code, which works until the request is
+done. Claude Code, Codex (and Delegatus, which runs them) have no step count: no
+progress ends the work. So does Meitapo now: a repeated step or failures in a row end a
+task; `MAX_STEPS` (200) only stops a loop nobody noticed.
+
+A long task outgrows the context. When a step's context passes 70% of the model's, a
+checkpoint goes into the task and the steps before it are sent one line each (the
+request whole, every step and file written, the model's latest words); the latest two
+messages stay whole. The prompt cache is rebuilt once there, not at every step.
+
+Rejected: a bigger count (any count cuts a big request in the middle); a summary written
+by the model (a small model drops what it did; the app knows it exactly).
+
+## 30. What a written file shows is wrong is said at once (2026-12-03)
+
+Gemma 4 12B wrote DeskFlow's routers with a syntax error, imports of twenty modules it
+never wrote and functions whose body was `pass`, and each write said only "Created".
+Delegatus's builders and Claude Code's hooks check after an edit; Meitapo now reads every
+written Python file (`agent/codecheck.py`, `ast`, nothing run) and the write's result
+names the problems: syntax, a project module or name that does not exist, a stub body.
+Packages from outside the project are never judged. The model fixes them while the file
+is in front of it, and writes the modules it imported.
+
+Words that announce more work ("Continuing.") are read before the project is checked:
+the check runs when the work ends, not at every stop. In a project's chat the project's
+folder is checked even without a manifest.
+
+Next, from Delegatus's pipeline: a reviewer with a fresh context and findings, a fix
+round, and a verifier of the model's claims (the supervisor stage).

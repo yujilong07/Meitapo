@@ -895,6 +895,17 @@ class ChatService:
                     if control is not None and control.name == "answer" and not answer.content.strip():
                         answer.content = _spoken(_json_call({"name": "answer", "arguments": control.arguments})[1])
                     answer.tool_calls = []  # an `answer` call (or a forced end) becomes words
+                    # First whether the words end the work at all: "Continuing." with no call
+                    # has stopped, and is sent back before anything is checked.
+                    reply = None if final else await self._reply_of(chat, answer, request)
+                    if reply is not None and reply.goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
+                        pushed["goes_on"] = pushed.get("goes_on", 0) + 1
+                        self._add_note(chat, answer, Message(
+                            role="note", kind="push", detail={"reason": "goes_on"},
+                            content=PUSH.format(reason=PUSHES["goes_on"]),
+                        ))  # fmt: skip
+                        continue
+                    read = answer
                     result = await self._verify(chat, answer, request, changed, repro)
                     changed = []  # checked: only later changes need another check
                     if result is not None and result.problem:
@@ -936,14 +947,9 @@ class ChatService:
                         answer.kind = "no_answer"  # said nothing: the UI says so, never a blank
                         self._save(chat)
                         self._publish_message(chat, answer)
-                    goes_on = await self._read_words(chat, answer, request)
-                    if goes_on and not final and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
-                        pushed["goes_on"] = pushed.get("goes_on", 0) + 1
-                        self._add_note(chat, answer, Message(
-                            role="note", kind="push", detail={"reason": "goes_on"},
-                            content=PUSH.format(reason=PUSHES["goes_on"]),
-                        ))  # fmt: skip
-                        continue
+                    if answer is not read:  # new last words after the check: read those
+                        reply = await self._reply_of(chat, answer, request)
+                    self._mark_question(chat, answer, reply)
                     return
                 for call in answer.tool_calls:
                     key = f"{call.name}:{_normalized(call.arguments)}"
@@ -1138,30 +1144,37 @@ class ChatService:
         )  # fmt: skip
         self._add_note(chat, result.answer, note)
 
-    async def _read_words(self, chat: Chat, answer: Message, request: str) -> bool:
-        """Final words that ask the user (in place of ask_user) become the question, with
-        options, so the task is known to wait for the user. True when the words say the
-        model goes on with the work itself, with no tool called: it has stopped.
+    async def _reply_of(self, chat: Chat, answer: Message, request: str) -> guided.Waiting | None:
+        """What words that end a step do: wait on the user (a question in words, in place
+        of ask_user), or go on with the work (it says so and called nothing: it stopped).
+        None when unknown or not asked: an answer, as before.
 
         One short request, only where it can matter: words with a question mark, or words
         in a chat that works on files (a project's, or one where tools ran). A plain
-        answer in a plain chat costs nothing extra. Unknown means an answer, as before."""
+        answer in a plain chat costs nothing extra."""
         base_url = self._base_url()
         if answer.status != "done" or answer.kind or base_url is None or not answer.content.strip():
-            return False
+            return None
         works = bool(chat.project) or any(m.tool_calls for m in chat.messages if m is not answer)
         if not (guided.may_ask(answer.content) or works):
-            return False
+            return None
         async with self._client_factory() as client:
             try:
                 reply = await guided.read_reply(client, base_url, request, answer.content)
             except (guided.GuidedError, httpx.HTTPError):
-                return False
-        if reply.waits:
-            answer.kind, answer.options = "question", list(reply.options)
-            self._save(chat)
-            self._publish_message(chat, answer)
-        return reply.goes_on and self._policy is not None
+                return None
+        if self._policy is None:
+            reply = replace(reply, goes_on=False)  # no tools: words are all it has
+        return reply
+
+    def _mark_question(self, chat: Chat, answer: Message, reply: guided.Waiting | None) -> None:
+        """Last words that wait on the user become the question, with options, so the
+        task is known to wait for the user."""
+        if reply is None or not reply.waits or answer.kind:
+            return
+        answer.kind, answer.options = "question", list(reply.options)
+        self._save(chat)
+        self._publish_message(chat, answer)
 
     def _question(self, chat: Chat, answer: Message, call: ToolCall) -> None:
         """The model asks the user: the question becomes the message, with its options as
@@ -1202,6 +1215,8 @@ class ChatService:
                 written = {path: _read_text(root / path) or "" for path in relative}
                 return await self._guided_check(chat, answer, client, base_url, request, plan, written)
         root = _project_root(code[0], policy.home)
+        if root is None and policy.base is not None and code[0].is_relative_to(policy.base):
+            root = policy.base  # a project's chat: its folder is the project, manifest or not
         if root is None:
             return None
         listing = _listing(root)
@@ -1755,7 +1770,7 @@ class ChatService:
             try:
                 applied = await asyncio.to_thread(self.changes.apply, result.change.id)
                 call.change = _view(applied)
-                return self._finish(chat, answer, call, "done", applied_message(applied))
+                return self._finish(chat, answer, call, "done", applied_message(applied, self._policy_for(chat.id)))
             except ChangeError as exc:
                 call.change = _view(self.changes.get(result.change.id))
                 return self._finish(chat, answer, call, "error", f"Error: {exc}")
