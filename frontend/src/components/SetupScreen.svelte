@@ -92,6 +92,8 @@
       </div>
     {:else if runtime.phase === "loading"}
       <div class="center"><LoaderCircle class="spin" size={28} /><p>{t("setup.loading")}</p></div>
+    {:else if runtime.phase === "measuring"}
+      <div class="center"><LoaderCircle class="spin" size={28} /><p>{t("setup.measuring")}</p></div>
     {:else if runtime.phase === "error"}
       <div class="error">
         <div class="error-title"><CircleAlert size={18} /> {t("setup.error")}</div>

@@ -1,6 +1,6 @@
 // Mirrors of the Python models the core sends (meitapo/app/*.py, planner).
 
-export type Phase = "detecting" | "needs_setup" | "installing" | "loading" | "ready" | "error" | "stopped";
+export type Phase = "detecting" | "needs_setup" | "installing" | "loading" | "measuring" | "ready" | "error" | "stopped";
 
 export interface Assignment {
   model_id: string;

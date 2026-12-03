@@ -143,3 +143,26 @@ fallback of decision 12 covers the rest. Rejected: always CUDA first (a 230 MB d
 that cannot run on most Linux machines), always Vulkan (wastes a working CUDA setup).
 Whether downloading NVIDIA's runtime (~450 MB) is worth it is a measurement, not a guess:
 offered later with the numbers.
+
+## 14. The first run of a model measures where it is fastest (2026-12-03)
+
+The planner places a model on the GPU, the CPU or both from estimated speeds, and an
+estimate can be far off (a small or old GPU, a slow backend on a card, RAM slower than
+the tables). Users should not have to know about `meitapo bench`. So the app measures:
+- The first time a model runs and a memory pool it uses was never measured on this
+  machine, the configuration the planner chose is measured while it is loaded anyway
+  (phase `measuring`, ~20 s on an RTX 4060 laptop, ~10 s on its CPU for a 1.7B model).
+- When the CPU could be close (its estimate at least half the GPU's, or the plan moved
+  to it after the GPU was measured), the CPU is measured too.
+- The plan is made again with the measured speeds; if the placement changed, the model
+  restarts that way. Once per pool per machine, and once per configuration (a split
+  model calibrates no pool on its own): later launches start at once.
+- A failed measurement keeps the estimates; a model that dies while measured is
+  reported like any crash (memory: decision 11).
+- On a GPU the warm-up reads a prompt as long as the measured one: Vulkan compiles
+  shaders per batch shape on first use, and without it an RTX 4060 measured 58 tok/s
+  for prompts instead of ~7,000 (a 512-token warm-up was not enough).
+Rejected: measuring every placement and build on every machine (minutes on a weak
+laptop for answers the estimate already gives: an RTX 4090 against laptop RAM), and
+a separate benchmark model (another download). Comparing builds (CUDA against Vulkan)
+uses the same measurement once a second build can run here (offered with numbers).

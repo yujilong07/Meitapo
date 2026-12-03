@@ -8,6 +8,11 @@ from dataclasses import dataclass
 
 import httpx
 
+from meitapo.calibration import BenchResult, EngineFlags
+from meitapo.catalog.estimate import active_bytes_per_token, kv_cost_bytes_per_token
+from meitapo.catalog.spec import ModelSpec
+from meitapo.planner import Assignment
+
 _WORDS = (
     "river", "lantern", "copper", "meadow", "signal", "harbor", "violet", "engine", "orchard", "glacier",
     "timber", "quartz", "falcon", "pepper", "canyon", "marble", "thistle", "beacon", "saddle", "comet",
@@ -43,11 +48,17 @@ def measure(
     long_prompt_tokens: int = 1024,
     generate: int = 48,
     rounds: int = 2,
+    on_gpu: bool = False,
     on_step: Callable[[str], None] | None = None,
 ) -> Speeds:
     """Generation at a short and a long context, and prompt processing at the
-    long one; medians of `rounds` runs after a warm-up. The prompt cache is
-    off, so every run processes its whole prompt."""
+    long one; medians of `rounds` runs after a warm-up. The prompt cache is off, so
+    every run processes its whole prompt.
+
+    `on_gpu`: a GPU backend builds its kernels for each batch shape the first time it
+    meets it (Vulkan on an RTX 4060 compiled shaders for 17 s: prompts measured 58 tok/s
+    instead of 7,000, and a 512-token warm-up was not enough). So on a GPU the warm-up
+    also reads a prompt as long as the measured one. CPU backends build nothing."""
 
     def run(prompt: str, n_predict: int) -> dict:
         response = client.post(
@@ -67,6 +78,8 @@ def measure(
     step = on_step or (lambda _msg: None)
     step("warm-up")
     run(SHORT_PROMPT, 8)
+    if on_gpu:
+        run(filler_prompt(long_prompt_tokens, salt=rounds + 7), 4)
     short, long = [], []
     for i in range(rounds):
         step(f"short context, run {i + 1}/{rounds}")
@@ -85,4 +98,28 @@ def measure(
         long_decode_tps=statistics.median(s["predicted_per_second"] for s in long),
         prompt_tokens=int(statistics.median(s["prompt_n"] for s in long)),
         prefill_tps=statistics.median(s["prompt_per_second"] for s in long),
+    )
+
+
+def bench_result(
+    spec: ModelSpec, a: Assignment, speeds: Speeds, *, threads: int, flags: EngineFlags | None = None
+) -> BenchResult:
+    """A measurement of a running assignment, as the calibration keeps it."""
+    return BenchResult(
+        model_id=a.model_id,
+        quant=a.quant,
+        placement=a.placement.value,
+        gpu_layers=a.gpu_layers,
+        threads=threads,
+        active_bytes_per_token=active_bytes_per_token(spec, a.quant),
+        active_params_b=spec.active_b,
+        kv_cache_type=a.kv_cache_type,
+        kv_bytes_per_token=kv_cost_bytes_per_token(spec),
+        short_context=speeds.short_context,
+        short_decode_tps=speeds.short_decode_tps,
+        long_context=speeds.long_context,
+        long_decode_tps=speeds.long_decode_tps,
+        prompt_tokens=speeds.prompt_tokens,
+        prefill_tps=speeds.prefill_tps,
+        flags=flags or EngineFlags(),
     )

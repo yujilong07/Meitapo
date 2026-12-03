@@ -173,6 +173,10 @@ class FakeServer:
         return "fake log"
 
 
+def _not_measured(base_url: str, on_gpu: bool):
+    raise httpx.ConnectError("not measured in this test")
+
+
 def _deps(tmp_path: Path, *, engine: bool = True) -> tuple[RuntimeDeps, list[FakeServer]]:
     store = ModelStore(tmp_path / "models")
     model_file = tmp_path / "Tiny-Q4_K_M.gguf"
@@ -199,6 +203,7 @@ def _deps(tmp_path: Path, *, engine: bool = True) -> tuple[RuntimeDeps, list[Fak
         install_engine=install_engine,
         http_client=lambda: httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
         make_server=make_server,
+        measure=_not_measured,
         settings_path=tmp_path / "settings.json",
         logs_dir=tmp_path / "logs",
     )
@@ -460,3 +465,107 @@ def test_a_gpu_build_that_sees_no_gpu_is_replaced_and_the_gpu_is_pinned(tmp_path
     assert command[command.index("--device") + 1] == "Vulkan1"  # the RTX, not the Intel GPU
     assert runtime.state.model.backend.value == "vulkan"
     runtime.stop()
+
+
+# --- the first run measures where the model is fastest ---------------------------------------
+
+
+def _speeds(tps: float):
+    from meitapo.engines.bench import Speeds
+
+    return Speeds(short_context=40, short_decode_tps=tps, long_context=1040, long_decode_tps=tps * 0.9,
+                  prompt_tokens=1024, prefill_tps=tps * 10)  # fmt: skip
+
+
+def _measuring(deps: RuntimeDeps, servers: list, gpu_tps: float, cpu_tps: float) -> list[str]:
+    """Measure fake servers: on the GPU at gpu_tps, on the CPU at cpu_tps. Returns where it measured."""
+    measured = []
+
+    def measure(base_url: str, on_gpu: bool):
+        command = next(s.command for s in servers if s.base_url == base_url)
+        on_cpu = command[command.index("--n-gpu-layers") + 1] == "0"
+        measured.append("cpu" if on_cpu else "gpu")
+        return _speeds(cpu_tps if on_cpu else gpu_tps)
+
+    deps.measure = measure
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    return measured
+
+
+def test_the_first_run_is_measured_once_and_kept(tmp_path: Path):
+    deps, servers = _deps(tmp_path)  # a machine without a usable GPU
+    measured = _measuring(deps, servers, gpu_tps=0, cpu_tps=30)
+    bus = RecordingBus()
+    runtime = ModelRuntime(bus, deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert measured == ["cpu"] and len(servers) == 1  # measured while loaded anyway: no reload
+    assert runtime.state.calibrated
+    phases = [e["state"]["phase"] for e in bus.events if e["type"] == "runtime"]
+    assert phases.index("measuring") < phases.index("ready")
+    calibration = deps.calibrations.load(deps.detect())
+    assert calibration.cpu_bandwidth_gbs and calibration.results[0].model_id == "tiny"
+
+    runtime.choose("tiny", "Q4_K_M")  # the next launch trusts the measurement
+    assert runtime.wait_idle(10)
+    assert measured == ["cpu"] and runtime.state.phase is Phase.READY
+    runtime.stop()
+
+
+def test_a_failed_measurement_keeps_the_estimates_and_runs(tmp_path: Path):
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY and len(servers) == 1
+    assert deps.calibrations.load(deps.detect()) is None
+    runtime.stop()
+
+
+def test_a_fast_gpu_is_not_compared_with_the_cpu(tmp_path: Path):
+    deps, servers = _deps(tmp_path)
+    deps.detect = lambda: load_profile("laptop_rtx4060_intel_16gb")
+    # The tiny test model runs at ~300k tok/s by the CPU estimate; the GPU is far faster.
+    measured = _measuring(deps, servers, gpu_tps=5e6, cpu_tps=30)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert measured == ["gpu"] and len(servers) == 1  # the CPU could not come close: not measured
+    assert runtime.state.model.placement.value == "gpu"
+    runtime.stop()
+
+
+def test_a_slow_gpu_loses_to_the_cpu_by_measurement(tmp_path: Path):
+    deps, servers = _deps(tmp_path)
+    deps.detect = lambda: load_profile("laptop_rtx4060_intel_16gb")
+    measured = _measuring(deps, servers, gpu_tps=2, cpu_tps=900)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert measured == ["gpu", "cpu"]
+    assert runtime.state.model.placement.value == "cpu"  # measured faster here
+    assert len(servers) == 2 and not servers[0].running and servers[1].running  # the CPU run is kept
+    assert runtime.base_url == servers[1].base_url
+    runtime.stop()
+
+
+def test_a_model_that_dies_while_measured_is_reported(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(runtime_module, "WATCH_INTERVAL", 0.01)
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+
+    def measure(base_url: str, on_gpu: bool):
+        servers[-1].code = -signal.SIGKILL
+        servers[-1].alive = False
+        time.sleep(0.2)  # the watcher notices
+        raise httpx.RemoteProtocolError("server disconnected")
+
+    deps.measure = measure
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.ERROR and runtime.state.error_code == "model.out_of_memory"

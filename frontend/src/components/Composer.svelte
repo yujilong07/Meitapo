@@ -17,7 +17,7 @@
   const placeholder = $derived(
     ready
       ? t("composer.placeholder")
-      : phase === "loading" || phase === "installing"
+      : phase === "loading" || phase === "measuring" || phase === "installing"
         ? t("composer.placeholder.loading")
         : t("composer.placeholder.offline"),
   );

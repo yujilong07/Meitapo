@@ -1,9 +1,14 @@
 """Model runtime: everything between "the window opened" and "ready to chat".
 
     detecting ──► needs_setup ──(user picks a model)──► installing ──► loading ──► ready
-        │                                                                  ▲          │
-        └──────── engine and chosen model already installed ───────────────┘          ▼
-                                                                         error ◄── crash
+        │                                                                  ▲   │       │
+        └──────── engine and chosen model already installed ───────────────┘   │       ▼
+                                                                  measuring ◄──┘  error ◄── crash
+                                                         (first run here) └──► ready
+
+The first time a model runs on a machine, its speed is measured where the planner put
+it (and on the CPU, when that could be close); then the faster placement runs
+(planner/measuring.py).
 
 Blocking work (detection, downloads, loading the model) runs in a worker
 thread; every state change is published to the UI as a "runtime" event.
@@ -27,6 +32,7 @@ from meitapo.calibration import Calibration, CalibrationStore
 from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import compute_overhead_bytes, kv_bytes_per_token, weight_bytes
 from meitapo.download import ProgressFn
+from meitapo.engines.bench import Speeds, bench_result, measure
 from meitapo.engines.devices import confirmed_profile, device_args
 from meitapo.engines.llamacpp import EngineInstall, install_best, installed_engine
 from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, killed_for_memory, server_command
@@ -35,12 +41,17 @@ from meitapo.hardware.types import GiB, Note
 from meitapo.models.hub import find_quant, list_quants
 from meitapo.models.store import ModelStore, with_installed
 from meitapo.paths import data_dir
+from meitapo.catalog.spec import ModelSpec
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, assign, plan
+from meitapo.planner.measuring import cpu_alternative, should_measure, worth_checking_cpu
 from meitapo.planner.planner import raised_reserve
 from meitapo.settings import ModelRef, load_settings, save_settings
 
 WATCH_INTERVAL = 2.0
 PROGRESS_INTERVAL = 0.25
+# A first-run measurement: one short and one long run (bench.py), short enough to wait for.
+MEASURE_PROMPT_TOKENS = 1024
+MEASURE_GENERATE = 32
 
 
 class Phase(StrEnum):
@@ -48,6 +59,7 @@ class Phase(StrEnum):
     NEEDS_SETUP = "needs_setup"
     INSTALLING = "installing"
     LOADING = "loading"
+    MEASURING = "measuring"  # the first run here: how fast it really is
     READY = "ready"
     ERROR = "error"
     STOPPED = "stopped"
@@ -115,6 +127,14 @@ def _client() -> httpx.Client:
     return httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), headers={"User-Agent": f"meitapo/{__version__}"})
 
 
+def _measure(base_url: str, on_gpu: bool) -> Speeds:
+    with httpx.Client(trust_env=False) as client:  # the local server: never through a proxy
+        return measure(
+            client, base_url, long_prompt_tokens=MEASURE_PROMPT_TOKENS, generate=MEASURE_GENERATE, rounds=1,
+            on_gpu=on_gpu,
+        )  # fmt: skip
+
+
 @dataclass
 class RuntimeDeps:
     """Everything the runtime touches outside itself, replaceable in tests."""
@@ -130,6 +150,7 @@ class RuntimeDeps:
     make_server: Callable[[list[str], int, Path], LlamaServer] = (
         lambda command, port, log: LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log)
     )
+    measure: Callable[[str, bool], Speeds] = _measure  # a running server's speed: base URL, on a GPU
     settings_path: Path | None = None
     logs_dir: Path = field(default_factory=lambda: data_dir() / "logs")
 
@@ -246,8 +267,8 @@ class ModelRuntime:
         profile = self._profile
         assert profile is not None
         catalog = self._catalog()
-        name = catalog.get(ref.id).name
-        self._set(phase=Phase.LOADING, step=f"Loading {name}", progress=None, error=None, error_code=None, model=None)
+        spec = catalog.get(ref.id)
+        self._set(phase=Phase.LOADING, step=f"Loading {spec.name}", progress=None, error=None, error_code=None, model=None)
         old, self._server = self._server, None
         if old:
             old.stop()
@@ -255,23 +276,29 @@ class ModelRuntime:
         installed = self.deps.store.find(ref.id, ref.quant)
         if engine is None or installed is None:
             raise RuntimeError("llama.cpp or the model is missing; choose the model again to install it")
-        settings = load_settings(self.deps.settings_path)
-        prefs = Preferences(speed=settings.speed)
-        calibration = self._calibration(profile)
-        assignment = assign(profile, catalog, ref.id, ref.quant, prefs, calibration)
-        port = free_port()
-        flags = calibration.flags_for(assignment.placement.value, assignment.kv_cache_type) if calibration else None
-        command = server_command(
-            engine.server, installed.path, assignment,
-            threads=profile.cpu.physical_cores, port=port, webui=False, flags=flags,
-            sampling=catalog.get(ref.id).sampling,
-            device=device_args(profile, engine.devices, assignment.backend, assignment.gpu_layers > 0),
-        )  # fmt: skip
-        server = self.deps.make_server(command, port, self.deps.logs_dir / f"llama-server-{ref.id}.log")
-        server.start()
-        self._server = server
-        self._set(phase=Phase.READY, step="Ready", model=assignment)
-        threading.Thread(target=self._watch, args=(server,), name="meitapo-watch", daemon=True).start()
+        launch = _Launcher(self, profile, engine, installed.path, spec)
+        prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
+        assignment = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
+        server = launch.start(assignment)
+        if should_measure(self._calibration(profile), assignment):
+            self._set(phase=Phase.MEASURING, step=f"Measuring {spec.name} on this computer")
+            measured = launch.measure(server, assignment)
+            calibration = self._calibration(profile)
+            planned = assign(profile, catalog, ref.id, ref.quant, prefs, calibration)
+            cpu = cpu_alternative(profile, catalog, ref.id, ref.quant, prefs, calibration)
+            on_gpu = assignment.gpu_layers > 0
+            if measured and on_gpu and self._server is server and cpu and worth_checking_cpu(planned, cpu, calibration):
+                server = launch.restart(server, cpu)
+                launch.measure(server, cpu)
+            if self._server is not server:
+                return  # stopped meanwhile: the watcher or the user said so
+            final = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
+            if launch.command(final) != launch.command(launch.running):
+                server = launch.restart(server, final)
+            assignment = final
+            self._set(calibrated=True, choices=self._choices(profile))
+        if self._server is server:
+            self._set(phase=Phase.READY, step="Ready", model=assignment)
 
     def _watch(self, server: LlamaServer) -> None:
         """Report a crash of the model process. Killed because memory ran out, it is
@@ -280,24 +307,27 @@ class ModelRuntime:
             if not server.running:
                 if self._server is server:
                     self._server = None
-                    if killed_for_memory(server.exit_code):
-                        reserve = self._remember_out_of_memory()
-                        self._set(
-                            phase=Phase.ERROR, model=None, error_code="model.out_of_memory",
-                            error=(
-                                "The system stopped the model: memory ran out. From now on "
-                                f"{reserve / GiB:.1f} GiB of RAM is kept free for other programs; "
-                                "start the model again (it may pick a shorter context or a smaller model)."
-                            ),
-                        )  # fmt: skip
-                    else:
-                        self._set(
-                            phase=Phase.ERROR,
-                            model=None,
-                            error=f"The model process stopped unexpectedly.\n{server.log_tail(8)}",
-                        )
+                    self._report_stopped(server)
                 return
             time.sleep(WATCH_INTERVAL)
+
+    def _report_stopped(self, server: LlamaServer) -> None:
+        if killed_for_memory(server.exit_code):
+            reserve = self._remember_out_of_memory()
+            self._set(
+                phase=Phase.ERROR, model=None, error_code="model.out_of_memory",
+                error=(
+                    "The system stopped the model: memory ran out. From now on "
+                    f"{reserve / GiB:.1f} GiB of RAM is kept free for other programs; "
+                    "start the model again (it may pick a shorter context or a smaller model)."
+                ),
+            )  # fmt: skip
+        else:
+            self._set(
+                phase=Phase.ERROR,
+                model=None,
+                error=f"The model process stopped unexpectedly.\n{server.log_tail(8)}",
+            )
 
     # -- helpers ----------------------------------------------------------------
 
@@ -396,6 +426,57 @@ class ModelRuntime:
             self.state = self.state.model_copy(update=changes)
             state = self.state
         self.bus.publish("runtime", state=state.model_dump(mode="json"))
+
+
+class _Launcher:
+    """Starts one model on the installed build, and measures it (first runs)."""
+
+    def __init__(
+        self, runtime: ModelRuntime, profile: HardwareProfile, engine: EngineInstall, model_path: Path, spec: ModelSpec
+    ) -> None:
+        self.runtime, self.profile, self.engine, self.model_path, self.spec = runtime, profile, engine, model_path, spec
+        self.running: Assignment | None = None
+
+    def command(self, a: Assignment | None, port: int = 0) -> list[str]:
+        if a is None:
+            return []
+        calibration = self.runtime._calibration(self.profile)
+        return server_command(
+            self.engine.server, self.model_path, a,
+            threads=self.profile.cpu.physical_cores, port=port, webui=False,
+            flags=calibration.flags_for(a.placement.value, a.kv_cache_type) if calibration else None,
+            sampling=self.spec.sampling,
+            device=device_args(self.profile, self.engine.devices, a.backend, a.gpu_layers > 0),
+        )  # fmt: skip
+
+    def start(self, a: Assignment) -> LlamaServer:
+        runtime = self.runtime
+        port = free_port()
+        server = runtime.deps.make_server(
+            self.command(a, port), port, runtime.deps.logs_dir / f"llama-server-{a.model_id}.log"
+        )
+        server.start()
+        runtime._server = server
+        self.running = a
+        threading.Thread(target=runtime._watch, args=(server,), name="meitapo-watch", daemon=True).start()
+        return server
+
+    def restart(self, server: LlamaServer, a: Assignment) -> LlamaServer:
+        """Stop this server (its memory is needed) and start the model as `a`."""
+        self.runtime._server = None  # an intended stop: the watcher stays quiet
+        server.stop()
+        return self.start(a)
+
+    def measure(self, server: LlamaServer, a: Assignment) -> bool:
+        """Measure the running server and keep the result. A failed measurement only
+        means the plan keeps its estimates; a server that died says why (watcher)."""
+        try:
+            speeds = self.runtime.deps.measure(server.base_url, a.gpu_layers > 0)
+        except (httpx.HTTPError, KeyError, ValueError):
+            return False
+        result = bench_result(self.spec, a, speeds, threads=self.profile.cpu.physical_cores)
+        self.runtime.deps.calibrations.add(self.profile, result)
+        return True
 
 
 def _summary(profile: HardwareProfile) -> HardwareSummary:

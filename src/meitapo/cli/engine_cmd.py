@@ -9,8 +9,7 @@ from pathlib import Path
 
 import httpx
 
-from meitapo.calibration import BenchResult, CalibrationStore, EngineFlags
-from meitapo.catalog.estimate import active_bytes_per_token, kv_cost_bytes_per_token
+from meitapo.calibration import CalibrationStore, EngineFlags
 from meitapo.cli.common import (
     CliError,
     Progress,
@@ -24,7 +23,7 @@ from meitapo.cli.common import (
 from meitapo.cli.format import format_assignment, format_sampling
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.download import DownloadError
-from meitapo.engines.bench import measure
+from meitapo.engines.bench import bench_result, measure
 from meitapo.engines.devices import missing_libraries, no_gpu_note
 from meitapo.engines.llamacpp import (
     EngineError,
@@ -198,7 +197,10 @@ def _tune(
         )  # fmt: skip
         try:
             with LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log) as server, http_client() as client:
-                speeds = measure(client, server.base_url, long_prompt_tokens=args.prompt_tokens, generate=args.generate, rounds=1)
+                speeds = measure(
+                    client, server.base_url, long_prompt_tokens=args.prompt_tokens, generate=args.generate, rounds=1,
+                    on_gpu=assignment.gpu_layers > 0,
+                )  # fmt: skip
         except (EngineError, httpx.HTTPError) as exc:
             print(f"      did not run: {exc}")
             continue
@@ -295,29 +297,13 @@ def run_bench(args: argparse.Namespace) -> int:
                 server.base_url,
                 long_prompt_tokens=args.prompt_tokens,
                 generate=args.generate,
+                on_gpu=assignment.gpu_layers > 0,
                 on_step=lambda msg: print(f"  ... {msg}"),
             )
     except (EngineError, httpx.HTTPError) as exc:
         raise CliError(f"benchmark failed: {exc}") from exc
 
-    result = BenchResult(
-        model_id=assignment.model_id,
-        quant=assignment.quant,
-        placement=assignment.placement.value,
-        gpu_layers=assignment.gpu_layers,
-        threads=threads,
-        active_bytes_per_token=active_bytes_per_token(spec, assignment.quant),
-        active_params_b=spec.active_b,
-        kv_cache_type=assignment.kv_cache_type,
-        kv_bytes_per_token=kv_cost_bytes_per_token(spec),
-        short_context=speeds.short_context,
-        short_decode_tps=speeds.short_decode_tps,
-        long_context=speeds.long_context,
-        long_decode_tps=speeds.long_decode_tps,
-        prompt_tokens=speeds.prompt_tokens,
-        prefill_tps=speeds.prefill_tps,
-        flags=flags or EngineFlags(),
-    )
+    result = bench_result(spec, assignment, speeds, threads=threads, flags=flags)
     calibration = CalibrationStore().add(profile, result)
     print("Measured")
     print(f"  generation, short context:        {speeds.short_decode_tps:6.1f} tok/s")

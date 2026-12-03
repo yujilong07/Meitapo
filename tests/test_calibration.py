@@ -155,15 +155,29 @@ def test_measure_uses_medians_after_a_warm_up():
 
     steps = []
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        speeds = measure(client, "http://x", long_prompt_tokens=1024, generate=40, rounds=2, on_step=steps.append)
-    assert len(calls) == 1 + 2 + 2  # warm-up, short, long
+        speeds = measure(client, "http://x", long_prompt_tokens=1024, generate=40, rounds=2, on_gpu=True, on_step=steps.append)
+    assert len(calls) == 2 + 2 + 2  # warm-up (short, and long: on a GPU), short, long
     assert calls[0]["n_predict"] == 8
+    assert len(calls[1]["prompt"]) > 200  # a GPU builds its batch kernels here, not in a measured run
     assert speeds.short_context == pytest.approx(10 + 20)
     assert speeds.long_context == pytest.approx(1000 + 20)
-    assert speeds.short_decode_tps == pytest.approx(6.025)  # median of runs 2 and 3
-    assert speeds.long_decode_tps == pytest.approx(4.045)
-    assert speeds.prefill_tps == pytest.approx(24.5)
+    assert speeds.short_decode_tps == pytest.approx(6.035)  # median of runs 3 and 4
+    assert speeds.long_decode_tps == pytest.approx(4.055)
+    assert speeds.prefill_tps == pytest.approx(25.5)
     assert steps[0] == "warm-up" and len(steps) == 5
+
+
+def test_on_the_cpu_the_warm_up_is_short():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        timings = {"prompt_n": 10, "prompt_per_second": 20.0, "predicted_n": 8, "predicted_per_second": 5.0}
+        return httpx.Response(200, json={"timings": timings})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        measure(client, "http://x", long_prompt_tokens=1024, generate=8, rounds=1)
+    assert len(calls) == 1 + 1 + 1  # nothing to build on a CPU: no long warm-up
 
 
 def test_filler_prompt_is_long_and_varied():

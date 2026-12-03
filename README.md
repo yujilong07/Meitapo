@@ -55,7 +55,8 @@ models, llama.cpp builds, chats, settings, logs and speed calibration.
 5. **Estimate speed** at 4K tokens of context in use (an agent mid-task):
    generation = weights read at weight bandwidth + KV cache read at
    attention bandwidth; prompt processing = compute rate / active params.
-   `meitapo bench` measures all three on this machine.
+   The app measures all three the first time a model runs on a machine
+   (`meitapo bench` does it by hand).
 6. **Choose** the strongest main model that reaches the speed target, then a
    small *guard* model for checking risky actions, then a *reviewer* from a
    different model family — each only if memory and speed allow. Otherwise

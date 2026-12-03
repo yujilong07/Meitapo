@@ -21,6 +21,7 @@
   }
 
   .loading,
+  .measuring,
   .installing,
   .detecting {
     background: var(--warn);
