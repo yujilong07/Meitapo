@@ -141,11 +141,15 @@ def system_language() -> str | None:
     return None
 
 
-def system_prompt(policy: Policy, language: str | None = None, about: str = "", scope: str = "") -> str:
+def system_prompt(
+    policy: Policy, language: str | None = None, about: str = "", scope: str = "", rules: str = ""
+) -> str:
     """Short and action-oriented: small models echo rule-like sentences
     instead of following them (measured with Qwen3 1.7B). `about`: facts about the
     running model (which one, where, how fast), which only the app knows. `scope`: the
-    project (and feature) the chat is about, fixed for the chat."""
+    project (and feature) the chat is about, fixed for the chat. `rules`: the user's and
+    the project's instructions (agent/instructions.py), last, so they win over the
+    app's defaults (a project may want answers in English)."""
     # Nothing that changes during a chat (like granted folders) goes in here: the prompt
     # is the start of every request, and the prompt cache keys on it. `about` changes
     # only with the model, and a new model server starts with an empty cache anyway.
@@ -167,6 +171,7 @@ def system_prompt(policy: Policy, language: str | None = None, about: str = "", 
         # Small models ignore "the user's language"; naming it works (Qwen3 1.7B answered
         # Ukrainian requests in English before).
         + (f"Reply in {language} unless the user writes in another language." if language else "Reply in the user's language.")
+        + (f"\n\n{rules}" if rules else "")
     )
 
 

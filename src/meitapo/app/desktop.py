@@ -70,6 +70,8 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         changes=changes,
         search_key=lambda: load_settings().search_key,
         about=runtime.about,
+        user_instructions=lambda: load_settings().instructions,
+        context=runtime.context,
     )
     reviews = ReviewService(bus, lambda: runtime.base_url, policy=_policy, changes=changes, language=language)
     port = port or free_port()

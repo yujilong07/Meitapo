@@ -414,3 +414,27 @@ session token like every request); the core opens the window's own dialog
 the folder already typed, or the nearest one that exists. Without a window (`meitapo app
 --no-window`, a browser tab) there is no dialog: the button is not shown and the path is
 typed. No JavaScript bridge is used anywhere.
+
+## 28. The user's and a project's instructions (2026-12-03)
+
+A model knows nothing of a project's conventions: how it is built and tested, its style,
+what must not be touched. The user writes their own instructions in the settings (every
+chat), and a project keeps its own in its folder: `AGENTS.md`, the file several coding
+agents read, or `CLAUDE.md` when there is no `AGENTS.md` (`agent/instructions.py`). Both
+go at the end of the system prompt, after the app's defaults, so they win (a project may
+want answers in English); the guided build's plan and files are told them too.
+
+They are read when a task starts and kept for the task: a model that edits `AGENTS.md`
+mid-task would otherwise change the prompt's prefix, and the server would read the whole
+chat again (minutes on a CPU). Their share is at most 1/8 of the running model's context,
+never a fixed length; a longer file is cut at a line and the model is told which lines
+are left, to read them with `read_file`.
+
+The project file is read only from the project's folder, through the same path checks as
+the model's tools: a cloned repository's `AGENTS.md` may be a link to `~/.ssh/id_rsa`, and
+whatever is read is shown to the model. Instructions grant nothing: writes and commands
+are still approved.
+
+Rejected: reading the file at every step (breaks the cache mid-task); a fixed length
+(tuned on one context size); instructions in a user message (compacted away with the
+task).

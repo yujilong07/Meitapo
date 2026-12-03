@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
-from meitapo.agent import facts, guided, toolchains, trial, web
+from meitapo.agent import facts, guided, instructions, toolchains, trial, web
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
     TOOL_SPECS,
@@ -262,7 +262,7 @@ class _TooManyCalls(Exception):
 
 
 def history(
-    chat: Chat, policy: Policy | None, language: str | None = None, about: str = "", scope: str = ""
+    chat: Chat, policy: Policy | None, language: str | None = None, about: str = "", scope: str = "", rules: str = ""
 ) -> list[dict]:
     """The conversation in OpenAI format. Pure function of the stored chat
     (the system prompt names only the home folder, never grants that change
@@ -272,7 +272,7 @@ def history(
     costs time at every step, and a small model takes an old failed attempt's steps and
     errors for the current state. The current task, from the user's last message, is
     sent in full."""
-    out: list[dict] = [{"role": "system", "content": system_prompt(policy, language, about, scope)}] if policy else []
+    out: list[dict] = [{"role": "system", "content": system_prompt(policy, language, about, scope, rules)}] if policy else []
     starts = [i for i, m in enumerate(chat.messages) if m.role == "user"]
     current = starts[-1] if starts else 0
     for begin, end in zip(starts, starts[1:]):
@@ -364,6 +364,8 @@ class ChatService:
         about: Callable[[], str] = lambda: "",
         tasks: TaskStore | None = None,
         projects: ProjectStore | None = None,
+        user_instructions: Callable[[], str] = lambda: "",
+        context: Callable[[], int] = lambda: 0,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -373,6 +375,9 @@ class ChatService:
         self._trust = trust  # remember a folder the user allowed "always"
         self._language = language  # the language answers should be in
         self._about = about  # facts about the running model, for the model itself
+        self._user_instructions = user_instructions  # the user's own instructions (settings)
+        self._context = context  # the running model's context size in tokens (0: unknown)
+        self._rules: dict[str, str] = {}  # chat id -> instructions read when its task started
         self._granted: dict[str, set[Path]] = {}  # chat id -> folders allowed once
         self.changes = changes or ChangeLog()
         self._chats: dict[str, Chat] = {}
@@ -447,6 +452,7 @@ class ChatService:
         self.tasks.forget_chat(chat_id)
         self._publish_tasks()
         chat = self._chats.pop(chat_id, None)
+        self._rules.pop(chat_id, None)
         (self.root / f"{chat_id}.json").unlink(missing_ok=True)
         self.bus.publish("chats", chats=self.list())
         if chat is not None and chat.feature:
@@ -579,8 +585,10 @@ class ChatService:
         out = []
         for project in self.projects.projects:
             folder = Path(project.path)
+            rules = instructions.find(folder, self._policy()) if self._policy else None
             out.append(project.model_dump(mode="json") | {
                 "folder": self._shown(folder), "exists": folder.is_dir(), "git": (folder / ".git").exists(),
+                "instructions": rules.name if rules else "",  # the file the model is told, if any
             })  # fmt: skip
         return out
 
@@ -671,6 +679,17 @@ class ChatService:
         project, feature = found
         return _projects.scope(project, feature, self._shown(Path(project.path)))
 
+    def _read_rules(self, chat: Chat) -> str:
+        """The user's and the chat's project's instructions, as the model is told them."""
+        user = self._user_instructions().strip()[: instructions.USER_LENGTH]
+        found = self._project_of(chat)
+        policy = self._policy_for(chat.id)
+        project = None
+        if found is not None and policy is not None:
+            limit = instructions.budget(self._context())
+            project = instructions.read(Path(found[0].path), policy, max(limit - len(user), limit // 2))
+        return instructions.section(user, project)
+
     def _placed(self, chat: Chat, request: str) -> str:
         """The request as the app reads it: in a project's chat, a request that names no
         path is about the project's folder, so the app opens it first, checks it after a
@@ -724,6 +743,7 @@ class ChatService:
         nudged = False  # reminded once about a repeated answer
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
         request = self._placed(chat, request)
+        self._rules[chat.id] = self._read_rules(chat)
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
         repeats = 0
@@ -1137,7 +1157,7 @@ class ChatService:
         has a whole sentence of an earlier one (`_copied`). Either is cut (`repeat`)."""
         policy = self._policy_for(chat.id)
         payload: dict = {
-            "messages": history(chat, policy, self._language, self._about(), self._scope(chat)),
+            "messages": history(chat, policy, self._language, self._about(), self._scope(chat), self._rules.get(chat.id, "")),
             "stream": True,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": thinking},
@@ -1302,15 +1322,19 @@ class ChatService:
         if policy is None or base_url is None:
             raise guided.GuidedError("no model or tools")
         async with self._client_factory() as client:
+            # The model writing the files is told the instructions too (how the project is
+            # built, its style); the app's own reading of the request stays on the words.
+            rules = self._rules.get(chat.id, "")
+            brief = f"{request}\n\n{rules}" if rules else request
             try:
-                plan = await guided.make_plan(client, base_url, request, str(policy.home), self._language)
+                plan = await guided.make_plan(client, base_url, brief, str(policy.home), self._language)
             except httpx.HTTPError as exc:
                 raise guided.GuidedError(str(exc)) from exc
             answer.content = guided.outline(plan)
             self._publish_message(chat, answer)
             written: dict[str, str] = {}
             for file in plan.files:
-                content = await self._guided_write(chat, answer, client, base_url, request, plan, file, written)
+                content = await self._guided_write(chat, answer, client, base_url, brief, plan, file, written)
                 if content is not None:
                     written[file.path] = content
             result = await self._guided_check(chat, answer, client, base_url, request, plan, written)

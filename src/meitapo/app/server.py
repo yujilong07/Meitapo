@@ -20,9 +20,10 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from meitapo import __version__
+from meitapo.agent.instructions import USER_LENGTH
 from meitapo.agent.workspace import Workspace
 from meitapo.review.service import ReviewService
 from meitapo.review.source import Mode, SourceError, Target
@@ -70,6 +71,7 @@ class SettingsPatch(BaseModel):
     speed: SpeedPreference | None = None  # applies when the model restarts (/api/runtime/restart)
     appearance: Appearance | None = None
     search_key: str | None = None  # "" removes the key
+    instructions: str | None = Field(default=None, max_length=USER_LENGTH)  # "" removes them
 
 
 class WorkspacesRequest(BaseModel):
@@ -168,8 +170,9 @@ def create_app(ctx: AppContext) -> FastAPI:
         settings: Settings = load_settings(ctx.settings_path)
         # The fields themselves, not a dump: a nested model (appearance) stays a model.
         update = {name: value for name, value in patch if value is not None}
-        if "search_key" in update:
-            update["search_key"] = update["search_key"].strip()
+        for name in ("search_key", "instructions"):
+            if name in update:
+                update[name] = update[name].strip()
         settings = settings.model_copy(update=update)
         save_settings(settings, ctx.settings_path)
         ctx.bus.publish("settings", settings=settings.view())

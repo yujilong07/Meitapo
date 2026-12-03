@@ -243,6 +243,11 @@ class ModelRuntime:
         build on the main model, keep the faster one."""
         self._spawn(self._try_cuda)
 
+    def context(self) -> int:
+        """The running model's context size in tokens (0 while none runs)."""
+        model = self.state.model
+        return model.context if model is not None else 0
+
     def about(self) -> str:
         """Facts about the running model, for the model itself (see `describe_model`)."""
         return describe_model(self.state)

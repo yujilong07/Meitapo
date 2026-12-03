@@ -70,9 +70,11 @@ def run_task(
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
     earlier: Iterable[Message] = (), about: str = "", chat: Callable[[ChatService], Chat] | None = None,
+    instructions: str = "", context: int = 0,
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
-    `chat`: makes the chat to send in (a project's), else a new chat of its own."""
+    `chat`: makes the chat to send in (a project's), else a new chat of its own;
+    `instructions`: the user's own (settings); `context`: the model's context size."""
     model = Model(steps, guided)
     policy = Policy(
         home=home,
@@ -85,7 +87,7 @@ def run_task(
         policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
         auto_decide=lambda call: decide,
         web_client=lambda: httpx.Client(transport=httpx.MockTransport(internet or _offline)),
-        about=lambda: about,
+        about=lambda: about, user_instructions=lambda: instructions, context=lambda: context,
     )  # fmt: skip
 
     async def scenario() -> Chat:

@@ -42,6 +42,7 @@ class Settings(BaseModel):
     thinking: bool = False  # let reasoning models think before answering (slower)
     workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
     search_key: str = ""  # a Brave Search API key; empty: search without an account
+    instructions: str = ""  # the user's own instructions to the model, in every chat (agent/instructions.py)
     appearance: Appearance = Appearance()
 
     def view(self) -> dict:
