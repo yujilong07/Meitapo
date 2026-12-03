@@ -18,6 +18,7 @@ the internet except model downloads and, when the user approves it, web search.
    │       ├── agent/workspace.py  where the model may read and write; when to ask
    │       ├── agent/changes.py    proposed edits as diffs: approve, apply, undo
    │       ├── agent/guided.py     app-led builds and repairs (narrow JSON questions)
+   │       ├── agent/structured.py one narrow JSON question, with room for reasoning
    │       ├── agent/trial.py      start a program like its user would and use it
    │       ├── agent/toolchains.py recipes from catalog/toolchains.toml
    │       ├── agent/facts.py      exact facts about a project (definitions, imports)

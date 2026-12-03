@@ -77,6 +77,11 @@ STUCK = (
     "what the results above show; if a step failed, say that it failed and why."
 )
 STUCK_FAILURE = "\nThe last failed step gave: {output}"
+# A program the check could not start: said, so "it works" is never claimed unseen.
+UNCHECKED = (
+    "[Meitapo] Note from the app: the program was not started: no command to start it is known. Its "
+    "dependencies and static checks passed; whether it runs is not checked. Do not say that it runs."
+)
 # A repeated call is not run again; the model gets the earlier result back, so it cannot
 # take the refusal itself for a result ("already done above" read as "it worked").
 REPEATED = "Not run again: this exact call was already made above, and it gave:\n{earlier}"
@@ -200,8 +205,8 @@ class Message(BaseModel):
     status: Literal["done", "streaming", "stopped", "error"] = "done"
     repeat: bool = False  # cut off: it copied an earlier answer; left out of the history
     kind: str = ""  # for notes: "" (a reminder to the model), "diagnosis" (shown with its text)
-    # "import_fix" (Meitapo corrected an import itself) or "run_hint" (how to start the app);
-    # the UI words those two from `detail`. For an assistant message: "question" (it asks
+    # "import_fix" (Meitapo corrected an import itself), "run_hint" (how to start the app)
+    # or "unchecked" (the program could not be started); the UI words these itself. For an assistant message: "question" (it asks
     # the user, who can pick one of `options`) or "no_answer" (the model said nothing).
     detail: dict[str, str] = {}
     options: list[str] = []
@@ -673,9 +678,10 @@ class ChatService:
                     answer.tool_calls = []
                     try:
                         result = await self._guided(chat, answer, _build_request(request, control))
-                    except guided.GuidedError:
+                    except guided.GuidedError as exc:
+                        # The facts, or the model describes a build that never happened.
                         stuck = "build_failed"
-                        self._stuck(chat, stuck)
+                        self._stuck(chat, stuck, failure=_build_failure(exc, answer))
                         continue
                     if not result.problem:
                         return
@@ -968,7 +974,10 @@ class ChatService:
             try:
                 plan = await guided.verify_plan(client, base_url, request, policy.show(root), listing, relative)
             except guided.GuidedError:
-                return None
+                # No plan: checked anyway with what the files show (dependencies, the
+                # toolchain's check and start), never left unchecked in silence.
+                files = [guided.PlannedFile(path, "") for path in relative]
+                plan = guided.Plan(folder=policy.show(root), files=files, start="", kind="program")
             written = {path: _read_text(root / path) or "" for path in relative}
             return await self._guided_check(chat, answer, client, base_url, request, plan, written)
 
@@ -1260,6 +1269,8 @@ class ChatService:
                     self._run_hint(chat, answer, folder, root, chain, start, outcome)
                     return CheckResult(answer)
             if failed is None and outcome is None:
+                if not start and kind != "library":
+                    self._add_note(chat, answer, Message(role="note", kind="unchecked", content=UNCHECKED))
                 return CheckResult(answer)  # everything passed (or there is nothing to run)
             if failed is not None:
                 assert failed.command is not None
@@ -1836,6 +1847,13 @@ def _build_request(request: str, call: ToolCall) -> str:
 
 def _manifests() -> set[str]:
     return {chain.manifest for chain in toolchains.toolchains() if chain.manifest} | {"pyproject.toml"}
+
+
+def _build_failure(exc: Exception, answer: Message) -> str:
+    """Why the app's build failed and what it left on disk, for the note that ends it."""
+    written = [_call_path(c) for c in answer.tool_calls if c.name == "write_file" and c.status == "done"]
+    left = f"Files written: {', '.join(p for p in written if p)}." if written else "No file was written."
+    return f"The app could not build the project: {exc}. {left} Nothing was run."
 
 
 def _project_root(path: Path, home: Path) -> Path | None:

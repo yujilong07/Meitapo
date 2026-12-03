@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from meitapo.agent import structured
 from meitapo.catalog import Catalog
 from meitapo.hardware import HardwareProfile
 
@@ -20,3 +21,12 @@ def load_profile(name: str) -> HardwareProfile:
 @pytest.fixture(scope="session")
 def catalog() -> Catalog:
     return Catalog.load_default()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_model_room():
+    """What one test's model taught about reasoning room must not leak into the next."""
+    structured.forget()
+    yield
+    structured.forget()
+

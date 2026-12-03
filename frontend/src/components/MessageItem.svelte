@@ -102,6 +102,8 @@
   <div class="note">{tx(`message.push.${message.detail?.reason}`)}</div>
 {:else if message.role === "note" && message.kind === "stuck"}
   <div class="note">{tf("message.stuck", { reason: tx(`message.stuck.${message.detail?.reason}`) })}</div>
+{:else if message.role === "note" && message.kind === "unchecked"}
+  <div class="note">{t("message.unchecked")}</div>
 {:else if message.role === "note" && message.kind === "import_fix"}
   <div class="diagnosis"><strong>{t("message.diagnosis")}:</strong> {tf("message.import_fix", message.detail ?? {})}</div>
 {:else if message.role === "note" && message.kind === "run_hint"}

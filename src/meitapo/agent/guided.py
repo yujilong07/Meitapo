@@ -37,6 +37,7 @@ from pathlib import Path
 
 import httpx
 
+from meitapo.agent import structured
 from meitapo.agent.toolchains import Toolchain
 
 MAX_FILES = 8
@@ -120,22 +121,10 @@ class GuidedError(RuntimeError):
 
 
 async def _complete(client: httpx.AsyncClient, base_url: str, messages: list[dict], max_tokens: int, schema: dict | None = None) -> str:
-    payload: dict = {
-        "messages": messages,
-        "temperature": 0.2,
-        "max_tokens": max_tokens,
-        "cache_prompt": True,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-    if schema:
-        payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
     try:
-        response = await client.post(f"{base_url}/v1/chat/completions", json=payload)
-        if response.status_code != 200:
-            raise GuidedError(f"model server answered HTTP {response.status_code}: {response.text[:200]}")
-        return response.json()["choices"][0]["message"].get("content") or ""
-    except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
-        raise GuidedError(f"no usable answer from the model: {exc}") from exc
+        return await structured.ask_json(client, base_url, messages, max_tokens, schema)
+    except structured.StructuredError as exc:
+        raise GuidedError(str(exc)) from exc
 
 
 async def make_plan(client: httpx.AsyncClient, base_url: str, request: str, home: str, language: str | None) -> Plan:

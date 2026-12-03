@@ -350,3 +350,27 @@ wants the user until the user writes in that chat again; then it reads "asked a
 question", not "waits for you". The current step is published, not saved on every call
 (it is saved with the next stage change): it is only true while the task runs.
 
+
+## 25. Structured requests make room for a model that reasons (2026-12-03)
+
+The app asks the model short structured questions itself (a build plan, how to check a
+project, a diagnosis, a review verdict) with a small `max_tokens`, sized for the answer.
+gpt-oss reasons before every answer even when the template is asked not to, and the
+reasoning counts against the same limit: in the owner's run a plan was cut at 700 tokens
+and a check plan at 200, both inside the reasoning. The app then had no plan, and two
+silent paths made it worse: a failed build ended with a note that said only "failed",
+so the model described a build that never happened; a failed check plan returned
+"nothing to check", so a broken project was never run and was reported as working.
+
+All structured requests now go through `agent/structured.py`. A reply cut while the
+model reasoned is asked again (the prompt is cached) with room for the reasoning it
+showed, and the room is kept for that model server, capped at `MAX_ROOM`; a reply cut
+without reasoning is an error, as before. The room is measured from the model, never a
+constant tuned on one of them: a model that does not reason never gets it. The failures
+now state facts: a failed build says why and which files were written, or that none
+were; a project whose check cannot be planned is checked with what its files show (the
+toolchain's setup, static check and start), and a program nobody could start is said to
+be unstarted, so the model cannot claim it runs.
+
+Rejected: a cloud model for the hard parts (Meitapo stays local: it is the point of it); raising
+every budget to a large constant (a slow CPU would wait for answers it never needed).

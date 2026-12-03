@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from meitapo.agent import structured
 from meitapo.review.checks import CheckFinding
 from meitapo.review.diff import FileDiff
 
@@ -85,24 +86,14 @@ class ReviewError(RuntimeError):
 
 
 async def _ask(client: httpx.AsyncClient, base_url: str, messages: list[dict], schema: dict, max_tokens: int) -> dict:
-    response = await client.post(
-        f"{base_url}/v1/chat/completions",
-        json={
-            "messages": messages,
-            "temperature": 0.2,
-            "max_tokens": max_tokens,
-            "cache_prompt": True,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "response_format": {"type": "json_schema", "json_schema": {"name": "review", "schema": schema}},
-        },
-    )
-    if response.status_code != 200:
-        raise ReviewError(f"model server answered HTTP {response.status_code}: {response.text[:200]}")
-    content = response.json()["choices"][0]["message"].get("content") or ""
+    try:
+        content = await structured.ask_json(client, base_url, messages, max_tokens, schema)
+    except structured.StructuredError as exc:
+        raise ReviewError(str(exc)) from exc
     try:
         return json.loads(content)
     except ValueError:
-        raise ReviewError("the model's answer was not valid JSON (it may have been cut by the length limit)") from None
+        raise ReviewError("the model's answer was not valid JSON") from None
 
 
 async def review_file(

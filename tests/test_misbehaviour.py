@@ -54,6 +54,13 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     asks the user in words instead of ask_user     words with a question mark are checked (one
     (Gemma 4 after tool_choice "auto")             short request): a question gets its options;
                                                    a closing offer stays an answer
+    reasons past the budget of a short structured  asked again with room for the reasoning it
+    request (gpt-oss: a plan cut at 700 tokens,    showed; the room is kept for that server
+    a check plan cut at 200)
+    describes a build that never happened (after   the note that ends the attempt says why the
+    the app's build failed)                        build failed and which files were written
+    (a check that cannot be planned)               checked anyway with what the files show; a
+                                                   program nobody could start is said to be so
 """
 
 from __future__ import annotations
@@ -65,7 +72,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from scripted import call, run_task, sse, words
+from scripted import call, cut, run_task, sse, words
 
 from meitapo.app import chat as chat_module
 
@@ -552,3 +559,49 @@ def test_ends_an_answer_with_an_offer(home: Path, tmp_path: Path):
     # Words without a question mark are an answer: no extra request.
     chat, model = run_task(home, tmp_path, "чим TCP відрізняється від UDP?", [words("TCP гарантує доставку.")])
     assert [r for r in model.requests if not r.get("stream")] == []
+
+
+def test_reasons_past_the_budget_of_a_plan(home: Path, tmp_path: Path):
+    """gpt-oss reasons even when asked not to; the reasoning ate the plan's 700 tokens,
+    the build "failed" and the model then described a build that never happened."""
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool, що друкує ok",
+        steps=[], guided=[cut(reasoning="We need a plan. The user wants...", used=700), json.dumps(plan), "print('ok')\n"],
+    )  # fmt: skip
+    planned = [r for r in model.requests if not r.get("stream")][:2]
+    assert planned[1]["max_tokens"] > planned[0]["max_tokens"]  # asked again with room to reason
+    assert (home / "tool" / "main.py").read_text() == "print('ok')\n"
+    trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+    assert [c.status for c in trials] == ["done"]
+    assert kinds(chat, "stuck") == []
+
+
+def test_describes_a_build_that_never_happened(home: Path, tmp_path: Path):
+    """The app's build failed and the note said only that: the model told the user about
+    the files it had made and run. The note states what failed and what is on disk."""
+    build = call("build_project", {"request": "програма, що друкує ok, у ~/tool"})
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool, що друкує ok",
+        steps=[sse(build), words("Не вдалося скласти план: відповідь моделі обрізано. Файлів не створено.")],
+        guided=[cut(content='{"folder": "~/to'), cut(content='{"folder": "~/to')],
+    )  # fmt: skip
+    assert kinds(chat, "stuck") == ["build_failed"]
+    told = model.stepped[-1]["messages"][-1]["content"]
+    assert "could not build the project: the answer was cut off at the length limit (700 tokens)" in told
+    assert "No file was written. Nothing was run." in told
+    assert not (home / "tool").exists()
+
+
+def test_a_check_that_cannot_be_planned_still_runs(home: Path, tmp_path: Path):
+    """The check plan of a project the model changed was cut off: the project used to be
+    left unchecked, in silence, and the model said it worked."""
+    edit = call("edit_file", {"path": "~/project/src/app.py", "old_text": "'hi'", "new_text": "'hello'"})
+    chat, model = run_task(
+        home, tmp_path, "заміни привітання в ~/project на hello",
+        steps=[sse(edit), sse(call("answer", {})), words("Замінив привітання; програму не запускав.")],
+        guided=[cut(content='{"command": "')],
+    )  # fmt: skip
+    assert [m.kind for m in chat.messages if m.role == "note"] == ["unchecked"]
+    assert "Do not say that it runs" in model.stepped[-1]["messages"][-1]["content"]

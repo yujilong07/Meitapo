@@ -35,8 +35,17 @@ def words(text: str) -> bytes:
     return sse({"content": text})
 
 
+def cut(content: str = "", reasoning: str = "", used: int = 0) -> dict:
+    """A narrow answer cut off at the length limit, as the server sends it: what was
+    written so far, the reasoning that ate the budget (gpt-oss), and the tokens used."""
+    message = {"content": content, "reasoning_content": reasoning}
+    return {"choices": [{"message": message, "finish_reason": "length"}], "usage": {"completion_tokens": used}}
+
+
 class Model:
-    def __init__(self, steps: Iterable[bytes], guided: Iterable[str] = ()) -> None:
+    """`guided` replies are the answer's text, or a whole response body (a dict, see `cut`)."""
+
+    def __init__(self, steps: Iterable[bytes], guided: Iterable[str | dict] = ()) -> None:
         self.steps, self.guided = list(steps), list(guided)
         self.requests: list[dict] = []
 
@@ -45,7 +54,10 @@ class Model:
         self.requests.append(body)
         if body.get("stream"):
             return httpx.Response(200, content=self.steps.pop(0))
-        return httpx.Response(200, json={"choices": [{"message": {"content": self.guided.pop(0)}}]})
+        reply = self.guided.pop(0)
+        if isinstance(reply, dict):
+            return httpx.Response(200, json=reply)
+        return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
 
     @property
     def stepped(self) -> list[dict]:
@@ -54,7 +66,7 @@ class Model:
 
 
 def run_task(
-    home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str] = (),
+    home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str | dict] = (),
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
     earlier: Iterable[Message] = (), about: str = "",
