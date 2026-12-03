@@ -22,6 +22,12 @@ and the model fills in one small, well-shaped piece at a time.
   call as text (cut by `_clean`), gpt-oss calls `answer` again in its own format and the
   server drops it, leaving only reasoning. The check is on the empty words, not on any
   one model's markup.
+- **Last words that copy an earlier answer** (a sentence window of `COPIED_SENTENCE`
+  characters, word for word) are cut and asked once more in the model's own words
+  (`copied`); a small model with nothing new to say repeats an old answer's ending.
+- **Words that loop** (the newest sentences already said in the same answer) are cut at
+  the first repeat and marked `cut`; the last words are capped at `WORDS_MAX_TOKENS`,
+  marked `cut` too. Never an answer that runs until the context ends.
 - **Pushes** (`PUSHES`, `PUSH_LIMITS`): the model is sent back to work, a bounded
   number of times, when it asks before looking at what the request names, asks right
   after a failed step, calls a repair done without changing or running anything, or
@@ -60,7 +66,11 @@ The same way in every language, never per framework:
 ## What the model is sent
 
 - **System prompt**: short, action-oriented, names the reply language, and nothing that
-  changes mid-chat (it would break the prompt cache).
+  changes mid-chat (it would break the prompt cache). It says which model runs, where
+  (GPU or CPU), how fast (measured or estimated) and, when the user's model does not fit,
+  that this one runs instead (`runtime.describe_model`): users ask the model about
+  itself, and only the app knows. It changes only with the model server, whose cache
+  starts empty anyway.
 - **The current task is append-only**: never rewritten, because llama-server's prompt
   cache keys on the prefix and on a CPU re-reading costs minutes.
 - **Finished tasks are compacted** deterministically (`_compact`): the request, one line

@@ -33,6 +33,14 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     looks at the results again to pick another     allowed once: the earlier result comes back,
     page                                           the task goes on
     ends with a tool call written as text only     asked once more to answer in words
+    copies a sentence of an earlier answer into    cut; asked once to answer in its own words
+    its last words (Qwen3 1.7B, three times)
+    is asked about itself, knows nothing of it     the app tells it: which model, where, how
+                                                   fast, and why it runs instead of another
+    falls into a loop in its last words (Qwen3     cut at the first repeat, the words before
+    1.7B, the same paragraph until stopped)        kept, marked cut; the last words are capped
+    starts its words with the tool name and says   both dropped from the words
+    the app's language reminder back
 """
 
 from __future__ import annotations
@@ -306,3 +314,72 @@ def test_ends_with_a_tool_call_written_as_text_only(home: Path, tmp_path: Path):
     assert kinds(chat, "push") == ["words_only"]
     assert [r["tool_choice"] for r in model.stepped[1:]] == ["none", "none"]
     assert chat.messages[-1].content == "Знайшла статтю." and chat.messages[-1].kind != "no_answer"
+
+
+# Seen in the app: after gpt-oss answered about web search, Qwen3 1.7B (run instead of it)
+# ended three answers in a row with this sentence of that old answer.
+OLD_ANSWER = (
+    "Пошук у мережі ще недоступний. Якщо вам потрібна допомога зі сторонніми джерелами, подайте запит, "
+    "і я спробую виконати пошук, коли він буде доступний."
+)
+
+
+def test_copies_a_sentence_of_an_earlier_answer_into_its_last_words(home: Path, tmp_path: Path):
+    from meitapo.app.chat import Message
+
+    earlier = [Message(role="user", content="а чому пошук недоступний?"), Message(role="assistant", content=OLD_ANSWER)]
+    copy = (
+        "Я швидко відповідаю, коли маю можливість. Якщо вам потрібна допомога зі сторонніми джерелами, подайте "
+        "запит, і я спробую виконати пошук, коли він буде доступний. 🌟"
+    )
+    steps = [sse(call("answer", {})), words(copy), words("Бо тепер я працюю на відеокарті.")]
+    chat, model = run_task(home, tmp_path, "як ти швидко відповідаєш так?", steps, earlier=earlier)
+    assert kinds(chat, "push") == ["copied"]
+    assert chat.messages[-1].content == "Бо тепер я працюю на відеокарті."
+    third = model.stepped[2]["messages"]
+    assert sum(1 for m in third if m.get("content") == OLD_ANSWER) == 1  # the copy itself is left out
+    assert third[-1]["content"].startswith("[Meitapo]")
+
+
+def test_a_short_phrase_said_again_is_not_a_copy(home: Path, tmp_path: Path):
+    from meitapo.app.chat import Message
+
+    earlier = [Message(role="user", content="привіт"), Message(role="assistant", content="Чим можу допомогти?")]
+    steps = [sse(call("answer", {})), words("Готово. Чим можу допомогти?")]
+    chat, model = run_task(home, tmp_path, "дякую", steps, earlier=earlier)
+    assert kinds(chat, "push") == [] and len(model.stepped) == 2
+
+
+def test_is_asked_about_itself_and_the_app_tells_it_the_facts(home: Path, tmp_path: Path):
+    about = "About you: you are the model Qwen3 1.7B (Q4_K_M), run by Meitapo on this computer."
+    steps = [sse(call("answer", {})), words("Я Qwen3 1.7B.")]
+    _, model = run_task(home, tmp_path, "яка ти модель?", steps, about=about)
+    assert all(about in r["messages"][0]["content"] for r in model.stepped)  # every request, the same prefix
+
+
+def test_falls_into_a_loop_in_its_last_words(home: Path, tmp_path: Path):
+    """Seen with Qwen3 1.7B: one answer repeated the same paragraph until it was stopped."""
+    paragraph = "Сьогодні в мені покращилось, якщо це відомо. Якщо ви маєте конкретні питання, наведіть мені інформацію. "
+    pieces = [{"content": piece} for piece in (paragraph * 50).split(" ")]  # word by word, as streamed
+    for piece in pieces[:-1]:
+        piece["content"] += " "
+    steps = [sse(call("answer", {})), sse(*pieces)]
+    chat, model = run_task(home, tmp_path, "що в тобі покращилось?", steps)
+    last = chat.messages[-1]
+    assert last.content == paragraph.strip()  # what it said before the loop
+    assert (last.kind, last.detail) == ("cut", {"reason": "loop"}) and last.status == "done"
+    assert model.stepped[-1]["max_tokens"] == chat_module.WORDS_MAX_TOKENS  # and never forever
+
+
+def test_runs_out_of_words(home: Path, tmp_path: Path):
+    cut = 'data: {"choices": [{"delta": {"content": "Довга відповідь"}, "finish_reason": "length"}]}\n\ndata: [DONE]\n\n'
+    steps = [sse(call("answer", {})), cut.encode()]
+    chat, _ = run_task(home, tmp_path, "розкажи все", steps)
+    assert (chat.messages[-1].kind, chat.messages[-1].detail) == ("cut", {"reason": "length"})
+
+
+def test_starts_its_words_with_the_tool_name_and_the_reminder(home: Path, tmp_path: Path):
+    """Seen with Qwen3 1.7B, in the words step (tool_choice none)."""
+    said = "answer\nВідповідай українською. Я швидко відповідаю, бо працюю на відеокарті."
+    chat, _ = run_task(home, tmp_path, "як ти швидко відповідаєш?", [sse(call("answer", {})), words(said)])
+    assert chat.messages[-1].content == "Я швидко відповідаю, бо працюю на відеокарті."

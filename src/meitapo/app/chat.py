@@ -39,6 +39,7 @@ from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, toolchains, trial, web
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
+    LANGUAGE_REMINDERS,
     LANGUAGES,
     STEP_SPECS,
     Toolbox,
@@ -55,6 +56,12 @@ DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a s
 TITLE_LENGTH = 48
 MAX_STEPS = 16  # model calls per user message, so a confused model cannot loop forever
 REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
+# A sentence this long, word for word from an earlier answer, is copied, not said again by
+# chance (Qwen3 1.7B ended three answers in a row with the same 115-character sentence).
+COPIED_SENTENCE = 60
+# The longest last words: a safety net for a model that never stops (loops are cut sooner,
+# `_looping`). ~3,000 words; past it the answer is marked cut, never left running.
+WORDS_MAX_TOKENS = 4096
 MAX_FAILURES = 3  # failed tool calls in a row before the model must answer or ask
 MAX_REPEATS = 2  # repeated calls per task before the model must answer or ask (the first
 # gets the earlier result back: a model often looks at results again to pick another one)
@@ -90,8 +97,10 @@ PUSHES = {
     "is missing: what the program should do, and in which folder",
     # Short and plain: a small model repeats explanations ("the call was not shown") to the user.
     "words_only": "tools are closed now. Answer the user in plain words, from what the steps above found",
+    "copied": "that repeated an earlier answer word for word. Answer the user's last message itself, in new "
+    "words",
 }
-PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1}
+PUSH_LIMITS = {"look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1}
 PUSH = "[Meitapo] Note from the app: {reason}."
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
 COMPACT_STEPS = 12  # steps listed for a finished task in the history
@@ -220,7 +229,11 @@ class _Repeat(Exception):
     """The answer being streamed copies an earlier one."""
 
 
-def history(chat: Chat, policy: Policy | None, language: str | None = None) -> list[dict]:
+class _Looped(Exception):
+    """The answer being streamed started saying the same again (cut, kept up to there)."""
+
+
+def history(chat: Chat, policy: Policy | None, language: str | None = None, about: str = "") -> list[dict]:
     """The conversation in OpenAI format. Pure function of the stored chat
     (the system prompt names only the home folder, never grants that change
     mid-chat), so the same chat always produces the same prefix and hits the cache.
@@ -229,7 +242,7 @@ def history(chat: Chat, policy: Policy | None, language: str | None = None) -> l
     costs time at every step, and a small model takes an old failed attempt's steps and
     errors for the current state. The current task, from the user's last message, is
     sent in full."""
-    out: list[dict] = [{"role": "system", "content": system_prompt(policy, language)}] if policy else []
+    out: list[dict] = [{"role": "system", "content": system_prompt(policy, language, about)}] if policy else []
     starts = [i for i, m in enumerate(chat.messages) if m.role == "user"]
     current = starts[-1] if starts else 0
     for begin, end in zip(starts, starts[1:]):
@@ -318,6 +331,7 @@ class ChatService:
         auto_decide: Callable[[ToolCall], Decision] | None = None,
         web_client: Callable[[], httpx.Client] | None = None,
         search_key: Callable[[], str] = lambda: "",
+        about: Callable[[], str] = lambda: "",
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -326,6 +340,7 @@ class ChatService:
         self._policy = policy  # None: no tools at all
         self._trust = trust  # remember a folder the user allowed "always"
         self._language = language  # the language answers should be in
+        self._about = about  # facts about the running model, for the model itself
         self._granted: dict[str, set[Path]] = {}  # chat id -> folders allowed once
         self.changes = changes or ChangeLog()
         self._chats: dict[str, Chat] = {}
@@ -563,7 +578,18 @@ class ChatService:
                     if result is not None:
                         answer = self._next_answer(chat)
                     if result is not None or not answer.content.strip():
-                        await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
+                        copies = pushed.get("copied", 0) < PUSH_LIMITS["copied"]
+                        await self._stream(chat, answer, thinking, watch_repeats=False, choice="none", copies=copies)
+                        if answer.repeat:
+                            # It copied an earlier answer (a small model with nothing to say
+                            # repeats itself). Cut, said so, once more in its own words.
+                            pushed["copied"] = 1
+                            self._add_note(chat, answer, Message(
+                                role="note", kind="push", detail={"reason": "copied"},
+                                content=PUSH.format(reason=PUSHES["copied"]),
+                            ))  # fmt: skip
+                            answer = self._next_answer(chat)
+                            await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
                     said_nothing = answer.status == "done" and not answer.content.strip() and not answer.tool_calls
                     if said_nothing and pushed.get("words_only", 0) < PUSH_LIMITS["words_only"]:
                         # No words to show: only a tool call written as text (cut by
@@ -781,14 +807,22 @@ class ChatService:
             return await self._guided_check(chat, answer, client, base_url, request, plan, written)
 
     async def _stream(
-        self, chat: Chat, answer: Message, thinking: bool, watch_repeats: bool = True, choice: str | None = None
+        self,
+        chat: Chat,
+        answer: Message,
+        thinking: bool,
+        watch_repeats: bool = True,
+        choice: str | None = None,
+        copies: bool = False,
     ) -> None:
         """One model reply into `answer`. `choice` is the tool choice: "required" for a step
         (one tool call), "none" for the final words. The tools are always listed, so every
-        request of a task shares the same prompt prefix and the cache holds."""
+        request of a task shares the same prompt prefix and the cache holds.
+        `watch_repeats`: stop an answer that starts like an earlier one; `copies`: one that
+        has a whole sentence of an earlier one (`_copied`). Either is cut (`repeat`)."""
         policy = self._policy_for(chat.id)
         payload: dict = {
-            "messages": history(chat, policy, self._language),
+            "messages": history(chat, policy, self._language, self._about()),
             "stream": True,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": thinking},
@@ -798,6 +832,8 @@ class ChatService:
             payload["tools"] = STEP_SPECS
             if choice:
                 payload["tool_choice"] = choice
+        if choice == "none" or not policy:
+            payload["max_tokens"] = WORDS_MAX_TOKENS
         pending_content: list[str] = []
         pending_reasoning: list[str] = []
         last_flush = 0.0
@@ -819,8 +855,10 @@ class ChatService:
                 pending_reasoning.clear()
             last_flush = now
 
-        earlier = {_probe(m.content) for m in chat.messages if m.role == "assistant" and m is not answer and m.content}
+        said = [m.content for m in chat.messages if m.role == "assistant" and m is not answer and m.content]
+        earlier = {_probe(text) for text in said}
         earlier.discard("")
+        said_flat = [" ".join(text.split()) for text in said]
         calls: dict[int, ToolCall] = {}
         try:
             base_url = self._base_url()
@@ -845,9 +883,19 @@ class ChatService:
                                 pending_content.append(delta["content"])
                                 if watch_repeats and _probe(answer.content) in earlier:
                                     raise _Repeat
+                                # A sentence ended in this piece (its end may be the piece's first space).
+                                ended = _SENTENCE_END.search(answer.content[-len(delta["content"]) - 1 :])
+                                if ended and copies and _copied(answer.content, said_flat):
+                                    raise _Repeat
+                                cut = _looping(answer.content) if ended else None
+                                if cut is not None:
+                                    answer.content = answer.content[:cut].rstrip()
+                                    raise _Looped
                             if delta.get("reasoning_content"):
                                 answer.reasoning += delta["reasoning_content"]
                                 pending_reasoning.append(delta["reasoning_content"])
+                            if choice.get("finish_reason") == "length":
+                                answer.kind, answer.detail = "cut", {"reason": "length"}
                             for part in delta.get("tool_calls") or []:
                                 call = calls.setdefault(part.get("index", 0), ToolCall(id="", name=""))
                                 call.id = part.get("id") or call.id
@@ -857,6 +905,8 @@ class ChatService:
                         if chunk.get("timings"):
                             answer.stats = _stats(chunk["timings"])
                         flush()
+            if copies and _copied(answer.content + "\n", said_flat):  # its last sentence, now finished
+                raise _Repeat
             for index in sorted(calls):
                 call = calls[index]
                 call.id = call.id or _id()
@@ -867,12 +917,17 @@ class ChatService:
             raise
         except _Repeat:
             answer.status, answer.repeat = "stopped", True
+        except _Looped:
+            # Small models fall into a loop and repeat a paragraph until the context ends
+            # (Qwen3 1.7B: one answer, forever). What came before the loop is the answer.
+            answer.status, answer.kind, answer.detail = "done", "cut", {"reason": "loop"}
+            answer.tool_calls += [calls[i] for i in sorted(calls) if calls[i].name]
         except (httpx.HTTPError, ChatError, ValueError) as exc:
             answer.status = "error"
             answer.error = str(exc) or type(exc).__name__
         finally:
             flush(force=True)
-            if "think>" in answer.content or "<tool_call>" in answer.content:
+            if answer.content:
                 answer.content = _clean(answer.content)
             self._save(chat)
             self._publish_message(chat, answer)
@@ -1307,12 +1362,23 @@ def _listing(root: Path) -> list[str]:
 _THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
 _TOOL_TEXT = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|\Z)", re.DOTALL)
 _SPOKEN = re.compile(r'"(?:text|question|answer|message)"\s*:\s*"((?:[^"\\]|\\.)*)')
+# A control tool's name alone on a line: the call it meant, written as text (Qwen3 1.7B
+# began its words with "answer" when only words were allowed).
+_TOOL_NAME_LINE = re.compile(r"^[ \t]*(?:" + "|".join(sorted(CONTROL_TOOLS)) + r")[ \t]*$\n?", re.MULTILINE)
+# The app's own reminder at the end of each user message, said back as if it were the
+# answer ("Відповідай українською. Я швидко відповідаю...").
+_REMINDER_ECHO = re.compile(
+    r"^[ \t]*\(?(?:" + "|".join(re.escape(r.strip("()")) for r in LANGUAGE_REMINDERS.values())
+    + r"|Reply in [A-Z][a-z]+\.)\)?[ \t]*",
+    re.MULTILINE,
+)
 
 
 def _clean(text: str) -> str:
     """Words without the markup models leak into them: <think> tags (even with thinking
     off), and a tool call written as text when only words were allowed (an `answer` call
-    with its text inside): what it meant to say is kept, the rest dropped."""
+    with its text inside, or just its name on a line): what it meant to say is kept, the
+    rest dropped. Also the app's language reminder, when it is said back."""
 
     def spoken(match: re.Match[str]) -> str:
         found = _SPOKEN.search(match.group(1))
@@ -1323,7 +1389,8 @@ def _clean(text: str) -> str:
         except ValueError:
             return found.group(1)
 
-    return _TOOL_TEXT.sub(spoken, _THINK_TAG.sub("", text)).strip()
+    text = _TOOL_TEXT.sub(spoken, _THINK_TAG.sub("", text))
+    return _REMINDER_ECHO.sub("", _TOOL_NAME_LINE.sub("", text)).strip()
 
 
 
@@ -1410,6 +1477,45 @@ def _project_root(path: Path, home: Path) -> Path | None:
             return None
         if any((folder / marker).exists() for marker in markers):
             return folder
+    return None
+
+
+def _looping(text: str) -> int | None:
+    """Where an answer starts saying the same again: its newest finished sentences
+    (`_newest`) were already said in it; None if they were not. Checked as each
+    sentence ends, so a loop is cut on its first repeat."""
+    newest = _newest(text)
+    if newest is None:
+        return None
+    start, window = newest
+    return start if text.find(window) < start else None
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
+
+
+def _copied(text: str, earlier: list[str]) -> bool:
+    """Whether the newest finished sentences (`_newest`) are word for word in an earlier
+    answer (`earlier`: whitespace-flattened)."""
+    newest = _newest(text)
+    if newest is None:
+        return False
+    flat = " ".join(newest[1].split())
+    return any(flat in e for e in earlier)
+
+
+def _newest(text: str) -> tuple[int, str] | None:
+    """The newest finished sentences of a growing text, as few as make COPIED_SENTENCE
+    characters (short sentences loop too), and where they start; None if not enough
+    is finished yet. The last piece is left out: it may still be growing."""
+    ends = [m.start() for m in _SENTENCE_END.finditer(text)]
+    if not ends:
+        return None
+    end = ends[-1]
+    for start in [0, *[m.end() for m in _SENTENCE_END.finditer(text)]][len(ends) - 1 :: -1]:
+        window = text[start:end].strip()
+        if len(window) >= COPIED_SENTENCE:
+            return start + (len(text[start:end]) - len(text[start:end].lstrip())), window
     return None
 
 

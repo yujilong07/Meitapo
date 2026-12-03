@@ -54,7 +54,7 @@ from meitapo.models.store import ModelStore, with_installed
 from meitapo.paths import data_dir
 from meitapo.catalog.spec import ModelSpec
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, assign, plan
-from meitapo.planner.measuring import cpu_alternative, should_measure, worth_checking_cpu
+from meitapo.planner.measuring import cpu_alternative, pool_measured, pools, should_measure, worth_checking_cpu
 from meitapo.planner.planner import free_for_models, raised_reserve
 from meitapo.settings import ModelRef, load_settings, save_settings
 
@@ -119,7 +119,7 @@ class RuntimeState(BaseModel):
     # Why the installed llama.cpp build is the one it is (e.g. the CUDA build could not
     # see the GPU, so the Vulkan one runs); the interface words them by code.
     engine_notes: tuple[Note, ...] = ()
-    calibrated: bool = False
+    calibrated: bool = False  # the running model's speed comes from a measurement here
     choices: tuple[ModelChoice, ...] = ()
     disk_free_bytes: int | None = None
     progress: DownloadProgress | None = None
@@ -213,6 +213,7 @@ class ModelRuntime:
         self._server: LlamaServer | None = None
         self._hardware: HardwareProfile | None = None  # as detected
         self._profile: HardwareProfile | None = None  # as the installed build can use it
+        self._trying_cuda = False
 
     # -- public -----------------------------------------------------------------
 
@@ -233,6 +234,10 @@ class ModelRuntime:
         """Download the CUDA build with its runtime, measure it against the running
         build on the main model, keep the faster one."""
         self._spawn(self._try_cuda)
+
+    def about(self) -> str:
+        """Facts about the running model, for the model itself (see `describe_model`)."""
+        return describe_model(self.state)
 
     def stop(self) -> None:
         server, self._server = self._server, None
@@ -377,9 +382,11 @@ class ModelRuntime:
             if launch.command(final) != launch.command(launch.running):
                 server = launch.restart(server, final)
             assignment = final
-            self._set(calibrated=True, choices=self._choices(profile))
+            self._set(choices=self._choices(profile))
         if self._server is server:
-            self._set(phase=Phase.READY, step="Ready", model=assignment)
+            calibration = self._calibration(profile)
+            measured = all(pool_measured(calibration, pool) for pool in pools(assignment))
+            self._set(phase=Phase.READY, step="Ready", model=assignment, calibrated=measured)
 
     def _offer_cuda(self, engine: EngineInstall | None, model_id: str | None) -> None:
         """Offer the CUDA build when the NVIDIA GPU runs without it and it was never
@@ -393,13 +400,14 @@ class ModelRuntime:
         def ask() -> None:
             with self.deps.http_client() as client:
                 size = self.deps.trial_size(client, hardware)
-            if size:
+            if size and not self._trying_cuda and self.deps.trials.load() is None:  # not tried meanwhile
                 current = current_speed(self._calibration(profile), engine.variant, model_id)
                 self._set(cuda_offer=CudaOffer(download_bytes=size, current=current))
 
         threading.Thread(target=ask, name="meitapo-cuda-offer", daemon=True).start()
 
     def _try_cuda(self) -> None:
+        self._trying_cuda = True  # from now on, no offer to try it
         settings = load_settings(self.deps.settings_path)
         ref = settings.main_model
         if ref is None or self.deps.store.find(ref.id, ref.quant) is None:
@@ -637,6 +645,39 @@ class _Launcher:
         result = bench_result(self.spec, a, speeds, threads=self.profile.cpu.physical_cores)
         self.runtime.deps.calibrations.add(self.profile, result)
         return speeds
+
+
+_BACKEND_NAMES = {"cuda": "CUDA", "vulkan": "Vulkan", "metal": "Metal", "rocm": "ROCm"}
+
+
+def describe_model(state: RuntimeState) -> str:
+    """What the model is, where it runs and how fast, and why it is this one: facts only
+    the app knows, which users ask the model about ("why are you so fast now?"). A model
+    that does not know them makes something up or repeats an old answer."""
+    m = state.model
+    if m is None or state.phase is not Phase.READY:
+        return ""
+    gpu = state.hardware.gpus[0] if state.hardware.gpus else "the GPU"
+    backend = _BACKEND_NAMES.get(m.backend.value, m.backend.value) if m.backend else ""
+    cpu = state.hardware.cpu or "the processor"
+    where = {
+        "gpu": f"on the graphics card ({gpu}, through {backend})",
+        "split": f"partly on the graphics card ({gpu}, through {backend}) and partly on the processor ({cpu})",
+        "cpu": f"on the processor ({cpu})",
+    }[m.placement.value]
+    tps = m.est_decode_tps_empty or m.est_decode_tps
+    how = "measured on this computer" if state.calibrated else "estimated"
+    text = (
+        f"About you: you are the model {m.model_name} ({m.quant}), run by Meitapo on this computer, not in the "
+        f"cloud: {where}, writing about {tps:.0f} tokens per second ({how})."
+    )
+    substitute = state.substitute
+    if substitute is not None and substitute.running_name:
+        text += (
+            f" The user chose {substitute.wanted_name}, but it does not fit in the memory free now, so you run "
+            "instead until there is room."
+        )
+    return text
 
 
 def _summary(profile: HardwareProfile) -> HardwareSummary:

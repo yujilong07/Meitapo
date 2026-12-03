@@ -773,3 +773,22 @@ def test_choosing_a_model_that_does_not_fit_is_a_worded_error(tmp_path: Path, mo
     runtime.choose("tiny", "Q4_K_M")
     assert runtime.wait_idle(10)
     assert runtime.state.phase is Phase.ERROR and runtime.state.error_code == "model.does_not_fit"
+
+
+def test_the_model_is_told_what_it_is_where_it_runs_and_why(tmp_path: Path, monkeypatch):
+    _too_big(monkeypatch, "tiny")
+    deps, _ = _deps(tmp_path)
+    deps.detect = lambda: load_profile("laptop_rtx4060_intel_16gb")
+    small = tmp_path / "Small-Q4_K_M.gguf"
+    small.write_bytes(dense_model(layers=4))
+    deps.store.import_file(small)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    assert runtime.about() == ""  # nothing runs yet: nothing to say
+    runtime.start()
+    assert runtime.wait_idle(10)
+    about = runtime.about()
+    assert runtime.state.model.model_name in about and "RTX 4060" in about and "tokens per second" in about
+    assert "estimated" in about  # not measured in this test: never claimed to be
+    assert "does not fit" in about and runtime.state.substitute.wanted_name in about
+    runtime.stop()

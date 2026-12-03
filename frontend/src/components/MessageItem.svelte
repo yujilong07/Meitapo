@@ -129,6 +129,8 @@
 
       {#if message.kind === "no_answer"}
         <div class="meta">{t("message.no_answer")}</div>
+      {:else if message.kind === "cut"}
+        <div class="meta">{tx(`message.cut.${message.detail?.reason}`)}</div>
       {/if}
 
       {#if message.status === "error"}

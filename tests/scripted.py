@@ -16,7 +16,7 @@ import httpx
 
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy, Workspace
-from meitapo.app.chat import Chat, ChatService, Decision
+from meitapo.app.chat import Chat, ChatService, Decision, Message
 from meitapo.app.events import EventBus
 
 
@@ -57,7 +57,9 @@ def run_task(
     home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str] = (),
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
+    earlier: Iterable[Message] = (), about: str = "",
 ) -> tuple[Chat, Model]:  # fmt: skip
+    """`earlier`: messages already in the chat; `about`: what the app says about the model."""
     model = Model(steps, guided)
     policy = Policy(
         home=home,
@@ -70,10 +72,12 @@ def run_task(
         policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
         auto_decide=lambda call: decide,
         web_client=lambda: httpx.Client(transport=httpx.MockTransport(internet or _offline)),
+        about=lambda: about,
     )  # fmt: skip
 
     async def scenario() -> Chat:
         chat = service.create()
+        chat.messages += list(earlier)
         service.send(chat.id, request)
         await asyncio.wait_for(service.wait(chat.id), 20)
         return chat

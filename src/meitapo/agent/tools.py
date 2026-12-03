@@ -147,14 +147,18 @@ def system_language() -> str | None:
     return None
 
 
-def system_prompt(policy: Policy, language: str | None = None) -> str:
+def system_prompt(policy: Policy, language: str | None = None, about: str = "") -> str:
     """Short and action-oriented: small models echo rule-like sentences
-    instead of following them (measured with Qwen3 1.7B)."""
-    # Nothing that changes during a chat (like granted folders) goes in here:
-    # the prompt is the start of every request, and the prompt cache keys on it.
+    instead of following them (measured with Qwen3 1.7B). `about`: facts about the
+    running model (which one, where, how fast), which only the app knows."""
+    # Nothing that changes during a chat (like granted folders) goes in here: the prompt
+    # is the start of every request, and the prompt cache keys on it. `about` changes
+    # only with the model, and a new model server starts with an empty cache anyway.
     return (
         "You are Meitapo, a helpful assistant running on the user's own computer "
         f"({platform.system()}), with tools to work with their files and run commands.\n"
+        + (f"{about}\n" if about else "")
+        +
         f"The user's home folder is {policy.home} (also written ~).\n"
         "Every reply is one tool call. Use the tools on files and folders directly, with full paths: "
         "to change a file, call read_file, then edit_file; to run something, run_command; to look "
