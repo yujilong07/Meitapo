@@ -303,3 +303,25 @@ evict the waiting task's cache. Queued or running tasks of an app that closed lo
 `interrupted`, never restarted behind the user's back. Code review (`review/`) still
 runs on its own; it joins the queue when reviews become tasks on the board.
 
+## 23. One settings screen; appearance stays in the window (2026-12-03)
+
+Settings were spread over the sidebar (trusted folders, search key), the composer
+(reasoning) and nowhere at all (speed had no control). They now live on one screen,
+opened by the gear in the sidebar, laid out as in `docs/design/settings-mockup.html`:
+search, sections, one line on what each row changes, the default shown next to the
+choice, a mark on rows that differ from it. Only settings that exist are shown; rows from
+the mockup for features not built yet (supervisor, pipeline stages, GitHub) come with
+those features. The reasoning toggle stays by the input too: it is changed per message.
+
+Speed changes the plan (which model, how much context), so it applies on a model
+restart. It is saved at once; the runtime reports which speed the running model was
+planned for, and the screen shows a restart bar while the two differ. The restart is
+refused while a task is queued or running: it would cut the answer off. Rejected:
+restarting on every change (a misclick would cost a reload of the model, minutes on a
+weak machine).
+
+Appearance (theme, accent, density, size, language) is kept by the window in
+`localStorage`, not in `settings.json`: the core never needs it, and it must apply before
+the first paint. The light theme now draws the accent in a deep shade of the chosen
+colour (the bright acid was invisible on white), with white text on its fills. Size
+scales the whole interface (`zoom`), text and room together, so nothing is cramped.

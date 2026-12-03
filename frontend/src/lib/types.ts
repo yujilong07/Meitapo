@@ -46,6 +46,7 @@ export interface RuntimeState {
   disk_free_bytes: number | null;
   progress: { label: string; done: number; total: number } | null;
   model: Assignment | null;
+  speed: Speed | null; // what the running model was planned for
   error: string | null;
   error_code: string | null;
   cuda_offer: { download_bytes: number; current: BuildSpeed | null } | null;
@@ -186,11 +187,13 @@ export interface ChatSummary {
   messages: number;
 }
 
+export type Speed = "fast" | "balanced" | "quality";
+
 export interface Settings {
   thinking: boolean;
   search_key_set: boolean; // the key itself is never sent to the interface
   workspaces: Workspace[];
-  speed: string;
+  speed: Speed;
   main_model: { id: string; quant: string } | null;
 }
 

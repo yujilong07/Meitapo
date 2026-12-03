@@ -108,7 +108,7 @@
     grid-template-columns: 74px 1fr auto;
     gap: 0 16px;
     align-items: start;
-    padding: 14px 0;
+    padding: calc(14px * var(--dense)) 0;
     border-top: 1px dashed var(--rule-2);
     animation: rise var(--t-slow) var(--ease) both;
   }

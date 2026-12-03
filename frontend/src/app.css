@@ -1,7 +1,8 @@
 /* Meitapo design system: minimalist strict cyberpunk (docs/design/hybrid-mockup.html).
    Near-black, 1px hairlines, one acid accent for what runs now or wants the user;
    no rounded corners, shadows, gradients or glow. Mono type for the interface,
-   sans for prose. Dark by default; light follows the system setting. */
+   sans for prose. Theme, accent, density and size come from the appearance settings
+   (lib/appearance.svelte.ts), set as attributes on <html>. */
 
 :root {
   --mono: "JetBrains Mono Variable", "JetBrains Mono", "Hack", ui-monospace, monospace;
@@ -24,8 +25,8 @@
   --faint: #555963;
   --acid: #d4ff3a;
   --on-acid: #0b0d00;
-  --acid-text: #d4ff3a;
-  --acid-soft: rgba(212, 255, 58, 0.1);
+  --acid-text: var(--acid);
+  --acid-soft: color-mix(in srgb, var(--acid) 10%, transparent);
   --red: #ff4d4d;
   --red-soft: rgba(255, 77, 77, 0.08);
   --amber: #ffb020;
@@ -54,6 +55,9 @@
   --t: 180ms;
   --t-slow: 260ms;
 
+  /* density: vertical room in lists and rows (compact: 0.6) */
+  --dense: 1;
+
   /* the chamfer that marks an action */
   --cut: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
 
@@ -69,33 +73,45 @@
   color-scheme: dark;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --void: #f4f4f1;
-    --panel: #fbfbf9;
-    --raise: #ffffff;
-    --hover: #ecece7;
-    --rule: #e2e2dc;
-    --rule-2: #cfcfc7;
-    --text: #23252b;
-    --bright: #0d0e11;
-    --dim: #5d616b;
-    --faint: #8f929a;
-    --acid-text: #4a6000;
-    --acid-soft: rgba(120, 160, 0, 0.12);
-    --red: #d63a3a;
-    --red-soft: rgba(214, 58, 58, 0.07);
-    --amber: #a86a00;
-    --ok: #4a6000;
-    --hl-keyword: #7a3fd0;
-    --hl-string: #3d7a1a;
-    --hl-number: #b4500c;
-    --hl-comment: #8f929a;
-    --hl-title: #2557d6;
-    --hl-type: #8a5a00;
-    --hl-attr: #0e7490;
-    color-scheme: light;
-  }
+:root[data-theme="light"] {
+  --void: #f4f4f1;
+  --panel: #fbfbf9;
+  --raise: #ffffff;
+  --hover: #ecece7;
+  --rule: #e2e2dc;
+  --rule-2: #cfcfc7;
+  --text: #23252b;
+  --bright: #0d0e11;
+  --dim: #5d616b;
+  --faint: #8f929a;
+  --acid-soft: color-mix(in srgb, var(--acid) 12%, transparent);
+  --red: #d63a3a;
+  --red-soft: rgba(214, 58, 58, 0.07);
+  --amber: #a86a00;
+  --hl-keyword: #7a3fd0;
+  --hl-string: #3d7a1a;
+  --hl-number: #b4500c;
+  --hl-comment: #8f929a;
+  --hl-title: #2557d6;
+  --hl-type: #8a5a00;
+  --hl-attr: #0e7490;
+  color-scheme: light;
+}
+
+/* Accents: the dark theme uses the bright colour; the light one a deep shade of it that
+   still reads on white (lines, dots and text), with white on its fills. */
+:root[data-theme="light"] { --acid: #557000; --on-acid: #ffffff; }
+:root[data-accent="cyan"] { --acid: #38f2e0; --on-acid: #001a17; }
+:root[data-accent="magenta"] { --acid: #ff3fa4; --on-acid: #1a0010; }
+:root[data-accent="amber"] { --acid: #ffb020; --on-acid: #1a1000; }
+:root[data-accent="white"] { --acid: #e8e8e8; --on-acid: #0b0b0b; }
+:root[data-theme="light"][data-accent="cyan"] { --acid: #00756b; --on-acid: #ffffff; }
+:root[data-theme="light"][data-accent="magenta"] { --acid: #c0136b; --on-acid: #ffffff; }
+:root[data-theme="light"][data-accent="amber"] { --acid: #8f5600; --on-acid: #ffffff; }
+:root[data-theme="light"][data-accent="white"] { --acid: #1d1f24; --on-acid: #ffffff; }
+
+:root[data-density="compact"] {
+  --dense: 0.6;
 }
 
 *,
@@ -115,6 +131,11 @@ body {
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+}
+
+/* the size setting scales the whole interface, text and room together */
+html {
+  zoom: var(--zoom, 1);
 }
 
 #app {

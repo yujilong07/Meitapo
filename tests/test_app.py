@@ -24,7 +24,7 @@ from meitapo.engines.llamacpp import EngineInstall, Variant
 from meitapo.engines.trial import TrialStore
 from meitapo.catalog import Catalog
 from meitapo.models.store import ModelStore, with_installed
-from meitapo.planner import plan
+from meitapo.planner import SpeedPreference, plan
 from meitapo.planner.planner import raised_reserve
 from meitapo.settings import ModelRef, Settings, load_settings, save_settings
 
@@ -274,6 +274,26 @@ def test_later_launches_start_the_saved_model_without_asking(tmp_path: Path):
     runtime.stop()
 
 
+def test_a_new_speed_applies_when_the_model_restarts(tmp_path: Path):
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.speed is SpeedPreference.BALANCED  # what the running model was planned for
+    first = servers[-1]
+
+    settings = load_settings(deps.settings_path).model_copy(update={"speed": SpeedPreference.QUALITY})
+    save_settings(settings, deps.settings_path)
+    assert runtime.state.speed is SpeedPreference.BALANCED  # saved, not applied: the interface says so
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY and runtime.state.speed is SpeedPreference.QUALITY
+    assert not first.running and servers[-1].running and runtime.state.model.model_id == "tiny"
+    runtime.stop()
+    assert runtime.state.speed is None
+
+
 def test_choosing_a_missing_model_downloads_it(tmp_path: Path):
     repo, name = "unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf"
     data = dense_model(layers=28)
@@ -448,9 +468,24 @@ def test_chats_and_settings_over_the_api(tmp_path: Path):
         shown = client.patch("/api/settings", headers=headers, json={"search_key": " brave-key \n"}).json()
         assert shown["search_key_set"] is True and "brave-key" not in json.dumps(shown)  # never sent back
         assert "brave-key" not in client.get("/api/state", headers=headers).text
+        assert client.patch("/api/settings", headers=headers, json={"speed": "quality"}).json()["speed"] == "quality"
+        assert client.patch("/api/settings", headers=headers, json={"speed": "turbo"}).status_code == 422
     assert load_settings(tmp_path / "settings.json").thinking is True
     assert load_settings(tmp_path / "settings.json").search_key == "brave-key"
+    assert load_settings(tmp_path / "settings.json").speed is SpeedPreference.QUALITY
     assert (tmp_path / "settings.json").stat().st_mode & 0o077 == 0  # the key: readable by the user only
+
+
+def test_the_model_is_never_restarted_under_a_task(tmp_path: Path):
+    app, ctx = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    task = ctx.chats.tasks.add("chat", "a request", thinking=False)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.post("/api/runtime/restart", headers=headers).status_code == 409  # it would cut the answer off
+        task.stage, task.outcome = "done", "answered"
+        assert client.post("/api/runtime/restart", headers=headers).json() == {"ok": True}
+        assert ctx.runtime.wait_idle(10)
+    assert ctx.runtime.state.phase is Phase.NEEDS_SETUP  # planned again (nothing installed to run here)
 
 
 def test_a_gpu_build_that_sees_no_gpu_is_replaced_and_the_gpu_is_pinned(tmp_path: Path):

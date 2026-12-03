@@ -54,7 +54,7 @@ from meitapo.models.ollama import OllamaModel, Skipped, find_models
 from meitapo.models.store import InstalledModel, ModelStore, with_installed
 from meitapo.paths import data_dir
 from meitapo.catalog.spec import ModelSpec
-from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, assign, plan
+from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, SpeedPreference, assign, plan
 from meitapo.planner.measuring import cpu_alternative, pool_measured, pools, should_measure, worth_checking_cpu
 from meitapo.planner.planner import free_for_models, raised_reserve
 from meitapo.settings import ModelRef, load_settings, save_settings
@@ -126,6 +126,9 @@ class RuntimeState(BaseModel):
     disk_free_bytes: int | None = None
     progress: DownloadProgress | None = None
     model: Assignment | None = None
+    # The speed preference the running model was planned for: when the saved one differs,
+    # the interface says a restart applies it.
+    speed: SpeedPreference | None = None
     error: str | None = None
     # A known error the interface words itself (see i18n "runtime.error.*"); `error` is
     # the English text and details.
@@ -247,7 +250,7 @@ class ModelRuntime:
         server, self._server = self._server, None
         if server:
             server.stop()
-        self._set(phase=Phase.STOPPED, step="Stopped", model=None)
+        self._set(phase=Phase.STOPPED, step="Stopped", model=None, speed=None)
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until no worker is running (for tests and shutdown)."""
@@ -392,7 +395,7 @@ class ModelRuntime:
         if self._server is server:
             calibration = self._calibration(profile)
             measured = all(pool_measured(calibration, pool) for pool in pools(assignment))
-            self._set(phase=Phase.READY, step="Ready", model=assignment, calibrated=measured)
+            self._set(phase=Phase.READY, step="Ready", model=assignment, calibrated=measured, speed=prefs.speed)
 
     def _offer_cuda(self, engine: EngineInstall | None, model_id: str | None) -> None:
         """Offer the CUDA build when the NVIDIA GPU runs without it and it was never

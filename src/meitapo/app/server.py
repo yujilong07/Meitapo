@@ -27,6 +27,7 @@ from meitapo.review.source import Mode, SourceError, Target
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
+from meitapo.planner import SpeedPreference
 from meitapo.settings import Settings, load_settings, save_settings
 
 TOKEN_HEADER = "X-Meitapo-Token"
@@ -61,6 +62,7 @@ class ChooseRequest(BaseModel):
 
 class SettingsPatch(BaseModel):
     thinking: bool | None = None
+    speed: SpeedPreference | None = None  # applies when the model restarts (/api/runtime/restart)
     search_key: str | None = None  # "" removes the key
 
 
@@ -133,6 +135,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             update["search_key"] = update["search_key"].strip()
         settings = settings.model_copy(update=update)
         save_settings(settings, ctx.settings_path)
+        ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
 
     @app.put("/api/workspaces")
@@ -164,6 +167,18 @@ def create_app(ctx: AppContext) -> FastAPI:
     def try_cuda() -> dict:
         try:
             ctx.runtime.try_cuda()
+        except RuntimeBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/runtime/restart")
+    def restart() -> dict:
+        """Plan and launch the model again, so changed settings apply. Never under a task:
+        restarting would cut its answer off."""
+        if any(task.active for task in ctx.chats.tasks.tasks):
+            raise HTTPException(409, "a task is running or queued; restart when it is done")
+        try:
+            ctx.runtime.start()
         except RuntimeBusy as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"ok": True}

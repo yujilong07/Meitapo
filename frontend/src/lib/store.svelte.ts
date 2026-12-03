@@ -10,6 +10,7 @@ import type {
   ReviewSummary,
   RuntimeState,
   Settings,
+  Speed,
   Task,
   Workspace,
 } from "./types";
@@ -21,7 +22,7 @@ interface AppState {
   tasks: Task[]; // every request, oldest first: the queue and what became of each
   current: Chat | null;
   settings: Settings | null;
-  mode: "chats" | "reviews";
+  mode: "chats" | "reviews" | "settings";
   reviews: ReviewSummary[];
   review: Review | null; // the open review; null shows the "new review" form
   notice: string | null; // a transient error to show the user
@@ -220,6 +221,15 @@ export async function setThinking(thinking: boolean): Promise<void> {
 }
 
 /** A Brave Search API key; "" removes it. */
+export async function setSpeed(speed: Speed): Promise<void> {
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ speed }) });
+}
+
+/** Plan and launch the model again so changed settings apply (refused while a task runs). */
+export async function restartModel(): Promise<void> {
+  await post("/runtime/restart");
+}
+
 export async function setSearchKey(key: string): Promise<void> {
   app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ search_key: key }) });
 }

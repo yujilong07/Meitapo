@@ -3,15 +3,14 @@
   import MessageSquare from "@lucide/svelte/icons/message-square";
   import ScanSearch from "@lucide/svelte/icons/scan-search";
   import Plus from "@lucide/svelte/icons/plus";
+  import SettingsIcon from "@lucide/svelte/icons/settings";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import { ago } from "../lib/format";
   import { phaseText, t, tx } from "../lib/i18n";
   import { app, deleteChat, deleteReview, newChat, notify, openChat, openReview } from "../lib/store.svelte";
   import StatusDot from "./StatusDot.svelte";
-  import SearchSource from "./SearchSource.svelte";
-  import Workspaces from "./Workspaces.svelte";
 
-  let { onChangeModel }: { onChangeModel: () => void } = $props();
+  let { onChangeModel, onSettings }: { onChangeModel: () => void; onSettings: () => void } = $props();
 
   const model = $derived(app.runtime?.model);
   const choice = $derived(app.runtime?.choices.find((c) => c.id === app.settings?.main_model?.id));
@@ -81,17 +80,19 @@
   </nav>
   {/if}
 
-  <Workspaces />
-  <SearchSource />
-
-  <button class="model" onclick={onChangeModel} title={t("status.model.change")}>
-    <span class="chip"><Cpu size={15} /></span>
-    <span class="info">
-      <strong>{model?.model_name ?? choice?.name ?? "—"}</strong>
-      <span>{model ? `${model.quant} · ${model.placement.toUpperCase()}` : phaseText(app.runtime?.phase ?? "detecting")}</span>
-    </span>
-    <StatusDot />
-  </button>
+  <div class="foot">
+    <button class="model" onclick={onChangeModel} title={t("status.model.change")}>
+      <span class="chip"><Cpu size={15} /></span>
+      <span class="info">
+        <strong>{model?.model_name ?? choice?.name ?? "—"}</strong>
+        <span>{model ? `${model.quant} · ${model.placement.toUpperCase()}` : phaseText(app.runtime?.phase ?? "detecting")}</span>
+      </span>
+      <StatusDot />
+    </button>
+    <button class="gear" onclick={onSettings} title={t("settings.open")} aria-label={t("settings.open")}>
+      <SettingsIcon size={16} />
+    </button>
+  </div>
 </aside>
 
 <style>
@@ -204,7 +205,7 @@
     display: grid;
     width: 100%;
     text-align: left;
-    padding: 7px 38px 7px 18px;
+    padding: calc(7px * var(--dense)) 38px calc(7px * var(--dense)) 18px;
   }
 
   .title {
@@ -249,18 +250,41 @@
     margin: 0;
   }
 
+  .foot {
+    display: flex;
+    border-top: 1px solid var(--rule);
+  }
+
   .model {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 12px 18px;
-    border-top: 1px solid var(--rule);
+    padding: 12px 14px 12px 18px;
     text-align: left;
     transition: background var(--t-fast) var(--ease);
   }
 
-  .model:hover {
+  .model:hover,
+  .gear:hover {
     background: var(--hover);
+  }
+
+  .gear {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 48px;
+    border-left: 1px solid var(--rule);
+    color: var(--dim);
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+
+  .gear:hover {
+    color: var(--bright);
   }
 
   .chip {

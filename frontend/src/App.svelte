@@ -3,6 +3,7 @@
   import ChatView from "./components/ChatView.svelte";
   import NewReview from "./components/NewReview.svelte";
   import ReviewView from "./components/ReviewView.svelte";
+  import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import StatusBar from "./components/StatusBar.svelte";
@@ -10,6 +11,11 @@
   import { app, start } from "./lib/store.svelte";
 
   let pickingModel = $state(false);
+  let before: "chats" | "reviews" = "chats"; // where "back" from the settings returns
+  const openSettings = () => {
+    if (app.mode !== "settings") before = app.mode;
+    app.mode = "settings";
+  };
 
   onMount(() => start());
 
@@ -28,14 +34,18 @@
   </div>
 {:else}
   <div class="layout">
-    <Sidebar onChangeModel={() => (pickingModel = true)} />
-    <main class:scroll={app.mode === "reviews"}>
-      {#if app.mode === "reviews"}
-        {#if app.review}<ReviewView />{:else}<NewReview />{/if}
-      {:else}
-        <ChatView />
-      {/if}
-    </main>
+    {#if app.mode === "settings"}
+      <Settings onBack={() => (app.mode = before)} onChangeModel={() => (pickingModel = true)} />
+    {:else}
+      <Sidebar onChangeModel={() => (pickingModel = true)} onSettings={openSettings} />
+      <main class:scroll={app.mode === "reviews"}>
+        {#if app.mode === "reviews"}
+          {#if app.review}<ReviewView />{:else}<NewReview />{/if}
+        {:else}
+          <ChatView />
+        {/if}
+      </main>
+    {/if}
     <StatusBar onChangeModel={() => (pickingModel = true)} />
   </div>
   {#if blocking || pickingModel}

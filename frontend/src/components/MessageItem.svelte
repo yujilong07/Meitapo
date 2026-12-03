@@ -164,7 +164,7 @@
     display: grid;
     grid-template-columns: 74px 1fr;
     gap: 0 16px;
-    padding: 18px 0;
+    padding: calc(18px * var(--dense)) 0;
     border-top: 1px solid var(--rule);
     animation: rise var(--t-slow) var(--ease) both;
   }
