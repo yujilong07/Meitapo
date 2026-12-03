@@ -74,8 +74,12 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     reviews = ReviewService(bus, lambda: runtime.base_url, policy=_policy, changes=changes, language=language)
     port = port or free_port()
     token = new_token()
+    picker = FolderPicker()
     app = create_app(
-        AppContext(bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews)
+        AppContext(
+            bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
+            pick_folder=picker if window else None,
+        )  # fmt: skip
     )
 
     server = uvicorn.Server(uvicorn.Config(app, host=DEFAULT_HOST, port=port, log_level="warning"))
@@ -91,7 +95,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     url = f"http://{DEFAULT_HOST}:{port}/#token={token}"
     try:
         if window:
-            _open_window(url, debug=debug)
+            _open_window(url, picker, debug=debug)
         else:
             print(f"Meitapo is running. Open this address in the window or a browser:\n  {url}")
             print("Press Ctrl-C to stop.", flush=True)
@@ -120,34 +124,42 @@ def _trust(bus: EventBus, folder: Path) -> None:
     bus.publish("settings", settings=settings.view())
 
 
-def _open_window(url: str, *, debug: bool) -> None:
+def _open_window(url: str, picker: FolderPicker, *, debug: bool) -> None:
     import webview  # imported late: only the desktop mode needs GTK/Qt
 
     window = webview.create_window(
         "Meitapo",
         url,
-        js_api=_Bridge(),
         width=1280,
         height=840,
         min_size=(860, 580),
         background_color="#16181d",
         text_select=True,
     )
-    _Bridge._window = window
+    picker.window = window
     webview.start(gui=_gui(), debug=debug, private_mode=True)
 
 
-class _Bridge:
-    """Calls the interface may make into the window itself (window.pywebview.api.*)."""
+class FolderPicker:
+    """The window's own folder dialog, opened by the core when the interface asks
+    (POST /api/pick-folder). Not pywebview's JavaScript bridge: it builds its functions
+    with `new Function`, which the page's content policy rightly forbids, so the bridge
+    never appeared and the interface fell back to a bare text prompt."""
 
-    _window = None  # private: pywebview exposes public attributes to JavaScript
+    window = None  # set once the window exists
 
-    def pick_folder(self) -> str | None:
+    def __call__(self, start: str = "") -> str | None:
         import webview
 
+        if self.window is None:
+            return None
+        folder = Path(start).expanduser() if start.strip() else Path.home()
+        while not folder.is_dir() and folder != folder.parent:
+            folder = folder.parent  # the nearest folder that exists (a new project's parent)
         dialog = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
-        chosen = self._window.create_file_dialog(dialog) if self._window else None
-        return chosen[0] if chosen else None
+        # Safe from the API's thread: pywebview runs the dialog on the window's thread and waits.
+        chosen = self.window.create_file_dialog(dialog, directory=str(folder))
+        return str(chosen[0]) if chosen else None
 
 
 def _gui() -> str | None:

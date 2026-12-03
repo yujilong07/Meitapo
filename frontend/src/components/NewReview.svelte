@@ -13,7 +13,7 @@
   const modes: ReviewMode[] = ["working", "branch", "commit"];
 
   async function pick() {
-    const chosen = await pickFolder();
+    const chosen = await pickFolder(folder).catch((error) => (notify(error.message ?? String(error)), null));
     if (chosen) folder = chosen;
   }
 
@@ -38,7 +38,9 @@
     <span>{t("review.form.folder")}</span>
     <div class="row">
       <input bind:value={folder} placeholder="~/Документи/project" spellcheck="false" />
-      <button class="btn ghost" onclick={pick}><FolderGit2 size={16} /> {t("review.form.pick")}</button>
+      {#if app.canPickFolder}
+        <button class="btn ghost" onclick={pick}><FolderGit2 size={16} /> {t("review.form.pick")}</button>
+      {/if}
     </div>
   </label>
 

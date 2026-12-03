@@ -32,6 +32,7 @@ interface AppState {
   reviews: ReviewSummary[];
   review: Review | null; // the open review; null shows the "new review" form
   notice: string | null; // a transient error to show the user
+  canPickFolder: boolean; // the window can show its folder dialog (not in a browser tab)
 }
 
 export const app: AppState = $state({
@@ -49,6 +50,7 @@ export const app: AppState = $state({
   reviews: [],
   review: null,
   notice: null,
+  canPickFolder: false,
 });
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -67,7 +69,9 @@ async function refresh(): Promise<void> {
     settings: Settings;
     reviews: ReviewSummary[];
     projects: Project[];
+    can_pick_folder: boolean;
   }>("/state");
+  app.canPickFolder = state.can_pick_folder;
   app.projects = state.projects;
   app.runtime = state.runtime;
   app.chats = state.chats;
@@ -220,11 +224,10 @@ export async function setWorkspaces(workspaces: Workspace[]): Promise<void> {
   app.settings = await api<Settings>("/workspaces", { method: "PUT", body: JSON.stringify({ workspaces }) });
 }
 
-/** The native folder picker of the window; falls back to typing a path. */
-export async function pickFolder(): Promise<string | null> {
-  const bridge = (window as unknown as { pywebview?: { api?: { pick_folder?: () => Promise<string | null> } } }).pywebview;
-  if (bridge?.api?.pick_folder) return bridge.api.pick_folder();
-  return window.prompt("Folder path") || null;
+/** The window's own folder dialog, opened by the core (`app.canPickFolder`: there is a
+ * window); null when the user cancels. Without a window the path is typed instead. */
+export async function pickFolder(start = ""): Promise<string | null> {
+  return (await post<{ path: string | null }>("/pick-folder", { start })).path;
 }
 
 // -- code review ----------------------------------------------------------------

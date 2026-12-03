@@ -2,14 +2,14 @@
   import FolderGit2 from "@lucide/svelte/icons/folder-git-2";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
   import { t } from "../lib/i18n";
-  import { createProject, notify, pickFolder } from "../lib/store.svelte";
+  import { app, createProject, notify, pickFolder } from "../lib/store.svelte";
 
   let folder = $state("");
   let name = $state("");
   let busy = $state(false);
 
   async function pick() {
-    const chosen = await pickFolder();
+    const chosen = await pickFolder(folder).catch((error) => (notify(error.message ?? String(error)), null));
     if (chosen) folder = chosen;
   }
 
@@ -34,13 +34,15 @@
     <span>{t("project.form.folder")}</span>
     <div class="row">
       <input bind:value={folder} placeholder="~/projects/shop" spellcheck="false" />
-      <button class="btn ghost" onclick={pick}><FolderGit2 size={16} /> {t("project.form.pick")}</button>
+      {#if app.canPickFolder}
+        <button class="btn ghost" onclick={pick}><FolderGit2 size={16} /> {t("project.form.pick")}</button>
+      {/if}
     </div>
   </label>
 
   <label class="field">
     <span>{t("project.form.name")} <small>· {t("project.form.name.hint")}</small></span>
-    <input bind:value={name} spellcheck="false" />
+    <input bind:value={name} spellcheck="false" placeholder={folder.split("/").filter(Boolean).at(-1) ?? ""} />
   </label>
 
   <div class="actions">

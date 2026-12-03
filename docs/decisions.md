@@ -400,3 +400,17 @@ is never touched.
 
 Rejected: features as tasks (a feature takes several requests, each a task); a
 per-project system of its own (permissions, models): one model and one queue serve all.
+
+## 27. The window's folder dialog is opened by the core (2026-12-03)
+
+"Choose…" (a project's folder, a folder to review, a trusted folder) never showed the
+system's folder dialog: it fell back to a bare text prompt. pywebview's JavaScript bridge
+(`window.pywebview.api`) builds its functions with `new Function`, and the page's content
+policy (`script-src 'self'`, no `unsafe-eval`) forbids that, so the bridge never appeared.
+Loosening the policy for one dialog would weaken the boundary that guards an app that
+edits files. The interface asks the core instead (`POST /api/pick-folder`, with the
+session token like every request); the core opens the window's own dialog
+(`desktop.FolderPicker`; pywebview runs it on the window's thread and waits). It opens in
+the folder already typed, or the nearest one that exists. Without a window (`meitapo app
+--no-window`, a browser tab) there is no dialog: the button is not shown and the path is
+typed. No JavaScript bridge is used anywhere.

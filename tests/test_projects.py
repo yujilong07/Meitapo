@@ -168,3 +168,38 @@ def test_starting_a_feature_sends_its_description_as_the_first_request(home: Pat
     requests = [m.content for m in chat.messages if m.role == "user"]
     assert requests == ["Кошик\n\nСторінка кошика з підсумком.", "Дякую."]
     assert "The feature this chat is for: Кошик." in model.stepped[0]["messages"][0]["content"]
+
+
+def test_the_folder_dialog_is_the_windows_opened_by_the_core(tmp_path: Path):
+    """pywebview's JavaScript bridge needs `new Function`, which the page's content policy
+    forbids: the dialog is asked of the core instead, like any other request."""
+    app, ctx = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/api/state", headers=headers).json()["can_pick_folder"] is False
+        assert client.post("/api/pick-folder", headers=headers, json={}).status_code == 404  # no window: typed instead
+        asked: list[str] = []
+        ctx.pick_folder = lambda start: asked.append(start) or "/home/me/shop"
+        assert client.get("/api/state", headers=headers).json()["can_pick_folder"] is True
+        assert client.post("/api/pick-folder", headers=headers, json={"start": "~/sh"}).json() == {"path": "/home/me/shop"}
+        assert asked == ["~/sh"]
+        assert client.post("/api/pick-folder", json={}).status_code == 403  # the token, as everywhere
+
+
+def test_the_dialog_opens_in_the_nearest_folder_that_exists(tmp_path: Path):
+    from meitapo.app.desktop import FolderPicker
+
+    (tmp_path / "projects").mkdir()
+    opened: list[str] = []
+
+    class Window:
+        def create_file_dialog(self, dialog, directory=""):
+            opened.append(directory)
+            return (str(tmp_path / "projects" / "shop"),) if len(opened) == 1 else None
+
+    picker = FolderPicker()
+    assert picker(str(tmp_path)) is None  # no window yet
+    picker.window = Window()
+    assert picker(str(tmp_path / "projects" / "new-game" / "src")) == str(tmp_path / "projects" / "shop")
+    assert picker("") is None  # cancelled
+    assert opened == [str(tmp_path / "projects"), str(Path.home())]

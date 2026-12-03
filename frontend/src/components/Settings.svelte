@@ -101,9 +101,15 @@
 
   const folderName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
   const saveFolders = (next: Workspace[]) => run(() => setWorkspaces(next));
-  async function addFolder() {
-    const path = await pickFolder();
+  function addPath(path: string | null) {
     if (path && !folders.some((f) => f.path === path)) saveFolders([...folders, { path, access: "read" }]);
+  }
+  const addFolder = () => run(async () => addPath(await pickFolder()));
+  let typed = $state(""); // without a window (a browser tab) the path is typed
+  function addTyped(event: SubmitEvent) {
+    event.preventDefault();
+    addPath(typed.trim());
+    typed = "";
   }
 
   let key = $state("");
@@ -235,7 +241,14 @@
                       <p class="none">{t("ws.empty")}</p>
                     {/each}
                   </div>
-                  <button class="btn small" onclick={addFolder}><FolderPlus size={14} /> {t("ws.add")}</button>
+                  {#if app.canPickFolder}
+                    <button class="btn small" onclick={addFolder}><FolderPlus size={14} /> {t("ws.add")}</button>
+                  {:else}
+                    <form class="key" onsubmit={addTyped}>
+                      <input placeholder="~/projects/shop" spellcheck="false" bind:value={typed} />
+                      <button class="btn small" type="submit" disabled={!typed.trim()}><FolderPlus size={14} /> {t("ws.add")}</button>
+                    </form>
+                  {/if}
                 {:else if row.id === "search"}
                   <span class="auto">
                     {t("settings.search.now")}

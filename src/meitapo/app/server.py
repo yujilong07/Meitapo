@@ -12,6 +12,7 @@ import asyncio
 import html
 import secrets
 from contextlib import asynccontextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -50,6 +51,8 @@ class AppContext:
     static_dir: Path
     settings_path: Path | None = None
     reviews: ReviewService | None = None
+    # The window's folder dialog (start folder -> chosen folder or None); None without a window.
+    pick_folder: Callable[[str], str | None] | None = None
 
 
 class SendRequest(BaseModel):
@@ -85,6 +88,10 @@ class FixDecision(BaseModel):
 
 class DecisionRequest(BaseModel):
     decision: Literal["approve", "reject", "always"]
+
+
+class PickRequest(BaseModel):
+    start: str = ""  # the folder the dialog opens in (else home)
 
 
 class ProjectRequest(BaseModel):
@@ -153,6 +160,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "projects": ctx.chats.project_views(),
             "reviews": ctx.reviews.list() if ctx.reviews else [],
             "settings": settings.view(),
+            "can_pick_folder": ctx.pick_folder is not None,
         }
 
     @app.patch("/api/settings")
@@ -166,6 +174,14 @@ def create_app(ctx: AppContext) -> FastAPI:
         save_settings(settings, ctx.settings_path)
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
+
+    @app.post("/api/pick-folder")
+    def pick_folder(req: PickRequest) -> dict:
+        """The window's own folder dialog; waits until the user chooses or cancels (a
+        plain `def`: it runs in a worker thread, the server goes on meanwhile)."""
+        if ctx.pick_folder is None:
+            raise HTTPException(404, "no window to show a folder dialog in")
+        return {"path": ctx.pick_folder(req.start)}
 
     @app.put("/api/workspaces")
     def set_workspaces(req: WorkspacesRequest) -> dict:
