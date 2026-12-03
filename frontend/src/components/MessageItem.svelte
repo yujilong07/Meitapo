@@ -7,13 +7,36 @@
   import { speed, tokens } from "../lib/format";
   import { t, tf, tx } from "../lib/i18n";
   import { renderMarkdown } from "../lib/markdown";
-  import { send } from "../lib/store.svelte";
+  import { app, send } from "../lib/store.svelte";
   import type { Message } from "../lib/types";
   import ToolCallCard from "./ToolCallCard.svelte";
 
   let { message }: { message: Message } = $props();
 
   let reasoningOpen = $state(false);
+  let picked = $state(false); // one click sends one answer
+
+  // A question's options answer it only while it is open: the newest words of its chat,
+  // with nothing of that chat queued or running. Clicking an old one would send the same
+  // answer again as a new request.
+  const open = $derived.by(() => {
+    const chat = app.current;
+    if (picked || !chat || message.kind !== "question") return false;
+    const newest = chat.messages.findLast((m) => m.role !== "note");
+    const busy = app.tasks.some((t) => t.chat_id === chat.id && !["done", "stopped"].includes(t.stage));
+    return newest?.id === message.id && !busy;
+  });
+  // The answer the user gave: the next message they wrote after the question.
+  const chosen = $derived.by(() => {
+    const messages = app.current?.messages ?? [];
+    const at = messages.findIndex((m) => m.id === message.id);
+    return at < 0 ? null : (messages.slice(at + 1).find((m) => m.role === "user")?.content.trim() ?? null);
+  });
+
+  function pick(option: string) {
+    picked = true;
+    send(option).catch(() => (picked = false));
+  }
   let copied = $state(false);
 
   const streaming = $derived(message.status === "streaming");
@@ -119,7 +142,9 @@
       {#if message.kind === "question" && message.options?.length}
         <div class="options">
           {#each message.options as option (option)}
-            <button class="btn ghost small" onclick={() => send(option)}>{option}</button>
+            <button class="btn ghost small" class:chosen={option === chosen} disabled={!open} onclick={() => pick(option)}>
+              {option}
+            </button>
           {/each}
         </div>
       {/if}
@@ -323,6 +348,16 @@
     flex-wrap: wrap;
     gap: 8px;
     margin-top: 12px;
+  }
+
+  .options :global(.btn:disabled) {
+    opacity: 0.45;
+  }
+
+  .options :global(.btn.chosen:disabled) {
+    opacity: 1;
+    border-color: var(--acid);
+    color: var(--bright);
   }
 
   .options :global(.btn) {

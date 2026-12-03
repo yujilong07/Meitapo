@@ -131,8 +131,13 @@ export async function openChat(id: string): Promise<void> {
   app.current = await api<Chat>(`/chats/${id}`);
 }
 
+/** A chat to write in: an empty one already there (nothing written, nothing queued) is
+ * reused, so "new chat" pressed twice does not leave untitled chats behind. */
 export async function newChat(): Promise<void> {
-  app.current = await post<Chat>("/chats");
+  const waiting = new Set(app.tasks.filter((t) => t.stage === "queued").map((t) => t.chat_id));
+  const empty = app.chats.find((c) => c.messages === 0 && !waiting.has(c.id));
+  if (empty) await openChat(empty.id);
+  else app.current = await post<Chat>("/chats");
 }
 
 export async function deleteChat(id: string): Promise<void> {
