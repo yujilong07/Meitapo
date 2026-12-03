@@ -1,0 +1,121 @@
+"""Tasks: each request the user sends, and where it is in the pipeline.
+
+One model serves every chat, so tasks run one at a time in the order they were sent
+(two at once would halve the speed of both and evict the prompt cache). A task moves
+through stages the board shows as columns:
+
+    queued -> running -> checking -> running -> ... -> done | stopped
+                 \\-> waiting (a request waits for the user's approval) -/
+
+`outcome` says how a finished task ended: an answer, a question to the user, an honest
+report that a check still fails, stopped by the user, an error, or interrupted (the app
+closed while it was queued or running). The tasks are kept in one JSON file, newest
+last, capped at MAX_KEPT.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Stage = Literal["queued", "running", "checking", "waiting", "done", "stopped"]
+Outcome = Literal["", "answered", "asked", "reported", "stopped", "error", "interrupted"]
+ACTIVE: frozenset[str] = frozenset({"queued", "running", "checking", "waiting"})
+MAX_KEPT = 300  # finished tasks kept for the board; the chats keep everything else
+TITLE_LENGTH = 60
+
+
+def _now() -> float:
+    return time.time()
+
+
+class Task(BaseModel):
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    number: int = 0  # #1, #2, ... in the order they were sent: how the user refers to a task
+    chat_id: str
+    request: str  # the user's message, sent to the chat when the task starts
+    message_id: str = ""  # that message in the chat, once started
+    thinking: bool = False
+    stage: Stage = "queued"
+    outcome: Outcome = ""
+    created: float = Field(default_factory=_now)
+    started: float | None = None
+    finished: float | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.stage in ACTIVE
+
+    @property
+    def title(self) -> str:
+        line = " ".join(self.request.split())
+        return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1].rstrip() + "…"
+
+    def view(self) -> dict:
+        return self.model_dump(mode="json", exclude={"request"}) | {"title": self.title, "request": self.request}
+
+
+class TaskStore:
+    """The tasks, in the order they were sent, saved after every change."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.tasks: list[Task] = []
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            raw = self.path.read_text()
+        except OSError:
+            return
+        try:
+            data = TaskList.model_validate_json(raw)
+        except ValueError:
+            return  # a damaged file must not stop the app
+        for task in data.tasks:
+            if task.active:
+                # The app closed while it waited or ran: never restarted behind the user's back.
+                task.stage, task.outcome = "stopped", "interrupted"
+                task.finished = task.finished or _now()
+        self.tasks = data.tasks
+
+    def save(self) -> None:
+        finished = [t for t in self.tasks if not t.active]
+        if len(finished) > MAX_KEPT:
+            drop = {t.id for t in finished[: len(finished) - MAX_KEPT]}
+            self.tasks = [t for t in self.tasks if t.id not in drop]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(TaskList(tasks=self.tasks).model_dump_json())
+        tmp.replace(self.path)
+
+    def add(self, chat_id: str, request: str, thinking: bool) -> Task:
+        number = max((t.number for t in self.tasks), default=0) + 1
+        task = Task(number=number, chat_id=chat_id, request=request, thinking=thinking)
+        self.tasks.append(task)
+        self.save()
+        return task
+
+    def get(self, task_id: str) -> Task | None:
+        return next((t for t in self.tasks if t.id == task_id), None)
+
+    def queued(self) -> list[Task]:
+        return [t for t in self.tasks if t.stage == "queued"]
+
+    def of_chat(self, chat_id: str) -> list[Task]:
+        return [t for t in self.tasks if t.chat_id == chat_id]
+
+    def forget_chat(self, chat_id: str) -> None:
+        self.tasks = [t for t in self.tasks if t.chat_id != chat_id]
+        self.save()
+
+    def views(self) -> list[dict]:
+        return [t.view() for t in self.tasks]
+
+
+class TaskList(BaseModel):
+    tasks: list[Task] = []

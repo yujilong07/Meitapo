@@ -17,6 +17,7 @@
   );
   const contextShare = $derived(model && lastStats ? Math.min(1, lastStats.context_used / model.context) : 0);
   const progress = $derived(runtime?.progress);
+  const waiting = $derived(app.tasks.filter((t) => t.stage === "queued").length);
 </script>
 
 <footer>
@@ -27,6 +28,11 @@
       · {progress.label} {Math.round((100 * progress.done) / progress.total)}%
     {/if}
   </button>
+
+  {#if waiting}
+    <span class="sep"></span>
+    <span class="item queue">{tf("status.queue", { n: String(waiting) })}</span>
+  {/if}
 
   {#if model}
     <span class="sep"></span>
@@ -99,6 +105,10 @@
 
   .faint {
     color: var(--faint);
+  }
+
+  .queue {
+    color: var(--amber);
   }
 
   .sep {

@@ -10,6 +10,7 @@ import type {
   ReviewSummary,
   RuntimeState,
   Settings,
+  Task,
   Workspace,
 } from "./types";
 
@@ -17,6 +18,7 @@ interface AppState {
   connected: boolean;
   runtime: RuntimeState | null;
   chats: ChatSummary[];
+  tasks: Task[]; // every request, oldest first: the queue and what became of each
   current: Chat | null;
   settings: Settings | null;
   mode: "chats" | "reviews";
@@ -29,6 +31,7 @@ export const app: AppState = $state({
   connected: false,
   runtime: null,
   chats: [],
+  tasks: [],
   current: null,
   settings: null,
   mode: "chats",
@@ -46,11 +49,16 @@ export function notify(message: string): void {
 }
 
 async function refresh(): Promise<void> {
-  const state = await api<{ runtime: RuntimeState; chats: ChatSummary[]; settings: Settings; reviews: ReviewSummary[] }>(
-    "/state",
-  );
+  const state = await api<{
+    runtime: RuntimeState;
+    chats: ChatSummary[];
+    tasks: Task[];
+    settings: Settings;
+    reviews: ReviewSummary[];
+  }>("/state");
   app.runtime = state.runtime;
   app.chats = state.chats;
+  app.tasks = state.tasks;
   app.reviews = state.reviews;
   app.settings = state.settings;
   if (app.current) {
@@ -75,6 +83,9 @@ function handle(event: AppEvent): void {
       break;
     case "reviews":
       app.reviews = event.reviews;
+      break;
+    case "tasks":
+      app.tasks = event.tasks;
       break;
     case "review":
       if (app.review?.id === event.review.id) app.review = event.review;
@@ -130,6 +141,10 @@ export async function send(text: string): Promise<void> {
   if (!app.current) await newChat();
   const chat = app.current!;
   await post(`/chats/${chat.id}/messages`, { text });
+}
+
+export async function cancelTask(id: string): Promise<void> {
+  await post(`/tasks/${id}/cancel`);
 }
 
 export async function stop(): Promise<void> {

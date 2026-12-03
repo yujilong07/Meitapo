@@ -1,0 +1,219 @@
+"""Tasks and the queue: one request runs at a time, in order, through visible stages."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shlex
+import sys
+from pathlib import Path
+
+import httpx
+from scripted import Model, call, sse, words
+
+from meitapo.agent.changes import ChangeLog
+from meitapo.agent.workspace import Policy, Workspace
+from meitapo.app.chat import ChatService
+from meitapo.app.events import EventBus
+from meitapo.app.tasks import Task, TaskList, TaskStore
+
+
+class RecordingBus(EventBus):
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[dict] = []
+
+    def publish(self, kind: str, **data: object) -> None:
+        self.events.append({"type": kind, **data})
+
+    def stages(self) -> list[str]:
+        """The running task's stage at each tasks event, without repeats."""
+        out: list[str] = []
+        for event in self.events:
+            if event["type"] == "tasks" and event["tasks"]:
+                stage = event["tasks"][-1]["stage"]
+                if not out or out[-1] != stage:
+                    out.append(stage)
+        return out
+
+
+def _service(tmp_path: Path, handler, bus: EventBus | None = None, **kwargs) -> ChatService:
+    return ChatService(
+        bus or EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)), **kwargs,
+    )  # fmt: skip
+
+
+def _held(gate: asyncio.Event, first: str):
+    """A streamed answer that waits for the gate before it ends."""
+
+    async def body():
+        yield f"data: {json.dumps({'choices': [{'delta': {'content': first}}]})}\n\n".encode()
+        await gate.wait()
+        yield b"data: [DONE]\n\n"
+
+    return body()
+
+
+def test_requests_run_one_at_a_time_in_order(tmp_path: Path):
+    sent: list[str] = []
+
+    async def scenario() -> tuple[ChatService, list[str], list[str]]:
+        gate = asyncio.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content)["messages"][-1]["content"])
+            if len(sent) == 1:
+                return httpx.Response(200, content=_held(gate, "A"))
+            return httpx.Response(200, content=sse({"content": "B"}))
+
+        service = _service(tmp_path, handler)
+        first, second = service.create(), service.create()
+        one = service.send(first.id, "перше")
+        two = service.send(second.id, "друге")
+        await asyncio.sleep(0.1)
+        stages = [one.stage, two.stage]
+        assert second.messages == []  # a waiting request is not in its chat yet
+        assert sent == ["перше"]  # the model works on one request only
+        gate.set()
+        await asyncio.wait_for(service.wait(second.id), 5)
+        return service, stages, [t.outcome for t in (one, two)]
+
+    service, stages, outcomes = asyncio.run(scenario())
+    assert stages == ["running", "queued"]
+    assert sent == ["перше", "друге"] and outcomes == ["answered", "answered"]
+    assert [t.number for t in service.tasks.tasks] == [1, 2]
+
+
+def test_a_second_request_in_the_same_chat_waits_and_sees_the_first_answer(tmp_path: Path):
+    histories: list[list[str]] = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            histories.append([m["content"] for m in json.loads(request.content)["messages"]])
+            if len(histories) == 1:
+                return httpx.Response(200, content=_held(gate, "відповідь"))
+            return httpx.Response(200, content=sse({"content": "ще"}))
+
+        service = _service(tmp_path, handler)
+        chat = service.create()
+        service.send(chat.id, "перше")
+        service.send(chat.id, "друге")  # no "still answering" refusal: it waits
+        await asyncio.sleep(0.1)
+        gate.set()
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat
+
+    chat = asyncio.run(scenario())
+    assert histories == [["перше"], ["перше", "відповідь", "друге"]]
+    assert [m.content for m in chat.messages] == ["перше", "відповідь", "друге", "ще"]
+
+
+def test_a_waiting_request_can_be_cancelled_and_a_stop_starts_the_next(tmp_path: Path):
+    sent: list[str] = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content)["messages"][-1]["content"])
+            if len(sent) == 1:
+                return httpx.Response(200, content=_held(gate, "A"))
+            return httpx.Response(200, content=sse({"content": "C"}))
+
+        service = _service(tmp_path, handler)
+        a, b, c = service.create(), service.create(), service.create()
+        running, dropped, last = service.send(a.id, "a"), service.send(b.id, "b"), service.send(c.id, "c")
+        await asyncio.sleep(0.05)
+        service.cancel(dropped.id)
+        service.stop(a.id)
+        await asyncio.wait_for(service.wait(c.id), 5)
+        return running, dropped, last, b
+
+    running, dropped, last, b = asyncio.run(scenario())
+    assert (running.stage, running.outcome) == ("stopped", "stopped")
+    assert (dropped.stage, dropped.outcome) == ("stopped", "stopped") and b.messages == []
+    assert (last.stage, last.outcome) == ("done", "answered")
+    assert sent == ["a", "c"]  # the cancelled request never reached the model
+
+
+def test_a_task_waits_for_the_user_and_its_check_is_its_own_stage(tmp_path: Path):
+    """The board shows when the app checks the work and when a task waits for the user."""
+    home = tmp_path / "home"
+    project = home / "calc"
+    project.mkdir(parents=True)
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    (project / "calc.py").write_text("def double(x):\n    return x + x + 1\n")
+    (project / "check.py").write_text("from calc import double\n\nassert double(2) == 4, double(2)\nprint('PASS')\n")
+    fix = {"cause": "x", "action": "edit_file", "path": "calc.py", "old": "    return x + x + 1",
+           "new": "    return x + x", "content": "", "command": ""}  # fmt: skip
+    model = Model([words("Виправив.")], [json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"}), json.dumps(fix)])
+    policy = Policy(home=home, trusted=(Workspace(path=str(home / "calc"), access="read"),),
+                    private=(home / ".local" / "share" / "meitapo",))  # fmt: skip
+    bus = RecordingBus()
+    service = _service(tmp_path, model, bus, policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"))
+
+    async def scenario() -> Task:
+        chat = service.create()
+        task = service.send(chat.id, "У ~/calc скрипт check.py падає. Виправ.")
+        for _ in range(200):  # each request (trial run, the change) waits for the user
+            await asyncio.sleep(0.02)
+            for call_id in list(service._approvals):
+                assert task.stage == "waiting"
+                service.decide(chat.id, call_id, "approve")
+            if not task.active:
+                break
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return task
+
+    task = asyncio.run(scenario())
+    assert (task.stage, task.outcome) == ("done", "answered")
+    assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+    stages = bus.stages()
+    assert stages[0] == "queued" and stages[-1] == "done"
+    assert "checking" in stages and "waiting" in stages
+    assert stages.index("checking") < stages.index("waiting")  # the trial run waits for approval inside the check
+
+
+def test_how_a_task_ended(tmp_path: Path):
+    def run(handler) -> Task:
+        async def scenario() -> Task:
+            service = _service(tmp_path / str(len(list(tmp_path.iterdir()))), handler)
+            chat = service.create()
+            task = service.send(chat.id, "?")
+            await asyncio.wait_for(service.wait(chat.id), 5)
+            return task
+
+        return asyncio.run(scenario())
+
+    assert run(lambda r: httpx.Response(500, content=b"out of memory")).outcome == "error"
+    policy_less = run(lambda r: httpx.Response(200, content=sse({"content": "Так."})))
+    assert policy_less.outcome == "answered" and policy_less.finished is not None
+    asked = sse(call("ask_user", {"question": "Яку теку?"}))
+    home = tmp_path / "h"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    policy = Policy(home=home, trusted=(), private=(home / ".local" / "share" / "meitapo",))
+
+    async def ask() -> Task:
+        service = _service(tmp_path / "ask", Model([asked]), policy=lambda: policy)
+        chat = service.create()
+        task = service.send(chat.id, "зроби щось")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return task
+
+    assert asyncio.run(ask()).outcome == "asked"
+
+
+def test_tasks_left_running_by_a_closed_app_load_as_interrupted(tmp_path: Path):
+    path = tmp_path / "tasks.json"
+    tasks = [Task(number=1, chat_id="c", request="a", stage="running"), Task(number=2, chat_id="c", request="b"),
+             Task(number=3, chat_id="c", request="c", stage="done", outcome="answered")]  # fmt: skip
+    path.write_text(TaskList(tasks=tasks).model_dump_json())
+    loaded = TaskStore(path).tasks
+    assert [(t.stage, t.outcome) for t in loaded] == [
+        ("stopped", "interrupted"), ("stopped", "interrupted"), ("done", "answered"),
+    ]  # never restarted behind the user's back
+    path.write_text("{broken")
+    assert TaskStore(path).tasks == []  # a damaged file does not stop the app

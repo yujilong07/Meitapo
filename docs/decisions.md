@@ -288,3 +288,18 @@ forever on the board); the app asking "what and where?" itself for any create re
 without a folder ("write a function that counts words" wants the code in the reply). The
 cost is one short request (a few hundred tokens of prompt), only for words with a
 question mark; when it fails, the words are an answer, as before.
+
+## 22. One task at a time, for every chat (2026-12-03)
+
+Each request is a task (`app/tasks.py`) with a stage the board will show: queued,
+running, checking, waiting for the user, done or stopped. Tasks run one at a time in the
+order they were sent, across all chats. Before, each chat ran its own answer at once, so
+two chats asked one model at the same time: each went at half speed, and each evicted
+the other's prompt cache (minutes on a CPU). A request sent while another runs waits as
+`queued` and joins its chat only when it starts, so the running task never sees it in
+its history (the same chat may queue follow-ups; it no longer refuses them).
+A task waiting for an approval holds the queue: running the next one meanwhile would
+evict the waiting task's cache. Queued or running tasks of an app that closed load as
+`interrupted`, never restarted behind the user's back. Code review (`review/`) still
+runs on its own; it joins the queue when reviews become tasks on the board.
+

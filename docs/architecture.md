@@ -13,7 +13,7 @@ the internet except model downloads and, when the user approves it, web search.
  app/server.py ──► app/runtime.py ──► engines/ (install llama.cpp, start llama-server)
    │                     ▲                         ▲
    │                     └── planner/ ◄── hardware/ + catalog/ + models/ + calibration.py
-   ├──► app/chat.py  (chats, the agent loop)
+   ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py)
    │       ├── agent/tools.py      the model's tools (files, commands, web)
    │       ├── agent/workspace.py  where the model may read and write; when to ask
    │       ├── agent/changes.py    proposed edits as diffs: approve, apply, undo
@@ -46,14 +46,19 @@ the internet except model downloads and, when the user approves it, web search.
 ## Where state lives
 
 `~/.local/share/meitapo` (or `$MEITAPO_HOME`): `settings.json` (trusted folders,
-language), `chats/<id>.json`, `changes/` (diffs with before/after for undo),
+language), `chats/<id>.json`, `tasks.json` (every request and its stage), `changes/` (diffs with before/after for undo),
 `calibration.json` (measured speeds, tuned engine flags), `models/`, `engines/`,
 `logs/`, `eval/<model>-<quant>/<round>/` (results.jsonl and transcripts).
 The model can never reach this folder (see `agent/workspace.py`).
 
 ## Data flow of one chat message
 
-1. The UI posts the message; `ChatService.send` starts `_turn` as a task.
+1. The UI posts the message; `ChatService.send` makes it a task (`app/tasks.py`). One
+   task runs at a time, in the order sent (one model serves every chat); the others
+   wait as `queued` and join their chat only when they start. A running task's stage
+   is `running`, `checking` (the app runs and debugs the work) or `waiting` (a request
+   waits for the user; the queue waits too); it ends `done` (answered, asked, reported)
+   or `stopped`. The UI gets every change as a `tasks` event.
 2. `_turn` decides who leads (see [agent-loop.md](agent-loop.md)): a guided build,
    an app-led repair, or the free loop of one tool call per step.
 3. Every tool call that touches the user (reads outside trusted folders, writes,

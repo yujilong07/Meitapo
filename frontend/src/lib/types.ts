@@ -161,6 +161,24 @@ export interface Chat {
   updated: number;
 }
 
+export type TaskStage = "queued" | "running" | "checking" | "waiting" | "done" | "stopped";
+
+/** A request the user sent, and where it is in the pipeline (see app/tasks.py). */
+export interface Task {
+  id: string;
+  number: number;
+  chat_id: string;
+  title: string;
+  request: string;
+  message_id: string;
+  thinking: boolean;
+  stage: TaskStage;
+  outcome: "" | "answered" | "asked" | "reported" | "stopped" | "error" | "interrupted";
+  created: number;
+  started: number | null;
+  finished: number | null;
+}
+
 export interface ChatSummary {
   id: string;
   title: string;
@@ -231,6 +249,7 @@ export type AppEvent =
   | { type: "reviews"; reviews: ReviewSummary[] }
   | { type: "runtime"; state: RuntimeState }
   | { type: "chats"; chats: ChatSummary[] }
+  | { type: "tasks"; tasks: Task[] }
   | { type: "chat"; chat: Chat }
   | { type: "delta"; chat_id: string; message_id: string; content: string; reasoning: string }
   | { type: "message"; chat_id: string; message: Message }

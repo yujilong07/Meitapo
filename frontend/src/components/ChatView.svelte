@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { t } from "../lib/i18n";
-  import { app, notify, send } from "../lib/store.svelte";
+  import X from "@lucide/svelte/icons/x";
+  import { app, cancelTask, notify, send } from "../lib/store.svelte";
   import Composer from "./Composer.svelte";
   import MessageItem from "./MessageItem.svelte";
 
@@ -9,6 +10,8 @@
   let stickToBottom = true;
 
   const messages = $derived(app.current?.messages ?? []);
+  // Requests of this chat that wait their turn: not in the chat until they start.
+  const queued = $derived(app.tasks.filter((t) => t.chat_id === app.current?.id && t.stage === "queued"));
   const ready = $derived(app.runtime?.phase === "ready");
   const suggestions = [t("chat.suggest.1"), t("chat.suggest.2"), t("chat.suggest.3")];
 
@@ -18,6 +21,7 @@
     void last?.content.length;
     void last?.reasoning.length;
     void messages.length;
+    void queued.length;
     if (stickToBottom) tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight }));
   });
 
@@ -39,7 +43,7 @@
 
 <section>
   <div class="scroll" bind:this={scroller} onscroll={onScroll}>
-    {#if messages.length === 0}
+    {#if messages.length === 0 && queued.length === 0}
       <div class="welcome">
         <span class="cap">MEITAPO · {t("app.tagline")}</span>
         <h1>{t("chat.welcome.title")}</h1>
@@ -58,6 +62,18 @@
       <div class="messages">
         {#each messages as message (message.id)}
           <MessageItem {message} />
+        {/each}
+        {#each queued as task (task.id)}
+          <div class="queued">
+            <span class="who">{t("message.who.user")}</span>
+            <div class="text">{task.request}</div>
+            <div class="state">
+              <span class="cap">#{task.number} · {t("task.queued")}</span>
+              <button class="icon-btn" title={t("task.cancel")} onclick={() => cancelTask(task.id).catch((e) => notify(String(e)))}>
+                <X size={13} />
+              </button>
+            </div>
+          </div>
         {/each}
       </div>
     {/if}
@@ -84,6 +100,40 @@
     padding: 28px 28px 12px;
     display: flex;
     flex-direction: column;
+  }
+
+  /* a request waiting its turn: the message row it will become, dimmed, with its place */
+  .queued {
+    display: grid;
+    grid-template-columns: 74px 1fr auto;
+    gap: 0 16px;
+    align-items: start;
+    padding: 14px 0;
+    border-top: 1px dashed var(--rule-2);
+    animation: rise var(--t-slow) var(--ease) both;
+  }
+
+  .queued .who {
+    padding-top: 2px;
+    font-size: 11.5px;
+    color: var(--faint);
+  }
+
+  .queued .text {
+    font: 14.5px/1.6 var(--font);
+    color: var(--dim);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .queued .state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .queued .cap {
+    color: var(--amber);
   }
 
   .welcome {

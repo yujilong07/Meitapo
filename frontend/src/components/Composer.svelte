@@ -12,6 +12,8 @@
   const phase = $derived(app.runtime?.phase);
   const ready = $derived(phase === "ready");
   const busy = $derived(app.current?.messages.some((m) => m.status === "streaming") ?? false);
+  // Something runs (here or in another chat): what is sent now waits its turn.
+  const queues = $derived(app.tasks.some((t) => t.stage !== "done" && t.stage !== "stopped"));
   const thinking = $derived(app.settings?.thinking ?? false);
   const folders = $derived(app.settings?.workspaces ?? []);
   const placeholder = $derived(
@@ -38,7 +40,7 @@
 
   async function submit() {
     const value = text.trim();
-    if (!value || busy || !ready) return;
+    if (!value || !ready) return; // while the model works, it joins the queue
     text = "";
     try {
       await send(value);
@@ -84,14 +86,14 @@
         </span>
       {/if}
       <span class="spacer"></span>
-      {#if busy}
+      {#if busy && !text.trim()}
         <button class="send stop" title={t("composer.stop")} onclick={() => stop()}>
           <Square size={10} fill="currentColor" />
           {t("composer.stop")}
         </button>
       {:else}
         <button class="send" title={t("composer.send")} disabled={!ready || !text.trim()} onclick={submit}>
-          {t("composer.go")}
+          {queues ? t("composer.queue") : t("composer.go")}
           <ArrowUp size={14} />
         </button>
       {/if}

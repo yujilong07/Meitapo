@@ -51,6 +51,7 @@ from meitapo.agent.tools import (
 )
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
+from meitapo.app.tasks import Task, TaskStore
 from meitapo.paths import data_dir
 
 DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a second
@@ -347,6 +348,7 @@ class ChatService:
         web_client: Callable[[], httpx.Client] | None = None,
         search_key: Callable[[], str] = lambda: "",
         about: Callable[[], str] = lambda: "",
+        tasks: TaskStore | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -368,6 +370,9 @@ class ChatService:
         # Searches and pages; redirects are followed by hand, each hop checked (agent/web.py).
         self._web_client = web_client or (lambda: httpx.Client(timeout=httpx.Timeout(20.0), follow_redirects=False))
         self._search_key = search_key  # read at each search, so a key set in the settings counts at once
+        # Every request is a task; one runs at a time, the rest wait in order (app/tasks.py).
+        self.tasks = tasks or TaskStore(self.root.parent / "tasks.json")
+        self._running: Task | None = None
         self._load()
 
     # -- storage --------------------------------------------------------------
@@ -406,8 +411,8 @@ class ChatService:
             raise ChatError(f"no chat {chat_id}") from None
 
     def is_busy(self, chat_id: str) -> bool:
-        task = self._tasks.get(chat_id)
-        return task is not None and not task.done()
+        """A request of this chat is running or waits its turn."""
+        return any(t.active for t in self.tasks.of_chat(chat_id))
 
     # -- commands -------------------------------------------------------------
 
@@ -420,40 +425,118 @@ class ChatService:
 
     def delete(self, chat_id: str) -> None:
         self.stop(chat_id)
+        self.tasks.forget_chat(chat_id)
+        self._publish_tasks()
         self._chats.pop(chat_id, None)
         (self.root / f"{chat_id}.json").unlink(missing_ok=True)
         self.bus.publish("chats", chats=self.list())
 
-    def send(self, chat_id: str, text: str, *, thinking: bool = False) -> Message:
-        """Add the user's message and start the answer (returns at once)."""
+    def send(self, chat_id: str, text: str, *, thinking: bool = False) -> Task:
+        """Add the request as a task: it starts at once when nothing else runs, else it
+        waits its turn (returns at once either way). Its message joins the chat when it
+        starts, so a running task never sees a later request in its history."""
         text = text.strip()
         if not text:
             raise ChatError("empty message")
-        if self.is_busy(chat_id):
-            raise ChatError("the model is still answering in this chat")
         if self._base_url() is None:
             raise ChatError("the model is not ready yet")
         chat = self.get(chat_id)
-        chat.messages.append(Message(role="user", content=text))
-        answer = Message(role="assistant", status="streaming")
-        chat.messages.append(answer)
+        task = self.tasks.add(chat_id, text, thinking)
         if not chat.title:
             chat.title = text if len(text) <= TITLE_LENGTH else text[: TITLE_LENGTH - 1].rstrip() + "…"
-        self._touch(chat)
-        self.bus.publish("chats", chats=self.list())
-        self._tasks[chat_id] = asyncio.get_running_loop().create_task(self._turn(chat, answer, thinking))
-        return answer
+            self._save(chat)
+            self.bus.publish("chats", chats=self.list())
+        self._publish_tasks()
+        self._pump()
+        return task
 
     async def wait(self, chat_id: str) -> None:
-        """Until the chat's current task has ended (for unattended runs and tests)."""
-        task = self._tasks.get(chat_id)
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+        """Until the chat has no task running or waiting (for unattended runs and tests)."""
+        while self.is_busy(chat_id):
+            running = self._tasks.get(chat_id)
+            if self._running is not None and self._running.chat_id == chat_id and running is not None:
+                await asyncio.gather(running, return_exceptions=True)
+            else:
+                await asyncio.sleep(0.02)
 
     def stop(self, chat_id: str) -> None:
-        task = self._tasks.get(chat_id)
-        if task and not task.done():
-            task.cancel()
+        """Stop the chat's running task and drop its waiting ones."""
+        for task in self.tasks.of_chat(chat_id):
+            if task.stage == "queued":
+                self._end(task, "stopped")
+        running = self._tasks.get(chat_id)
+        if running and not running.done():
+            running.cancel()
+
+    def cancel(self, task_id: str) -> None:
+        """Take a waiting task out of the queue, or stop it if it runs."""
+        task = self.tasks.get(task_id)
+        if task is None:
+            raise ChatError(f"no task {task_id}")
+        if task.stage == "queued":
+            self._end(task, "stopped")
+        elif task.active:
+            running = self._tasks.get(task.chat_id)
+            if running and not running.done():
+                running.cancel()
+
+    # -- the queue --------------------------------------------------------------
+
+    def _pump(self) -> None:
+        """Start the next waiting task when nothing runs."""
+        if self._running is not None:
+            return
+        for task in self.tasks.queued():
+            chat = self._chats.get(task.chat_id)
+            if chat is None:
+                self._end(task, "interrupted")  # its chat was deleted
+                continue
+            question = Message(role="user", content=task.request)
+            answer = Message(role="assistant", status="streaming")
+            chat.messages += [question, answer]
+            task.stage, task.started, task.message_id = "running", _now(), question.id
+            self._running = task
+            self.tasks.save()
+            self._touch(chat)
+            self.bus.publish("chats", chats=self.list())
+            self._publish_tasks()
+            self._tasks[chat.id] = asyncio.get_running_loop().create_task(self._run(task, chat, answer))
+            return
+
+    async def _run(self, task: Task, chat: Chat, answer: Message) -> None:
+        outcome = ""
+        try:
+            await self._turn(chat, answer, task.thinking)
+        except asyncio.CancelledError:
+            outcome = "stopped"
+            raise
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            self._running = None
+            self._end(task, outcome or _outcome(chat, task))
+            self._pump()
+
+    def _end(self, task: Task, outcome: str) -> None:
+        task.outcome = outcome  # type: ignore[assignment]
+        task.stage = "stopped" if outcome in ("stopped", "interrupted") else "done"
+        task.finished = _now()
+        self.tasks.save()
+        self._publish_tasks()
+
+    def _stage(self, chat: Chat, stage: str) -> str:
+        """Move the chat's running task to a stage; returns the stage it was in."""
+        task = self._running
+        if task is None or task.chat_id != chat.id or task.stage == stage:
+            return stage
+        before, task.stage = task.stage, stage  # type: ignore[assignment]
+        self.tasks.save()
+        self._publish_tasks()
+        return before
+
+    def _publish_tasks(self) -> None:
+        self.bus.publish("tasks", tasks=self.tasks.views())
 
     def decide(self, chat_id: str, call_id: str, decision: Decision) -> None:
         """The user's answer to a request: folder access, a file change, a command."""
@@ -1039,10 +1122,12 @@ class ChatService:
         self._publish_message(chat, answer)
         future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
         self._approvals[call.id] = future
+        before = self._stage(chat, "waiting")  # the queue waits too: see app/tasks.py
         try:
             decision = await future
         finally:
             self._approvals.pop(call.id, None)
+            self._stage(chat, before)
         if acting and decision == "always":
             self._auto_approve.add(chat.id)
         return decision
@@ -1104,6 +1189,17 @@ class ChatService:
         return content if call.status == "done" else None
 
     async def _guided_check(
+        self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
+        plan: guided.Plan, written: dict[str, str],
+    ) -> CheckResult:  # fmt: skip
+        """The task's check stage: see `_check_and_debug`."""
+        before = self._stage(chat, "checking")
+        try:
+            return await self._check_and_debug(chat, answer, client, base_url, request, plan, written)
+        finally:
+            self._stage(chat, before)
+
+    async def _check_and_debug(
         self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
         plan: guided.Plan, written: dict[str, str],
     ) -> CheckResult:  # fmt: skip
@@ -1446,6 +1542,22 @@ class ChatService:
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))
+
+
+def _outcome(chat: Chat, task: Task) -> str:
+    """How a finished task ended, from what it left in the chat."""
+    start = next((i for i, m in enumerate(chat.messages) if m.id == task.message_id), None)
+    after = chat.messages[start + 1 :] if start is not None else []
+    last = next((m for m in reversed(after) if m.role == "assistant"), None)
+    if last is None or last.status == "error":
+        return "error"
+    if last.status == "stopped" and not last.repeat:
+        return "stopped"
+    if last.kind == "question":
+        return "asked"
+    if any(m.role == "note" and m.kind == "stuck" and m.detail.get("reason") == "check_failed" for m in after):
+        return "reported"  # the words say a check still fails
+    return "answered"
 
 
 def _inside(folder: str, path: str) -> str:

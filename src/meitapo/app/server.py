@@ -120,6 +120,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "version": __version__,
             "runtime": ctx.runtime.state.model_dump(mode="json"),
             "chats": ctx.chats.list(),
+            "tasks": ctx.chats.tasks.views(),
             "reviews": ctx.reviews.list() if ctx.reviews else [],
             "settings": settings.view(),
         }
@@ -197,10 +198,10 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def send(chat_id: str, req: SendRequest) -> dict:
         thinking = req.thinking if req.thinking is not None else load_settings(ctx.settings_path).thinking
         try:
-            message = ctx.chats.send(chat_id, req.text, thinking=thinking)
+            task = ctx.chats.send(chat_id, req.text, thinking=thinking)
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return message.model_dump(mode="json")
+        return task.view()
 
     @app.post("/api/chats/{chat_id}/tools/{call_id}")
     def decide(chat_id: str, call_id: str, req: DecisionRequest) -> dict:
@@ -216,6 +217,14 @@ def create_app(ctx: AppContext) -> FastAPI:
             ctx.chats.undo(chat_id, change_id)
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/tasks/{task_id}/cancel")
+    def cancel_task(task_id: str) -> dict:
+        try:
+            ctx.chats.cancel(task_id)
+        except ChatError as exc:
+            raise HTTPException(404, str(exc)) from exc
         return {"ok": True}
 
     @app.post("/api/chats/{chat_id}/stop")
