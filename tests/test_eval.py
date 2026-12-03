@@ -92,3 +92,27 @@ def test_a_scenario_runs_through_the_app_and_is_scored(tmp_path: Path):
     assert rounds.current() == current and Rounds.results(current) == [result]
     table = report(Rounds.results(current), SCENARIOS)
     assert "✓  question-greet" in table and f"1 of 1 passed ({len(SCENARIOS) - 1} not run yet)" in table
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "right", "wrong"),
+    [
+        ("plain-math", "Середня швидкість: 120 / 1,5 = 80 км/год.", '{"name": "answer", "arguments": {"text": "80 км/год"}}'),
+        ("plain-math", "80 км/год", "Приблизно 60 км/год."),
+        (
+            "plain-recursion",
+            "Рекурсія — це коли функція викликає себе.\n```python\ndef fact(n):\n    return 1 if n < 2 else n * fact(n - 1)\n```",
+            "Рекурсія — це коли функція викликає сама себе. Приклад на Python:",  # cut before the example
+        ),
+        (
+            "plain-tcp-udp",
+            "TCP встановлює з'єднання і гарантує доставку; UDP — ні, зате швидший.",
+            '{"name": "answer", "arguments": {"text": "TCP гарантує доставку, UDP ні."}}',
+        ),
+    ],
+)
+def test_plain_answers_are_judged_by_what_they_say(scenario_id: str, right: str, wrong: str, tmp_path: Path):
+    scenario = next(s for s in SCENARIOS if s.id == scenario_id)
+    workdir = prepare(scenario, tmp_path)
+    judged = [judge(scenario, Chat(messages=[Message(role="assistant", content=text)]), workdir)[0] for text in (right, wrong)]
+    assert judged == [True, False]

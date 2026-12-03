@@ -39,6 +39,7 @@ from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, toolchains, trial, web
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
+    TOOL_SPECS,
     LANGUAGE_REMINDERS,
     LANGUAGES,
     STEP_SPECS,
@@ -62,11 +63,15 @@ COPIED_SENTENCE = 60
 # The longest last words: a safety net for a model that never stops (loops are cut sooner,
 # `_looping`). ~3,000 words; past it the answer is marked cut, never left running.
 WORDS_MAX_TOKENS = 4096
+# Calls one step may make. Qwen3 1.7B once wrote 725 calls in one step (read_file with
+# start_line 1, 2, 3, ...) until the context ran out: 15 minutes for nothing. The stream
+# stops at the first call past the limit; the calls before it run.
+MAX_STEP_CALLS = 8
 MAX_FAILURES = 3  # failed tool calls in a row before the model must answer or ask
 MAX_REPEATS = 2  # repeated calls per task before the model must answer or ask (the first
 # gets the earlier result back: a model often looks at results again to pick another one)
 STUCK = (
-    "[Meitapo] Note from the app: {reason}. Do not try the same again. Now either call answer (say "
+    "[Meitapo] Note from the app: {reason}. Do not try the same again. Now either reply in words (say "
     "what you did, what works and what is left) or call ask_user with one precise question. Say only "
     "what the results above show; if a step failed, say that it failed and why."
 )
@@ -109,7 +114,7 @@ HANDOFF = (
     "[Meitapo] Note from the app: the automatic check could not finish the job ({reason}). The last "
     "check was `{command}`:\n{output}\nWork it out yourself with the tools: read the files the error "
     "names, run commands to test ideas, fix the cause with edit_file, then run `{command}` again. When it "
-    "passes call answer; if you cannot fix it, call answer and say what is left, or ask_user."
+    "passes, reply in words; if you cannot fix it, say what is left, or call ask_user."
 )
 HANDOFF_REASONS = {
     "same_failure": "the same failure came back after a fix",
@@ -231,6 +236,10 @@ class _Repeat(Exception):
 
 class _Looped(Exception):
     """The answer being streamed started saying the same again (cut, kept up to there)."""
+
+
+class _TooManyCalls(Exception):
+    """The step being streamed went past MAX_STEP_CALLS calls (cut; the calls before run)."""
 
 
 def history(chat: Chat, policy: Policy | None, language: str | None = None, about: str = "") -> list[dict]:
@@ -518,9 +527,19 @@ class ChatService:
                     chat.messages.append(answer)
                     self._touch(chat)
                 final = bool(stuck) or step == MAX_STEPS - 1
+                copies = pushed.get("copied", 0) < PUSH_LIMITS["copied"]
                 await self._stream(
-                    chat, answer, thinking, watch_repeats=not nudged, choice="required" if self._policy else None
+                    chat, answer, thinking, watch_repeats=not nudged, choice="auto" if self._policy else None,
+                    copies=copies,
                 )
+                if answer.repeat and answer.detail.get("repeat") == "copied":
+                    # Words that copy an earlier answer (see the final words below).
+                    pushed["copied"] = 1
+                    self._add_note(chat, answer, Message(
+                        role="note", kind="push", detail={"reason": "copied"},
+                        content=PUSH.format(reason=PUSHES["copied"]),
+                    ))  # fmt: skip
+                    continue
                 if answer.repeat:
                     # Small models copy their own earlier answers (e.g. an old "I have no
                     # access" from before tools existed). Cut it, remind them, try once more.
@@ -565,6 +584,8 @@ class ChatService:
                     continue
                 if control is not None or not answer.tool_calls or final:
                     # Done, or out of moves: check what changed, then the words.
+                    if control is not None and control.name == "answer" and not answer.content.strip():
+                        answer.content = _spoken(_json_call({"name": "answer", "arguments": control.arguments})[1])
                     answer.tool_calls = []  # an `answer` call (or a forced end) becomes words
                     result = await self._verify(chat, answer, request, changed, repro)
                     changed = []  # checked: only later changes need another check
@@ -815,8 +836,8 @@ class ChatService:
         choice: str | None = None,
         copies: bool = False,
     ) -> None:
-        """One model reply into `answer`. `choice` is the tool choice: "required" for a step
-        (one tool call), "none" for the final words. The tools are always listed, so every
+        """One model reply into `answer`. `choice` is the tool choice: "auto" for a step (a
+        tool call, or words that answer), "none" for the final words. The tools are always listed, so every
         request of a task shares the same prompt prefix and the cache holds.
         `watch_repeats`: stop an answer that starts like an earlier one; `copies`: one that
         has a whole sentence of an earlier one (`_copied`). Either is cut (`repeat`)."""
@@ -876,8 +897,8 @@ class ChatService:
                         if data == "[DONE]":
                             break
                         chunk = json.loads(data)
-                        for choice in chunk.get("choices") or []:
-                            delta = choice.get("delta") or {}
+                        for part_of in chunk.get("choices") or []:
+                            delta = part_of.get("delta") or {}
                             if delta.get("content"):
                                 answer.content += delta["content"]
                                 pending_content.append(delta["content"])
@@ -886,7 +907,7 @@ class ChatService:
                                 # A sentence ended in this piece (its end may be the piece's first space).
                                 ended = _SENTENCE_END.search(answer.content[-len(delta["content"]) - 1 :])
                                 if ended and copies and _copied(answer.content, said_flat):
-                                    raise _Repeat
+                                    raise _Repeat("copied")
                                 cut = _looping(answer.content) if ended else None
                                 if cut is not None:
                                     answer.content = answer.content[:cut].rstrip()
@@ -894,9 +915,11 @@ class ChatService:
                             if delta.get("reasoning_content"):
                                 answer.reasoning += delta["reasoning_content"]
                                 pending_reasoning.append(delta["reasoning_content"])
-                            if choice.get("finish_reason") == "length":
+                            if part_of.get("finish_reason") == "length":
                                 answer.kind, answer.detail = "cut", {"reason": "length"}
                             for part in delta.get("tool_calls") or []:
+                                if part.get("index", 0) >= MAX_STEP_CALLS:
+                                    raise _TooManyCalls
                                 call = calls.setdefault(part.get("index", 0), ToolCall(id="", name=""))
                                 call.id = part.get("id") or call.id
                                 function = part.get("function") or {}
@@ -906,7 +929,13 @@ class ChatService:
                             answer.stats = _stats(chunk["timings"])
                         flush()
             if copies and _copied(answer.content + "\n", said_flat):  # its last sentence, now finished
-                raise _Repeat
+                raise _Repeat("copied")
+            leaked = _leaked_call(answer.content) if policy and choice != "none" and not calls else None
+            if leaked is not None:
+                # A call written as text (the server did not parse the model's format): made.
+                name, arguments = leaked
+                calls[0] = ToolCall(id="", name=name, arguments=json.dumps(arguments, ensure_ascii=False))
+                answer.content = ""
             for index in sorted(calls):
                 call = calls[index]
                 call.id = call.id or _id()
@@ -915,8 +944,15 @@ class ChatService:
         except asyncio.CancelledError:
             answer.status = "stopped"
             raise
-        except _Repeat:
+        except _Repeat as repeat:
             answer.status, answer.repeat = "stopped", True
+            if repeat.args:
+                answer.detail = {"repeat": repeat.args[0]}
+        except _TooManyCalls:
+            answer.status, answer.kind, answer.detail = "done", "cut", {"reason": "calls"}
+            for index in sorted(calls):
+                calls[index].id = calls[index].id or _id()
+            answer.tool_calls += [calls[i] for i in sorted(calls) if calls[i].name]
         except _Looped:
             # Small models fall into a loop and repeat a paragraph until the context ends
             # (Qwen3 1.7B: one answer, forever). What came before the loop is the answer.
@@ -1359,9 +1395,21 @@ def _listing(root: Path) -> list[str]:
         return []
 
 
+_KNOWN_TOOLS = {spec["function"]["name"] for spec in TOOL_SPECS} | CONTROL_TOOLS
 _THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
+# A tool call written as text, in the formats models use. Hermes/Qwen: <tool_call>{json}
+# </tool_call>; Gemma 4: <|tool_call>call:NAME{key:<|"|>text<|"|>}<tool_call|>; and bare
+# JSON {"name": ..., "arguments": ...} (Qwen3 1.7B, when the server did not take it as a call).
 _TOOL_TEXT = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|\Z)", re.DOTALL)
-_SPOKEN = re.compile(r'"(?:text|question|answer|message)"\s*:\s*"((?:[^"\\]|\\.)*)')
+_GEMMA_CALL = re.compile(r"<\|tool_call>\s*call:([\w-]+)\s*(.*?)\s*(?:<tool_call\|>|\Z)", re.DOTALL)
+_GEMMA_STRING = re.compile(r'<\|"\|>(.*?)<\|"\|>', re.DOTALL)
+_JSON_CALL_START = re.compile(r'\{\s*"name"\s*:')
+# Keys whose text is what a call written as text meant to say to the user.
+_SPOKEN_KEYS = ("text", "answer", "message", "content", "_content", "question")
+# The app's turn, written by the model as if it were the app (a tool result it imagines):
+# everything from there on is invented.
+_INVENTED_TURN = re.compile(r"<tool_response>|<\|im_start\|>|<\|start_header_id\|>|<start_of_turn>", re.DOTALL)
+_ANSWER_TAG = re.compile(r"<answer>\s*(.*?)\s*(?:</answer>|\Z)", re.DOTALL)
 # A control tool's name alone on a line: the call it meant, written as text (Qwen3 1.7B
 # began its words with "answer" when only words were allowed).
 _TOOL_NAME_LINE = re.compile(r"^[ \t]*(?:" + "|".join(sorted(CONTROL_TOOLS)) + r")[ \t]*$\n?", re.MULTILINE)
@@ -1376,21 +1424,114 @@ _REMINDER_ECHO = re.compile(
 
 def _clean(text: str) -> str:
     """Words without the markup models leak into them: <think> tags (even with thinking
-    off), and a tool call written as text when only words were allowed (an `answer` call
-    with its text inside, or just its name on a line): what it meant to say is kept, the
-    rest dropped. Also the app's language reminder, when it is said back."""
-
-    def spoken(match: re.Match[str]) -> str:
-        found = _SPOKEN.search(match.group(1))
-        if found is None:
-            return ""
-        try:
-            return json.loads(f'"{found.group(1)}"')
-        except ValueError:
-            return found.group(1)
-
-    text = _TOOL_TEXT.sub(spoken, _THINK_TAG.sub("", text))
+    off); a tool call written as text (`_written_calls`): when it is all there is, what it
+    meant to say is kept (an answer's text, a question), otherwise it is dropped; an
+    <answer> tag's text, which is the answer; a tool result the model imagines (from the
+    app's turn marker on); a control tool's name alone on a line; the app's language
+    reminder, said back."""
+    text = _THINK_TAG.sub("", text)
+    invented = _INVENTED_TURN.search(text)
+    if invented:
+        text = text[: invented.start()]
+    calls = _written_calls(text)
+    # What is around the calls (a full stop right after one went with it).
+    ends = [b + (text[b : b + 1] in (".", ",")) for _, b, _, _ in calls]
+    outside = "".join(text[a:b] for a, b in zip([0, *ends], [*(c[0] for c in calls), len(text)]))
+    if calls:
+        if outside.strip():
+            text = outside
+        else:
+            text = "\n\n".join(_spoken(args) for _, _, name, args in calls if _spoken(args))
+    tagged = _ANSWER_TAG.search(text)
+    if tagged and tagged.group(1).strip():
+        text = tagged.group(1)
     return _REMINDER_ECHO.sub("", _TOOL_NAME_LINE.sub("", text)).strip()
+
+
+def _written_calls(text: str) -> list[tuple[int, int, str, dict]]:
+    """Tool calls written as text: (start, end, name, arguments), in order. Bare JSON
+    counts only with the name of one of Meitapo's tools (a user may ask for JSON)."""
+    found: list[tuple[int, int, str, dict]] = []
+    for match in _TOOL_TEXT.finditer(text):
+        call = _json_call(match.group(1))
+        found.append((match.start(), match.end(), *(call or ("", {}))))
+    for match in _GEMMA_CALL.finditer(text):
+        found.append((match.start(), match.end(), match.group(1), _gemma_arguments(match.group(2))))
+    taken = [(a, b) for a, b, _, _ in found]
+    decoder = json.JSONDecoder()
+    for match in _JSON_CALL_START.finditer(text):
+        if any(a <= match.start() < b for a, b in taken):
+            continue
+        try:
+            value, end = decoder.raw_decode(text, match.start())
+        except ValueError:
+            continue
+        call = _json_call(value)
+        if call is not None and call[0] in _KNOWN_TOOLS:
+            found.append((match.start(), end, *call))
+            taken.append((match.start(), end))
+    return sorted(found)
+
+
+def _json_call(value: str | object) -> tuple[str, dict] | None:
+    if isinstance(value, str):
+        try:
+            value = json.JSONDecoder().raw_decode(value.strip())[0]
+        except ValueError:
+            return None
+    if not isinstance(value, dict) or not isinstance(value.get("name"), str):
+        return None
+    arguments = value.get("arguments", value.get("parameters", {}))
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            arguments = {}
+    return value["name"], arguments if isinstance(arguments, dict) else {}
+
+
+def _gemma_arguments(body: str) -> dict:
+    """Gemma 4's arguments, `{key:<|"|>text<|"|>,n:3}`, as a dict ({} if unreadable)."""
+    strings: list[str] = []
+
+    def hold(match: re.Match[str]) -> str:
+        strings.append(match.group(1))
+        return json.dumps(f"\x00{len(strings) - 1}")
+
+    shaped = re.sub(r"([{,]\s*)([A-Za-z_][\w-]*)\s*:", r'\1"\2":', _GEMMA_STRING.sub(hold, body.strip() or "{}"))
+    try:
+        value = json.loads(shaped)
+    except ValueError:
+        return {}
+
+    def back(item: object) -> object:
+        if isinstance(item, str) and item.startswith("\x00") and item[1:].isdigit():
+            return strings[int(item[1:])]
+        if isinstance(item, dict):
+            return {k: back(v) for k, v in item.items()}
+        if isinstance(item, list):
+            return [back(v) for v in item]
+        return item
+
+    value = back(value)
+    return value if isinstance(value, dict) else {}
+
+
+def _spoken(arguments: dict) -> str:
+    return next((arguments[k].strip() for k in _SPOKEN_KEYS if isinstance(arguments.get(k), str)), "")
+
+
+def _leaked_call(text: str) -> tuple[str, dict] | None:
+    """A step that is only a tool call written as text (the server did not parse it): the
+    call it is, so it is made. Not `answer`: its text is the answer (`_clean`)."""
+    text = _THINK_TAG.sub("", text)
+    calls = _written_calls(text)
+    if len(calls) != 1:
+        return None
+    start, end, name, arguments = calls[0]
+    if (text[:start] + text[end:]).strip() or name == "answer" or name not in _KNOWN_TOOLS:
+        return None
+    return name, arguments
 
 
 

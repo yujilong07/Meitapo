@@ -1,0 +1,5 @@
+title = "A short factual comparison: both sides named, the key difference said"
+request = "Чим TCP відрізняється від UDP? Коротко."
+expect = "answer"
+answer = '''\A(?![\s\S]*"arguments")(?=[\s\S]*TCP)(?=[\s\S]*UDP)[\s\S]*(гарант|надійн|з['’]єднан|підтвердж|порядк)'''
+minutes = 5

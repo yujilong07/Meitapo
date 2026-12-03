@@ -65,7 +65,7 @@ TOOL_SPECS = [
     ),
     _fn(
         "search_files",
-        "Find lines containing a text (case-insensitive) in files under a folder.",
+        "Find lines containing a text (case-insensitive) in a file, or in the files under a folder.",
         {"text": {"type": "string"}, "path": _PATH},
         ["text", "path"],
     ),
@@ -102,18 +102,10 @@ TOOL_SPECS = [
 ]
 
 
-# Actions that steer the task instead of touching files. With these, every reply of the
-# model is one action (the app asks for a tool call each step), so it cannot say "I'll do
-# it" and stop, and it always has a move: act, answer, ask, or hand a build to the guided
-# workflow. app/chat.py handles them; Toolbox never sees them.
+# Actions that steer the task instead of touching files: ask the user, or hand a build to
+# the guided workflow. A reply in words is the answer (decision 18). app/chat.py handles
+# them; Toolbox never sees them.
 CONTROL_SPECS = [
-    _fn(
-        "answer",
-        "Reply to the user in words: when the task is done (say what you did), or for a question "
-        "you can answer now.",
-        {},
-        [],
-    ),
     _fn(
         "ask_user",
         "Ask the user to decide what you cannot: a choice, missing information, or what to do when "
@@ -129,7 +121,9 @@ CONTROL_SPECS = [
         ["request"],
     ),
 ]
-CONTROL_TOOLS = {spec["function"]["name"] for spec in CONTROL_SPECS}
+# `answer` is no longer offered (words are the answer), but models still call it: from
+# habit, from older chats, or in their own format. It ends the task like words do.
+CONTROL_TOOLS = {spec["function"]["name"] for spec in CONTROL_SPECS} | {"answer"}
 STEP_SPECS = TOOL_SPECS + CONTROL_SPECS
 
 LANGUAGES = {
@@ -160,13 +154,14 @@ def system_prompt(policy: Policy, language: str | None = None, about: str = "") 
         + (f"{about}\n" if about else "")
         +
         f"The user's home folder is {policy.home} (also written ~).\n"
-        "Every reply is one tool call. Use the tools on files and folders directly, with full paths: "
+        "To act, call a tool. Use the tools on files and folders directly, with full paths: "
         "to change a file, call read_file, then edit_file; to run something, run_command; to look "
         "something up on the internet, web_search, then read_page. To fix a "
         "failing test or command, run it, read the error, and fix the code it tests, not the test. "
         "The app asks the user to approve changes and commands, so just call the tool. "
-        "Call answer when the task is done or for a question you can answer now; ask_user when you "
-        "need the user's decision or are stuck; build_project to create a new program from scratch. "
+        "When the task is done, or for a question you can answer now, reply in words (say what you "
+        "did). Call ask_user when you need the user's decision or are stuck; build_project to create "
+        "a new program from scratch. "
         # Small models ignore "the user's language"; naming it works (Qwen3 1.7B answered
         # Ukrainian requests in English before).
         + (f"Reply in {language} unless the user writes in another language." if language else "Reply in the user's language.")
@@ -295,7 +290,9 @@ class Toolbox:
         if not needle:
             raise ValueError("empty search text")
         matches: list[str] = []
-        for folder, dirs, files in os.walk(root):
+        # A file is searched itself (os.walk of a file finds nothing: "no matches" would be false).
+        walk = [(str(root.parent), [], [root.name])] if root.is_file() else os.walk(root)
+        for folder, dirs, files in walk:
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
             for file in sorted(files):
                 full = Path(folder) / file

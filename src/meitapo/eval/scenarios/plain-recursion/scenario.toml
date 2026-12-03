@@ -1,0 +1,6 @@
+title = "Explain a concept with a code example: a whole answer, the example complete"
+request = "Поясни простими словами, що таке рекурсія, з прикладом на Python."
+expect = "answer"
+# A Python function that calls itself, and no tool call leaked into the words.
+answer = '\A(?![\s\S]*"arguments")[\s\S]*def (\w+)\([\s\S]*\b\1\('
+minutes = 5

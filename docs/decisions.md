@@ -219,6 +219,28 @@ holds its window plus one batch (llama.cpp's n_swa + n_ubatch). Speed estimates 
 the window only. Headers that give a window but no pattern (llama.cpp hardcodes some
 per architecture) still count every layer in full: an over-estimate, never a guess.
 
+## 18. A step may answer in words; the tool call is no longer forced (2026-12-03)
+
+Replaces "every step is exactly one tool call" in decision 2. Forcing a call each step
+(`tool_choice: required`, with an `answer` tool for replies) was tuned on Qwen3 1.7B
+coding tasks. Measured on plain questions it made answers worse on every model tried:
+- Gemma 4 12B wrote its own call format as the whole reply
+  (`<|tool_call>call:answer{}<tool_call|>`): the user would have seen markup.
+- Qwen3 1.7B wrote bare JSON calls into its words, invented tool results after them,
+  and after reading a file had to call some tool instead of answering, so it searched
+  the file again and again.
+- Every plain answer cost two requests (the forced call, then the words).
+
+So a step is `tool_choice: auto`: a tool call, or words, which are the answer (one
+request). `answer` is no longer offered; a call to it still ends the task (its text is
+the answer). What decision 2 guarded against is kept by the app, not by the grammar:
+builds and repairs stay app-led, named files are opened first, a repair that ends
+without work is pushed back, copied and looping words are cut. A call written as text
+in any of the formats seen (Hermes `<tool_call>`, Gemma 4 `<|tool_call>call:…`, bare
+JSON with a Meitapo tool's name) is made when it is the whole step, and cut from words
+otherwise (keeping the text an answer or question carried). Rejected: choosing
+`required` or `auto` per request by guessing its kind (another classifier to be wrong).
+
 ## 19. The interface: a strict, quiet look with one accent (2026-12-03)
 
 The owner chose the look from mockups in `docs/design/`: `hybrid-mockup.html` (the

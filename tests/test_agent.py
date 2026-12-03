@@ -100,6 +100,11 @@ def test_reading_in_a_trusted_folder(home: Path, tmp_path: Path):
     assert box.run("list_dir", '{"path": "~/project"}').output.splitlines()[1:4] == [".git/", "src/", "notes.txt  (18 B)"]
     assert "return 'hi'" in box.run("read_file", '{"path": "~/project/src/app.py"}').output
     assert box.run("search_files", '{"text": "MILK", "path": "~/project"}').output == "~/project/notes.txt:1: buy milk"
+    # A file is searched itself (Qwen3 1.7B searched app.py for "greet", was told "no matches"
+    # although the file defines greet(), and looped on it).
+    assert box.run("search_files", '{"text": "milk", "path": "~/project/notes.txt"}').output == (
+        "~/project/notes.txt:1: buy milk"
+    )
     assert box.run("find_files", '{"pattern": "*.py", "path": "~/project"}').output == "~/project/src/app.py"
     assert box.run("find_files", '{"pattern": "src/*.py", "path": "~/project"}').output == "~/project/src/app.py"
 
@@ -387,14 +392,28 @@ def run_steps(
     return asyncio.run(scenario()), server
 
 
-def test_every_step_is_one_action_and_answer_becomes_words(home: Path, tmp_path: Path):
-    chat, server = run_steps(home, tmp_path, sse(call("answer", {})), sse({"content": "Привіт!"}))
-    assert server.requests[0]["tool_choice"] == "required"  # a step cannot be "I'll do it" and stop
-    assert server.requests[1]["tool_choice"] == "none"  # the words
-    assert server.requests[1]["messages"] == server.requests[0]["messages"]  # same prompt: cache holds
-    assert server.requests[1]["tools"] == server.requests[0]["tools"]
+def test_a_step_may_answer_in_words(home: Path, tmp_path: Path):
+    # Forcing a tool call on every step made models write their call format into plain
+    # answers (Gemma 4: "<|tool_call>call:answer{}<tool_call|>" and nothing else) and
+    # answer worse (decision 18): words are the answer, one request.
+    chat, server = run_steps(home, tmp_path, sse({"content": "Привіт!"}))
+    assert server.requests[0]["tool_choice"] == "auto"
+    assert "answer" not in {t["function"]["name"] for t in server.requests[0]["tools"]}
+    assert len(server.requests) == 1
     answer = chat.messages[1]
     assert (answer.content, answer.tool_calls) == ("Привіт!", [])
+
+
+def test_an_answer_call_still_ends_in_words(home: Path, tmp_path: Path):
+    # Models still call `answer` (habit, older chats): its text is the answer; without
+    # one, the words are asked for, with the same prompt so the cache holds.
+    chat, server = run_steps(home, tmp_path, sse(call("answer", {"text": "Готово."})))
+    assert chat.messages[1].content == "Готово." and len(server.requests) == 1
+    chat, server = run_steps(home, tmp_path, sse(call("answer", {})), sse({"content": "Привіт!"}))
+    assert server.requests[1]["tool_choice"] == "none"
+    assert server.requests[1]["messages"] == server.requests[0]["messages"]
+    assert server.requests[1]["tools"] == server.requests[0]["tools"]
+    assert (chat.messages[1].content, chat.messages[1].tool_calls) == ("Привіт!", [])
 
 
 def test_the_model_can_ask_the_user(home: Path, tmp_path: Path):
@@ -444,7 +463,8 @@ def test_tools_include_the_control_actions():
     from meitapo.agent.tools import CONTROL_TOOLS, STEP_SPECS
 
     names = [spec["function"]["name"] for spec in STEP_SPECS]
-    assert {"answer", "ask_user", "build_project"} == CONTROL_TOOLS <= set(names)
+    assert {"ask_user", "build_project"} <= set(names) and "answer" not in names  # words answer
+    assert CONTROL_TOOLS == {"answer", "ask_user", "build_project"}  # a call to answer is still understood
     assert "read_file" in names and "run_command" in names
 
 

@@ -1,15 +1,21 @@
 # How a task runs
 
-The models Meitapo runs are small (1.7B–8B on a laptop CPU). Left to decide
-everything in a free tool loop, they announce work and stop, repeat themselves, ask
-the user what they could look up, or declare success without trying. So the app leads,
-and the model fills in one small, well-shaped piece at a time.
+The models Meitapo runs range from 1.7B on a laptop CPU to large models on big GPUs.
+Small ones, left to decide everything in a free tool loop, announce work and stop,
+repeat themselves, ask the user what they could look up, or declare success without
+trying. So the app leads builds and repairs, and checks what the model does; plain
+questions are answered in words, as the model would answer them on its own.
 
 ## The loop (`app/chat.py` `_turn`)
 
-- **Every step is exactly one tool call**, grammar-enforced (`tool_choice: required`),
-  including the control actions `answer`, `ask_user` and `build_project`
-  (`agent/tools.py` `CONTROL_TOOLS`).
+- **A step is a tool call or words** (`tool_choice: auto`, decision 18). Words are the
+  answer, in one request. The control actions are `ask_user` and `build_project`
+  (`agent/tools.py` `CONTROL_TOOLS`); a call to `answer` (no longer offered, still made
+  by models) ends the task, its text being the answer.
+- **A tool call written as text** (Hermes `<tool_call>`, Gemma 4 `<|tool_call>call:…`,
+  bare JSON with a Meitapo tool's name; `_written_calls`) is made when it is the whole
+  step; in words it is cut, keeping the text an answer or question carried, and so is a
+  tool result the model imagines after it.
 - **No progress is detected by the app**: a repeated call (it only counts while no file
   changed), `MAX_FAILURES` failures in a row, or the step limit. Then the model may
   only answer or ask (`STUCK`, `STUCK_REASONS`). The note repeats the last failure, so

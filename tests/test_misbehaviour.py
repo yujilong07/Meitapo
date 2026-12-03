@@ -41,6 +41,13 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     1.7B, the same paragraph until stopped)        kept, marked cut; the last words are capped
     starts its words with the tool name and says   both dropped from the words
     the app's language reminder back
+    writes its answer inside a call (Gemma 4's own  the text it meant is the answer; the markup,
+    format, bare JSON) or <answer> tags            an invented tool result after it, dropped
+    writes an empty `answer` call as its reply     asked once more in words
+    writes a real tool call as text the server     the app makes the call
+    did not parse
+    writes hundreds of calls in one step (Qwen3    the stream stops past MAX_STEP_CALLS; the
+    1.7B: read_file at line 1, 2, 3, ...)          calls before it run, the task goes on
 """
 
 from __future__ import annotations
@@ -332,13 +339,17 @@ def test_copies_a_sentence_of_an_earlier_answer_into_its_last_words(home: Path, 
         "Я швидко відповідаю, коли маю можливість. Якщо вам потрібна допомога зі сторонніми джерелами, подайте "
         "запит, і я спробую виконати пошук, коли він буде доступний. 🌟"
     )
-    steps = [sse(call("answer", {})), words(copy), words("Бо тепер я працюю на відеокарті.")]
-    chat, model = run_task(home, tmp_path, "як ти швидко відповідаєш так?", steps, earlier=earlier)
-    assert kinds(chat, "push") == ["copied"]
-    assert chat.messages[-1].content == "Бо тепер я працюю на відеокарті."
-    third = model.stepped[2]["messages"]
-    assert sum(1 for m in third if m.get("content") == OLD_ANSWER) == 1  # the copy itself is left out
-    assert third[-1]["content"].startswith("[Meitapo]")
+    # In the words after an `answer` call, and in a step that answers in words.
+    for steps in (
+        [sse(call("answer", {})), words(copy), words("Бо тепер я працюю на відеокарті.")],
+        [words(copy), words("Бо тепер я працюю на відеокарті.")],
+    ):
+        chat, model = run_task(home, tmp_path, "як ти швидко відповідаєш так?", steps, earlier=earlier)
+        assert kinds(chat, "push") == ["copied"]
+        assert chat.messages[-1].content == "Бо тепер я працюю на відеокарті."
+        last = model.stepped[-1]["messages"]
+        assert sum(1 for m in last if m.get("content") == OLD_ANSWER) == 1  # the copy itself is left out
+        assert last[-1]["content"].startswith("[Meitapo]")
 
 
 def test_a_short_phrase_said_again_is_not_a_copy(home: Path, tmp_path: Path):
@@ -383,3 +394,77 @@ def test_starts_its_words_with_the_tool_name_and_the_reminder(home: Path, tmp_pa
     said = "answer\nВідповідай українською. Я швидко відповідаю, бо працюю на відеокарті."
     chat, _ = run_task(home, tmp_path, "як ти швидко відповідаєш?", [sse(call("answer", {})), words(said)])
     assert chat.messages[-1].content == "Я швидко відповідаю, бо працюю на відеокарті."
+
+
+# --- plain answers (decision 18) ----------------------------------------------------------
+
+
+def test_answers_a_plain_question_in_words_without_a_tool(home: Path, tmp_path: Path):
+    chat, model = run_task(home, tmp_path, "Скільки буде 120 поділити на 1,5?", [words("80.")])
+    assert chat.messages[-1].content == "80." and len(model.stepped) == 1  # one request, no detour
+
+
+@pytest.mark.parametrize(
+    ("written", "said"),
+    [
+        # Gemma 4 in its own format, the answer inside (seen: the whole reply was this).
+        ('<|tool_call>call:answer{_content:<|"|>Швидкість **80 км/год**.<|"|>}<tool_call|>', "Швидкість **80 км/год**."),
+        # Qwen3 1.7B as bare JSON, no tags around it (seen).
+        ('{"name": "answer", "arguments": {"text": "TCP гарантує доставку, UDP ні."}}', "TCP гарантує доставку, UDP ні."),
+        # Qwen3 1.7B: its answer in <answer> tags after English musing (seen).
+        ("The step failed, so the next step is to answer.\n\n<answer>Файл не містить greet.</answer>", "Файл не містить greet."),
+    ],
+)
+def test_writes_its_answer_inside_a_call_or_tag(home: Path, tmp_path: Path, written: str, said: str):
+    chat, _ = run_task(home, tmp_path, "питання", [words(written)])
+    assert chat.messages[-1].content == said
+
+
+def test_adds_a_call_and_an_imagined_result_after_its_answer(home: Path, tmp_path: Path):
+    # Qwen3 1.7B (seen): words, then the same answer as a call, then a tool result it made up.
+    written = (
+        'Тому лишилось 4 яблука. {"name": "answer", "arguments": {"text": "Лишилось 4."}}.'
+        "<tool_response> Лишилось 4.\n</tool_response> Ще щось."
+    )
+    chat, _ = run_task(home, tmp_path, "скільки яблук?", [words(written)])
+    assert chat.messages[-1].content == "Тому лишилось 4 яблука."
+
+
+def test_writes_an_empty_answer_call_as_its_whole_reply(home: Path, tmp_path: Path):
+    # Gemma 4 (seen): "<|tool_call>call:answer{}<tool_call|>" and nothing else.
+    steps = [words("<|tool_call>call:answer{}<tool_call|>"), words("80 км/год.")]
+    chat, model = run_task(home, tmp_path, "яка швидкість?", steps)
+    assert model.stepped[1]["tool_choice"] == "none"  # asked for the words
+    assert chat.messages[-1].content == "80 км/год."
+
+
+def test_writes_a_real_tool_call_as_text(home: Path, tmp_path: Path):
+    # The server did not take the model's own format as a call: the app makes the call.
+    written = '<|tool_call>call:read_file{path:<|"|>~/project/notes.txt<|"|>}<tool_call|>'
+    chat, model = run_task(home, tmp_path, "що мені купити?", [words(written), words("Молоко.")])
+    made = chat.messages[1].tool_calls[0]
+    assert (made.name, made.status) == ("read_file", "done") and "buy milk" in made.output
+    assert chat.messages[1].content == "" and chat.messages[-1].content == "Молоко."
+
+
+def test_a_users_json_is_not_taken_for_a_call(home: Path, tmp_path: Path):
+    json_answer = '{"name": "Оля", "arguments": ["a", "b"]}'
+    chat, _ = run_task(home, tmp_path, "дай JSON з полями name і arguments", [words(json_answer)])
+    assert chat.messages[-1].content == json_answer
+
+
+def test_writes_hundreds_of_calls_in_one_step(home: Path, tmp_path: Path):
+    """Seen with Qwen3 1.7B: one step read the same file 725 times (start_line 1, 2, 3, ...)
+    until the context ran out, 15 minutes long."""
+    reads = [
+        {"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": "read_file", "arguments": json.dumps(
+            {"path": "~/project/notes.txt", "start_line": i + 1})}}]}
+        for i in range(300)
+    ]  # fmt: skip
+    steps = [sse(*reads), words("У notes.txt два рядки.")]
+    chat, model = run_task(home, tmp_path, "що в ~/project/notes.txt?", steps)
+    step = next(m for m in chat.messages if m.role == "assistant" and len(m.tool_calls) > 1)
+    assert len(step.tool_calls) == chat_module.MAX_STEP_CALLS
+    assert all(c.status == "done" for c in step.tool_calls)
+    assert (step.kind, step.detail) == ("cut", {"reason": "calls"})
+    assert chat.messages[-1].content == "У notes.txt два рядки."  # the task went on
