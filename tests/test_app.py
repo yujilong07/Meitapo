@@ -199,6 +199,7 @@ def _deps(tmp_path: Path, *, engine: bool = True) -> tuple[RuntimeDeps, list[Fak
     deps = RuntimeDeps(
         detect=lambda: load_profile("laptop_i7_mx150_nouveau"),
         store=store,
+        find_ollama=lambda: (),
         calibrations=CalibrationStore(tmp_path / "calibration.json"),
         find_engine=lambda: fake_engine if installed["engine"] else None,
         install_engine=install_engine,
@@ -237,6 +238,30 @@ def test_first_run_asks_then_installs_and_launches(tmp_path: Path):
 
     runtime.stop()
     assert not servers[-1].running and runtime.base_url is None
+
+
+def test_the_users_ollama_models_are_offered_and_run_where_they_lie(tmp_path: Path):
+    from test_ollama import FakeOllama
+
+    from meitapo.models.ollama import find_models
+
+    ollama = FakeOllama(tmp_path / "ollama")
+    blob = ollama.add("gemma4:12b-it-qat", dense_model(layers=4, **{"general.file_type": 2}))
+    ollama.add("vision:4b", b"not a gguf")
+    deps, servers = _deps(tmp_path)
+    deps.find_ollama = lambda: find_models((tmp_path / "ollama",))
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    choice = next(c for c in runtime.state.choices if c.id == "gemma4-12b-it-qat")
+    assert choice.installed and choice.source == "ollama" and choice.name == "gemma4:12b-it-qat"
+    assert [s.name for s in runtime.state.ollama_skipped] == ["vision:4b"]  # said, not hidden
+
+    runtime.choose("gemma4-12b-it-qat", "Q4_0")
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert str(blob) in servers[-1].command  # Ollama's file, not a copy
+    runtime.stop()
 
 
 def test_later_launches_start_the_saved_model_without_asking(tmp_path: Path):

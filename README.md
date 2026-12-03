@@ -30,7 +30,7 @@ Command line tools for the same pieces:
 
 ```bash
 meitapo hw | plan [--speed fast|balanced|quality] [--profile F.json]
-meitapo models list | show REPO [--quant Q] | pull [--plan] | import FILE | rm ID
+meitapo models list | show REPO [--quant Q] | pull [--plan] | import FILE|--ollama | rm ID
 meitapo engine install | status
 meitapo bench [--model ID] [--tune] # measure real speed (--tune: also find the fastest engine settings)
 meitapo serve [--model ID]          # llama.cpp's own test page + OpenAI-compatible API

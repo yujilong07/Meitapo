@@ -15,7 +15,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from meitapo.catalog import Catalog
-from meitapo.catalog.spec import ModelSpec, Role
+from meitapo.catalog.spec import ModelSpec, Role, family_of
 from meitapo.download import DownloadError, ProgressFn, RemoteFile, download_file
 from meitapo.models.derive import (
     SPLIT_RE,
@@ -26,6 +26,7 @@ from meitapo.models.derive import (
 )
 from meitapo.models.gguf import GgufError, read_gguf_file
 from meitapo.models.hub import RemoteQuant, fetch_sampling, file_url
+from meitapo.models.ollama import OllamaModel, Skipped, carries_projector, quant_of
 from meitapo.paths import models_dir, nearest_existing
 
 DISK_MARGIN_BYTES = 512 * 1024**2
@@ -38,7 +39,7 @@ class InstalledModel(BaseModel):
     spec: ModelSpec  # derived from the file's header
     quant: str
     files: tuple[Path, ...]  # part 1 first
-    source: str  # "hf:<repo>" or "local"
+    source: str  # "hf:<repo>", "ollama:<name>" or "local"
     managed: bool  # the store owns the files and deletes them on removal
 
     @property
@@ -106,6 +107,42 @@ class ModelStore:
         quant = quant_from_filename(path.name) or "CUSTOM"
         spec = _spec_from_files(files, model_id or model_id_from_filename(path.name), quant, roles)
         return self._add(InstalledModel(spec=spec, quant=quant, files=files, source="local", managed=False))
+
+    def sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[list[InstalledModel], list[Skipped]]:
+        """Register the user's Ollama models where they lie, and forget those Ollama no
+        longer has. Returns what was added, and the models that cannot run (and why)."""
+        models = self.list()
+        kept = [m for m in models if not m.source.startswith("ollama:") or m.path.is_file()]
+        known = {m.path.resolve() for m in kept}
+        taken = {(m.id, m.quant) for m in kept}
+        added: list[InstalledModel] = []
+        skipped: list[Skipped] = []
+        for model in found:
+            if model.blob.resolve() in known:
+                continue
+            try:
+                info = read_gguf_file(model.blob)
+                if carries_projector([t.name for t in info.tensors]):
+                    detail = "its file carries a vision encoder llama.cpp does not load"
+                    skipped.append(Skipped(name=model.name, reason="vision_in_file", detail=detail))
+                    continue
+                quant = quant_of(info.metadata) or "CUSTOM"
+                if (model.model_id, quant) in taken:
+                    continue  # the same name installed another way
+                spec = spec_from_gguf(
+                    info, model_id=model.model_id, quant=quant, file_size=model.blob.stat().st_size
+                )
+            except (OSError, GgufError) as exc:
+                skipped.append(Skipped(name=model.name, reason="unreadable", detail=str(exc)))
+                continue
+            spec = spec.model_copy(update={"name": model.name, "family": family_of(model.name.split("/")[-1])})
+            if spec.sampling is None and model.sampling is not None:  # the file's own settings win
+                spec = spec.model_copy(update={"sampling": model.sampling, "sampling_from": "ollama"})
+            added.append(InstalledModel(spec=spec, quant=quant, files=(model.blob,), source=model.source, managed=False))
+            taken.add((model.model_id, quant))
+        if added or len(kept) != len(models):
+            self._save([*kept, *added])
+        return added, skipped
 
     def pull(
         self,

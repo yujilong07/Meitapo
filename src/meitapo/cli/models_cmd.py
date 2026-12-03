@@ -14,6 +14,7 @@ from meitapo.cli.format import format_installed, format_sampling, gb, spec_toml
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.models.gguf import GgufError
 from meitapo.models.hub import HubError, RemoteQuant, find_quant, list_quants, remote_spec
+from meitapo.models.ollama import find_models
 from meitapo.download import DownloadError
 from meitapo.models.store import InstalledModel, ModelStore
 
@@ -38,8 +39,9 @@ def register(commands: argparse._SubParsersAction) -> None:
     add_speed_argument(pull)
     pull.set_defaults(handler=run_pull)
 
-    imp = sub.add_parser("import", help="register a GGUF file already on disk (no copy)")
-    imp.add_argument("path", type=Path, help="the .gguf file (part 1 for split models)")
+    imp = sub.add_parser("import", help="register a GGUF file already on disk, or Ollama's models (no copy)")
+    imp.add_argument("path", type=Path, nargs="?", help="the .gguf file (part 1 for split models)")
+    imp.add_argument("--ollama", action="store_true", help="register every model Ollama has here")
     imp.add_argument("--id", help="model id (default: from the file name)")
     imp.add_argument(
         "--roles", default="main,reviewer", help="comma-separated roles: main, guard, reviewer (default: main,reviewer)"
@@ -150,6 +152,10 @@ def _fill_sampling(store: ModelStore, client: httpx.Client, model: InstalledMode
 
 
 def run_import(args: argparse.Namespace) -> int:
+    if args.ollama:
+        return _import_ollama()
+    if args.path is None:
+        raise CliError("name a .gguf file, or use --ollama")
     roles = tuple(r.strip() for r in args.roles.split(",") if r.strip())
     bad = [r for r in roles if r not in ("main", "guard", "reviewer")]
     if bad:
@@ -162,6 +168,21 @@ def run_import(args: argparse.Namespace) -> int:
     moe = f", {spec.active_b:.1f}B active" if spec.is_moe else ""
     print(f"Imported {installed.id} {installed.quant}: {spec.name}, {spec.params_b:.1f}B params{moe}, "
           f"{spec.layers} layers, context up to {spec.context_max}")
+    return 0
+
+
+def _import_ollama() -> int:
+    found = find_models()
+    if not found:
+        print("No Ollama models found (or none readable by this user).")
+        return 0
+    added, skipped = ModelStore().sync_ollama(found)
+    for model in added:
+        print(f"Registered {model.id} {model.quant}: {model.spec.name}, {model.spec.params_b:.1f}B params")
+    for item in skipped:
+        print(f"Skipped: {item.describe()}")
+    if not added and not skipped:
+        print(f"All {len(found)} Ollama models are already registered.")
     return 0
 
 

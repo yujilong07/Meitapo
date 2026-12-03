@@ -32,6 +32,7 @@ export interface ModelChoice {
   est_decode_tps: number;
   est_decode_tps_empty: number | null;
   est_prefill_tps: number | null;
+  source: "hf" | "ollama" | "local" | null;
 }
 
 export interface RuntimeState {
@@ -50,6 +51,7 @@ export interface RuntimeState {
   cuda_offer: { download_bytes: number; current: BuildSpeed | null } | null;
   build_trial: BuildTrial | null;
   substitute: Substitute | null;
+  ollama_skipped: { name: string; reason: "vision_in_file" | "unreadable"; detail: string }[];
 }
 
 export interface Substitute {

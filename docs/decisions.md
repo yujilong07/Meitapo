@@ -186,3 +186,23 @@ llama.cpp next to each build: `cudart-llama-bNNNN-bin-ubuntu-cuda-X-ARCH.tar.gz`
 - The result is kept (`engines/llama.cpp/trial.json`): the offer is made once.
 Rejected: downloading CUDA without asking (700 MB, often for nothing), and guessing the
 gain from GPU tables (decision 10: measure, do not tune on one machine).
+
+## 16. Ollama's models are used where they lie (2026-12-03)
+
+Users who come from Ollama already have good models on disk (gigabytes each), and an
+app that cannot see them looks empty. Ollama's model layer is a plain GGUF file, so
+(`models/ollama.py`):
+- On every start the app reads Ollama's manifests (`OLLAMA_MODELS`, `~/.ollama/models`,
+  the Linux service's `/usr/share/ollama/.ollama/models`) and registers each model's
+  file in place (`source = "ollama:<name>"`, never deleted by Meitapo), named as
+  `ollama ls` shows it; models Ollama no longer has are forgotten. Also by hand:
+  `meitapo models import --ollama`.
+- The quant comes from the header (`general.file_type`): the blob's name is a hash.
+  Sampling: the file's own `general.sampling.*` first, else Ollama's params layer.
+- Only `manifests/` and `blobs/` are read; the Ollama home next to them holds its
+  private key.
+- A file llama.cpp cannot load is skipped and the app says so: Ollama's own engine runs
+  some vision models from one file with the image encoder inside (`v.`/`mm.` tensors),
+  which llama.cpp refuses.
+Rejected: copying the files (doubles gigabytes on disk) and running models through
+Ollama's server (a second engine Meitapo cannot measure, place or pin to a GPU).

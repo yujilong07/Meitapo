@@ -50,7 +50,8 @@ from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, killed_
 from meitapo.hardware import HardwareProfile, detect
 from meitapo.hardware.types import Backend, GiB, Note
 from meitapo.models.hub import find_quant, list_quants
-from meitapo.models.store import ModelStore, with_installed
+from meitapo.models.ollama import OllamaModel, Skipped, find_models
+from meitapo.models.store import InstalledModel, ModelStore, with_installed
 from meitapo.paths import data_dir
 from meitapo.catalog.spec import ModelSpec
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, assign, plan
@@ -91,6 +92,7 @@ class ModelChoice(BaseModel):
     est_prefill_tps: float | None
     fits: bool = True  # False: does not fit in the memory free right now
     needed_bytes: int | None = None  # memory it needs, when it does not fit
+    source: str | None = None  # installed from: "hf", "ollama" (used where Ollama keeps it), "local"
 
 
 class HardwareSummary(BaseModel):
@@ -132,6 +134,7 @@ class RuntimeState(BaseModel):
     cuda_offer: CudaOffer | None = None
     build_trial: BuildTrial | None = None  # how the last try went
     substitute: Substitute | None = None
+    ollama_skipped: tuple[Skipped, ...] = ()  # the user's Ollama models that cannot run here
 
 
 class Substitute(BaseModel):
@@ -179,6 +182,7 @@ class RuntimeDeps:
 
     detect: Callable[[], HardwareProfile] = detect
     store: ModelStore = field(default_factory=ModelStore)
+    find_ollama: Callable[[], tuple[OllamaModel, ...]] = find_models  # the user's Ollama models
     calibrations: CalibrationStore = field(default_factory=CalibrationStore)
     find_engine: Callable[[], EngineInstall | None] = installed_engine
     install_engine: Callable[[httpx.Client, HardwareProfile, ProgressFn], EngineInstall] = (
@@ -272,6 +276,8 @@ class ModelRuntime:
     def _prepare(self) -> None:
         self._set(phase=Phase.DETECTING, step="Detecting hardware", error=None, error_code=None, progress=None)
         self._hardware = self.deps.detect()
+        _, skipped = self.deps.store.sync_ollama(self.deps.find_ollama())
+        self._set(ollama_skipped=tuple(skipped))
         engine = self._usable_engine()
         profile = self._profile
         assert profile is not None
@@ -532,7 +538,8 @@ class ModelRuntime:
         catalog = self._catalog()
         calibration = self._calibration(profile)
         prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
-        installed = {(m.id, m.quant) for m in self.deps.store.list()}
+        stored = {(m.id, m.quant): m for m in self.deps.store.list()}
+        installed = set(stored)
         try:
             main = plan(profile, catalog, prefs, calibration).main
             recommended: tuple[str, str] | None = (main.model_id, main.quant)
@@ -557,6 +564,7 @@ class ModelRuntime:
                         id=model_id, quant=quant, name=spec.name, installed=(model_id, quant) in installed,
                         recommended=False, size_bytes=weight_bytes(spec, quant), context=0, est_decode_tps=0,
                         est_decode_tps_empty=None, est_prefill_tps=None, fits=False, needed_bytes=needed,
+                        source=_source(stored.get((model_id, quant))),
                     )
                 )  # fmt: skip
                 continue
@@ -572,6 +580,7 @@ class ModelRuntime:
                     est_decode_tps=a.est_decode_tps,
                     est_decode_tps_empty=a.est_decode_tps_empty,
                     est_prefill_tps=a.est_prefill_tps,
+                    source=_source(stored.get((model_id, quant))),
                 )
             )
         return tuple(choices)
@@ -683,3 +692,8 @@ def describe_model(state: RuntimeState) -> str:
 def _summary(profile: HardwareProfile) -> HardwareSummary:
     gpus = tuple(g.name for g in profile.gpus if g.usable and (not g.integrated or profile.unified_memory))
     return HardwareSummary(cpu=profile.cpu.name, ram_bytes=profile.memory.total_bytes, gpus=gpus)
+
+
+def _source(model: InstalledModel | None) -> str | None:
+    """Where an installed model came from: "hf:org/repo" -> "hf"."""
+    return model.source.split(":", 1)[0] if model else None

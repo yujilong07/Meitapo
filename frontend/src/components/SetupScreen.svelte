@@ -202,6 +202,9 @@
                 {choice.name} <span class="quant">{choice.quant}</span>
                 {#if choice.recommended}<span class="tag accent">{t("setup.recommended")}</span>{/if}
                 {#if choice.installed}<span class="tag">{t("setup.installed")}</span>{/if}
+                {#if choice.source === "ollama"}
+                  <span class="tag" title={t("setup.from_ollama.title")}>{t("setup.from_ollama")}</span>
+                {/if}
               </span>
               {#if choice.fits}
                 <span class="choice-facts">
@@ -218,6 +221,9 @@
           </button>
         {/each}
       </div>
+      {#each runtime.ollama_skipped as item (item.name)}
+        <p class="hint" title={item.detail}>{tf(`ollama.skipped.${item.reason}`, { name: item.name })}</p>
+      {/each}
       <p class="hint">{t("setup.speed")}: {t("setup.speed.hint")}</p>
 
       <footer>
