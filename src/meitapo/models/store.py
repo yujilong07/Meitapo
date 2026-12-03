@@ -25,7 +25,7 @@ from meitapo.models.derive import (
     spec_from_gguf,
 )
 from meitapo.models.gguf import GgufError, read_gguf_file
-from meitapo.models.hub import RemoteQuant, file_url
+from meitapo.models.hub import RemoteQuant, fetch_sampling, file_url
 from meitapo.paths import models_dir, nearest_existing
 
 DISK_MARGIN_BYTES = 512 * 1024**2
@@ -140,9 +140,30 @@ class ModelStore:
             spec = spec.model_copy(
                 update={"name": identity.name, "family": identity.family, "quality": identity.quality}
             )
+        spec = _with_repo_sampling(client, spec, remote.repo)
         return self._add(
             InstalledModel(spec=spec, quant=remote.quant, files=files, source=f"hf:{remote.repo}", managed=True)
         )
+
+
+    def add_sampling(self, client: httpx.Client, model: InstalledModel) -> InstalledModel:
+        """Fill in the authors' sampling settings for a model installed without them
+        (downloaded before Meitapo read them). Only models from Hugging Face."""
+        if model.spec.sampling is not None or not model.source.startswith("hf:"):
+            return model
+        spec = _with_repo_sampling(client, model.spec, model.source.removeprefix("hf:"))
+        return self._add(model.model_copy(update={"spec": spec})) if spec.sampling else model
+
+
+def _with_repo_sampling(client: httpx.Client, spec: ModelSpec, repo: str) -> ModelSpec:
+    """The header's settings win (they came with the very file); else the repo's."""
+    if spec.sampling is not None:
+        return spec
+    found = fetch_sampling(client, repo)
+    if found is None:
+        return spec
+    sampling, source = found
+    return spec.model_copy(update={"sampling": sampling, "sampling_from": f"hf:{source}"})
 
 
 def with_installed(catalog: Catalog, installed: list[InstalledModel]) -> Catalog:
@@ -164,6 +185,9 @@ def with_installed(catalog: Catalog, installed: list[InstalledModel]) -> Catalog
             "quants": quants,
             "file_size_gb": base.file_size_gb | {inst.quant: size_gb},
             "gguf_repo": base.gguf_repo or inst.spec.gguf_repo,
+            # The catalog only sets them to correct or fill in what the model says.
+            "sampling": base.sampling or inst.spec.sampling,
+            "sampling_from": base.sampling_from if base.sampling else inst.spec.sampling_from,
         }
         models[inst.id] = ModelSpec.model_validate(merged)
     return Catalog(models.values())

@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
-from meitapo.catalog.spec import ModelSpec, Role
+from meitapo.catalog.spec import ModelSpec, Role, Sampling
 from meitapo.download import RemoteFile
 from meitapo.models.derive import (
     AUX_FILE_RE,
@@ -19,6 +19,7 @@ from meitapo.models.derive import (
     spec_from_gguf,
 )
 from meitapo.models.gguf import HttpSource, read_gguf
+from meitapo.models.sampling import from_generation_config
 
 HF_URL = "https://huggingface.co"
 
@@ -87,6 +88,39 @@ def find_quant(quants: list[RemoteQuant], quant: str) -> RemoteQuant | None:
             # Several models in one repo: prefer the base one (shortest name).
             return min(matches, key=lambda q: len(q.files[0].filename))
     return None
+
+
+def fetch_sampling(client: httpx.Client, repo: str) -> tuple[Sampling, str] | None:
+    """The authors' sampling settings from a repo's generation_config.json, or else from
+    its base model's (GGUF repos rarely have one; the model they were made from does).
+    Returns the settings and the repo they came from. Never raises: no answer, a gated
+    repo or nothing published all mean "no recommendation"."""
+    try:
+        for source in (repo, _base_model(client, repo)):
+            if source is None:
+                continue
+            response = client.get(file_url(source, "generation_config.json"), follow_redirects=True)
+            if response.status_code != 200:
+                continue
+            config = response.json()
+            sampling = from_generation_config(config) if isinstance(config, dict) else None
+            if sampling is not None:
+                return sampling, source
+    except (httpx.HTTPError, ValueError):
+        pass
+    return None
+
+
+def _base_model(client: httpx.Client, repo: str) -> str | None:
+    """The model a repo says it was made from (its model card's `base_model`)."""
+    response = client.get(f"{HF_URL}/api/models/{repo}")
+    if response.status_code != 200:
+        return None
+    card = response.json().get("cardData") or {}
+    base = card.get("base_model")
+    if isinstance(base, list):
+        base = base[0] if base else None
+    return base if isinstance(base, str) and base != repo else None
 
 
 def remote_spec(

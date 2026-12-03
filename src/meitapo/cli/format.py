@@ -120,3 +120,12 @@ def _toml_value(value: object) -> str:
     if isinstance(value, dict):
         return "{ " + ", ".join(f"{k} = {_toml_value(v)}" for k, v in value.items()) + " }"
     return str(value)
+
+
+def format_sampling(spec: ModelSpec) -> str:
+    """Which sampling settings the model runs with, and where they came from."""
+    if spec.sampling is None:
+        return "llama.cpp's defaults (the model's authors publish no settings)"
+    source = spec.sampling_from or "catalog"
+    where = {"gguf": "the model file", "catalog": "Meitapo's catalog"}.get(source, source.removeprefix("hf:"))
+    return f"{spec.sampling.describe()} (from {where})"

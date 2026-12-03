@@ -20,7 +20,7 @@ from meitapo.cli.common import (
     load_profile,
     make_plan,
 )
-from meitapo.cli.format import format_assignment
+from meitapo.cli.format import format_assignment, format_sampling
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.download import DownloadError
 from meitapo.engines.bench import measure
@@ -182,9 +182,10 @@ def run_serve(args: argparse.Namespace) -> int:
     model, assignment = resolve_target(args)
     port = args.port if port_is_free(args.port, args.host) else free_port(args.host)
     profile = load_profile(None)
+    spec = full_catalog(ModelStore()).get(model.id)
     command = server_command(
         engine.server, model.path, assignment, threads=profile.cpu.physical_cores, host=args.host, port=port,
-        webui=not args.no_webui, flags=tuned_flags(profile, assignment),
+        webui=not args.no_webui, flags=tuned_flags(profile, assignment), sampling=spec.sampling,
     )  # fmt: skip
     log = data_dir() / "logs" / f"llama-server-{assignment.model_id}.log"
     server = LlamaServer(command, host=args.host, port=port, log_path=log)
@@ -192,6 +193,7 @@ def run_serve(args: argparse.Namespace) -> int:
     # Treat `kill` / closing the terminal like Ctrl-C, so `finally` stops the server.
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
     print(f"Starting {format_assignment(assignment)}")
+    print(f"  sampling: {format_sampling(spec)}")
     print(f"  log: {log}")
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print("  ! listening beyond this computer, with no password: anyone on the network can use it")

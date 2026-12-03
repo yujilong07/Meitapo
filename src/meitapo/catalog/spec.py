@@ -23,6 +23,22 @@ def family_of(name: str) -> str:
     return match.group(0).lower() if match else name.strip().lower()
 
 
+class Sampling(BaseModel):
+    """How the model's authors say to sample from it. None: no recommendation for that
+    setting (llama.cpp's default applies)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    temperature: float | None = Field(default=None, ge=0)
+    top_p: float | None = Field(default=None, gt=0, le=1)
+    top_k: int | None = Field(default=None, ge=0)  # 0: off
+    min_p: float | None = Field(default=None, ge=0, le=1)  # 0: off
+
+    def describe(self) -> str:
+        parts = [f"{name} {value:g}" for name, value in self.model_dump(exclude_none=True).items()]
+        return ", ".join(parts)
+
+
 class ModelSpec(BaseModel):
     """What the planner needs to know about one model.
 
@@ -50,6 +66,10 @@ class ModelSpec(BaseModel):
     file_size_gb: dict[str, float] = Field(default_factory=dict)  # exact sizes, when known
     quality: float | None = None  # overrides the size-based score below
     gguf_repo: str | None = None  # Hugging Face repo with GGUF files
+    # The authors' sampling settings. In models.toml only to correct or fill in what the
+    # model itself does not say; installed models get them from their header or repo.
+    sampling: Sampling | None = None
+    sampling_from: str | None = None  # where they came from: "gguf", "hf:<repo>", "catalog"
 
     @model_validator(mode="after")
     def _check(self) -> ModelSpec:

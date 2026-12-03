@@ -20,7 +20,11 @@ class Catalog:
     @classmethod
     def from_toml(cls, text: str) -> Catalog:
         data = tomllib.loads(text)
-        return cls(ModelSpec.model_validate(entry) for entry in data.get("models", []))
+        entries = data.get("models", [])
+        for entry in entries:
+            if "sampling" in entry:
+                entry.setdefault("sampling_from", "catalog")
+        return cls(ModelSpec.model_validate(entry) for entry in entries)
 
     @classmethod
     def load_default(cls) -> Catalog:

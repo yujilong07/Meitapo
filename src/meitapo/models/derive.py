@@ -13,6 +13,7 @@ from pathlib import PurePath
 
 from meitapo.catalog.spec import ModelSpec, Role, family_of
 from meitapo.models.gguf import GgufError, GgufInfo
+from meitapo.models.sampling import from_gguf
 
 # "...-Q4_K_M.gguf", "...-UD-Q4_K_XL-00001-of-00003.gguf", "...-MXFP4.gguf", "...-bf16.gguf"
 _QUANT_RE = re.compile(
@@ -102,6 +103,7 @@ def spec_from_gguf(
         active = total - experts + experts * experts_used / expert_count
 
     name = md.get("general.name") or md.get("general.basename") or model_id
+    sampling = from_gguf(md)
     return ModelSpec(
         id=model_id,
         name=str(name),
@@ -117,6 +119,8 @@ def spec_from_gguf(
         quants=(quant,),
         file_size_gb={quant: file_size / 1e9},
         gguf_repo=gguf_repo,
+        sampling=sampling,
+        sampling_from="gguf" if sampling else None,
     )
 
 

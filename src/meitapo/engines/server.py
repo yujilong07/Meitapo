@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 
 from meitapo.calibration import EngineFlags
+from meitapo.catalog.spec import Sampling
 from meitapo.engines.llamacpp import EngineError
 from meitapo.planner import Assignment
 
@@ -36,9 +37,11 @@ def server_command(
     port: int,
     webui: bool = True,
     flags: EngineFlags | None = None,
+    sampling: Sampling | None = None,
 ) -> list[str]:
     """The llama-server command line. `flags`: the settings `meitapo bench --tune` found
-    fastest on this machine (None: llama.cpp's defaults)."""
+    fastest on this machine (None: llama.cpp's defaults). `sampling`: the model authors'
+    settings, the server's defaults for every request that does not set its own."""
     command = [
         str(server),
         "--model", str(model_path),
@@ -58,6 +61,13 @@ def server_command(
         command += ["--flash-attn", flags.flash_attn]
     if flags is not None and flags.threads_batch:
         command += ["--threads-batch", str(flags.threads_batch)]
+    if sampling is not None:
+        for flag, value in (
+            ("--temp", sampling.temperature), ("--top-p", sampling.top_p),
+            ("--top-k", sampling.top_k), ("--min-p", sampling.min_p),
+        ):  # fmt: skip
+            if value is not None:
+                command += [flag, f"{value:g}"]
     if not webui:
         command.append("--no-webui")
     return command

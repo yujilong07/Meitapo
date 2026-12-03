@@ -249,6 +249,7 @@ class ModelRuntime:
         command = server_command(
             engine.server, installed.path, assignment,
             threads=profile.cpu.physical_cores, port=port, webui=False, flags=flags,
+            sampling=catalog.get(ref.id).sampling,
         )  # fmt: skip
         server = self.deps.make_server(command, port, self.deps.logs_dir / f"llama-server-{ref.id}.log")
         server.start()

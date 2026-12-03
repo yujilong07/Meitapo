@@ -5,15 +5,17 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import httpx
+
 from meitapo.catalog import Catalog
 from meitapo.catalog.spec import ModelSpec
 from meitapo.cli.common import CliError, Progress, full_catalog, http_client, load_profile, make_plan
-from meitapo.cli.format import format_installed, gb, spec_toml
+from meitapo.cli.format import format_installed, format_sampling, gb, spec_toml
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.models.gguf import GgufError
 from meitapo.models.hub import HubError, RemoteQuant, find_quant, list_quants, remote_spec
 from meitapo.download import DownloadError
-from meitapo.models.store import ModelStore
+from meitapo.models.store import InstalledModel, ModelStore
 
 DEFAULT_QUANT = "Q4_K_M"
 
@@ -115,14 +117,18 @@ def run_pull(args: argparse.Namespace) -> int:
     with http_client() as client:
         for model, quant in wanted:
             repo, identity = _resolve(catalog, model)
-            if identity and store.find(identity.id, quant):
+            existing = store.find(identity.id, quant) if identity else None
+            if existing:
                 print(f"{identity.id} {quant}: already installed")
+                _fill_sampling(store, client, existing)
                 continue
             remote = find_quant(_quants(client, repo), quant)
             if remote is None:
                 raise CliError(f"{repo} has no {quant}; see: meitapo models show {model}")
-            if identity is None and store.find(remote.model_id, remote.quant):
+            existing = store.find(remote.model_id, remote.quant) if identity is None else None
+            if existing:
                 print(f"{remote.model_id} {remote.quant}: already installed")
+                _fill_sampling(store, client, existing)
                 continue
             print(f"Downloading {model} {remote.quant} from {repo} ({gb(remote.size)})")
             try:
@@ -130,7 +136,17 @@ def run_pull(args: argparse.Namespace) -> int:
             except (DownloadError, GgufError) as exc:
                 raise CliError(str(exc)) from exc
             print(f"  installed: {installed.path}")
+            print(f"  sampling: {format_sampling(installed.spec)}")
     return 0
+
+
+def _fill_sampling(store: ModelStore, client: httpx.Client, model: InstalledModel) -> None:
+    """Models downloaded before Meitapo read the authors' sampling settings get them now."""
+    if model.spec.sampling is not None:
+        return
+    updated = store.add_sampling(client, model)
+    if updated.spec.sampling is not None:
+        print(f"  sampling settings added: {format_sampling(updated.spec)}")
 
 
 def run_import(args: argparse.Namespace) -> int:
