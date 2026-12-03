@@ -22,7 +22,8 @@
 
 {#if !app.runtime}
   <div class="splash">
-    <img src="./icon.svg" alt="" />
+    <span class="word">MEITAPO</span>
+    <span class="sweep" aria-hidden="true"><span></span></span>
     <p>{t("status.connecting")}</p>
   </div>
 {:else}
@@ -68,35 +69,57 @@
     display: grid;
     place-content: center;
     justify-items: center;
-    gap: 14px;
-    color: var(--muted);
+    gap: 16px;
+    color: var(--dim);
+    animation: fade var(--t-slow) var(--ease) both;
   }
 
-  .splash img {
-    width: 64px;
-    height: 64px;
-    animation: pulse 1.6s ease-in-out infinite;
+  .splash p {
+    margin: 0;
   }
 
-  @keyframes pulse {
-    50% {
-      opacity: 0.55;
-      transform: scale(0.96);
-    }
+  .word {
+    font-weight: 700;
+    letter-spacing: 0.3em;
+    color: var(--bright);
+  }
+
+  .sweep {
+    position: relative;
+    display: block;
+    width: 140px;
+    height: 1px;
+    background: var(--rule-2);
+    overflow: hidden;
+  }
+
+  .sweep span {
+    position: absolute;
+    inset: 0;
+    width: 33%;
+    background: var(--acid);
+    animation: sweep 1.3s var(--ease) infinite;
   }
 
   .toast {
     position: fixed;
     bottom: calc(var(--statusbar) + 16px);
     left: 50%;
-    transform: translateX(-50%);
     max-width: min(560px, 90vw);
     padding: 10px 16px;
-    border-radius: var(--radius);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--err);
-    box-shadow: var(--shadow);
+    background: var(--raise);
+    border: 1px solid var(--rule-2);
+    border-left: 2px solid var(--red);
+    font-family: var(--font);
     z-index: 50;
+    transform: translateX(-50%);
+    animation: toast var(--t-slow) var(--ease) both;
+  }
+
+  @keyframes toast {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 8px);
+    }
   }
 </style>

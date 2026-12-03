@@ -67,12 +67,12 @@
     grid-column: 1 / -1;
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 0 14px;
-    font-size: 12px;
-    color: var(--muted);
-    background: var(--bg-side);
-    border-top: 1px solid var(--border-soft);
+    gap: 14px;
+    padding: 0 18px;
+    font-size: 11.5px;
+    color: var(--faint);
+    background: var(--void);
+    border-top: 1px solid var(--rule);
     white-space: nowrap;
     overflow: hidden;
   }
@@ -80,21 +80,21 @@
   .state {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 2px 6px;
-    margin-left: -6px;
-    border-radius: 6px;
-    color: var(--text);
+    gap: 8px;
+    height: 100%;
+    color: var(--dim);
+    transition: color var(--t-fast) var(--ease);
   }
 
   .state:hover {
-    background: var(--hover);
+    color: var(--bright);
   }
 
   .item {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
+    color: var(--dim);
   }
 
   .faint {
@@ -103,8 +103,8 @@
 
   .sep {
     width: 1px;
-    height: 12px;
-    background: var(--border);
+    height: 11px;
+    background: var(--rule-2);
   }
 
   .grow {
@@ -112,43 +112,51 @@
   }
 
   .meter {
-    width: 54px;
-    height: 5px;
-    border-radius: 3px;
-    background: var(--border);
+    position: relative;
+    width: 64px;
+    height: 3px;
+    background: var(--rule-2);
     overflow: hidden;
   }
 
   .meter span {
     display: block;
     height: 100%;
-    background: var(--gradient);
-    transition: width 0.3s;
+    background: var(--dim);
+    transition: width var(--t-slow) var(--ease);
   }
 
   .badge {
-    padding: 0 6px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    background: var(--surface-2);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
     color: var(--faint);
   }
 
   .offer {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 2px 8px;
-    border: 1px solid var(--accent);
-    border-radius: 999px;
-    background: none;
-    color: var(--accent);
-    font: inherit;
-    cursor: pointer;
+    gap: 6px;
+    padding: 1px 8px;
+    border: 1px solid var(--acid);
+    color: var(--acid-text);
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+
+  .offer:hover {
+    background: var(--acid);
+    color: var(--on-acid);
   }
 
   .offer.warn {
-    border-color: var(--warn);
-    color: var(--warn);
+    border-color: var(--amber);
+    color: var(--amber);
+  }
+
+  .offer.warn:hover {
+    background: var(--amber);
+    color: var(--void);
   }
 </style>

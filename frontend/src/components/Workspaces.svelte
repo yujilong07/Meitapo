@@ -48,18 +48,17 @@
 
 <style>
   section {
-    padding: 8px 0 4px;
-    border-top: 1px solid var(--border-soft);
+    padding: 10px 0 8px;
+    border-top: 1px solid var(--rule);
   }
 
   .title {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 4px 4px 10px;
-    font-size: 11.5px;
-    font-weight: 600;
-    letter-spacing: 0.4px;
+    padding: 0 10px 4px 18px;
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
     color: var(--faint);
   }
@@ -68,14 +67,13 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 4px 5px 10px;
-    border-radius: var(--radius-sm);
-    color: var(--muted);
-    font-size: 13px;
+    padding: 4px 10px 4px 18px;
+    color: var(--dim);
+    transition: background var(--t-fast) var(--ease);
   }
 
   .folder:hover {
-    background: var(--surface);
+    background: var(--hover);
   }
 
   .name {
@@ -85,26 +83,35 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text);
+    font-family: var(--font);
   }
 
   .access {
-    padding: 1px 8px;
-    border-radius: 999px;
+    padding: 0 6px;
     font-size: 11px;
-    background: var(--surface-2);
-    color: var(--muted);
+    border: 1px solid var(--rule-2);
+    color: var(--dim);
     white-space: nowrap;
+    transition:
+      border-color var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+
+  .access:hover {
+    border-color: var(--dim);
+    color: var(--text);
   }
 
   .access.auto {
-    background: color-mix(in srgb, var(--warn) 18%, transparent);
-    color: var(--warn);
+    border-color: var(--amber);
+    color: var(--amber);
   }
 
   .remove {
     width: 22px;
     height: 22px;
     opacity: 0;
+    transition: opacity var(--t-fast) var(--ease);
   }
 
   .folder:hover .remove {
@@ -114,15 +121,16 @@
   .empty {
     display: block;
     width: 100%;
-    padding: 6px 10px;
+    padding: 4px 18px;
     text-align: left;
-    font-size: 12.5px;
     color: var(--faint);
-    border-radius: var(--radius-sm);
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
   }
 
   .empty:hover {
-    background: var(--surface);
-    color: var(--muted);
+    background: var(--hover);
+    color: var(--text);
   }
 </style>

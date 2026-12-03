@@ -30,7 +30,7 @@
 </script>
 
 <div class="form">
-  <div class="logo"><ScanSearch size={26} /></div>
+  <span class="cap">MEITAPO · {t("nav.reviews")}</span>
   <h1>{t("review.form.title")}</h1>
   <p class="lead">{t("review.form.text")}</p>
 
@@ -73,39 +73,33 @@
   .form {
     max-width: 640px;
     margin: 0 auto;
-    padding: 9vh 28px 28px;
-  }
-
-  .logo {
-    display: inline-grid;
-    place-items: center;
-    width: 54px;
-    height: 54px;
-    border-radius: 16px;
-    background: var(--gradient);
-    color: var(--on-accent);
+    padding: 10vh 28px 28px;
+    animation: rise var(--t-slow) var(--ease) both;
   }
 
   h1 {
-    margin: 16px 0 6px;
-    font-size: 24px;
+    margin: 14px 0 8px;
+    font: 300 28px/1.2 var(--font);
+    letter-spacing: -0.01em;
+    color: var(--bright);
   }
 
   .lead {
-    margin: 0 0 26px;
-    color: var(--muted);
+    margin: 0 0 28px;
+    color: var(--dim);
   }
 
   .field {
     display: grid;
     gap: 8px;
-    margin-bottom: 20px;
+    margin-bottom: 22px;
   }
 
   .field > span {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--muted);
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--faint);
   }
 
   .row {
@@ -115,61 +109,74 @@
 
   input {
     flex: 1;
-    padding: 10px 12px;
-    border-radius: var(--radius);
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
-    font-family: var(--mono);
-    font-size: 13px;
+    padding: 9px 12px;
+    border: 1px solid var(--rule-2);
+    background: var(--void);
+    color: var(--bright);
+    transition: border-color var(--t-fast) var(--ease);
   }
 
   input:focus {
     outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--acid);
   }
 
   .modes {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 8px;
+    border: 1px solid var(--rule-2);
   }
 
   .mode {
     display: grid;
+    align-content: start;
     gap: 4px;
     padding: 12px;
-    border-radius: var(--radius);
-    border: 1px solid var(--border);
     text-align: left;
+    box-shadow: inset 0 0 0 transparent;
+    transition:
+      background var(--t-fast) var(--ease),
+      box-shadow var(--t) var(--ease);
+  }
+
+  .mode + .mode {
+    border-left: 1px solid var(--rule-2);
+  }
+
+  .mode strong {
+    font-weight: 500;
+    color: var(--text);
   }
 
   .mode:hover {
-    background: var(--surface);
+    background: var(--hover);
   }
 
   .mode.selected {
-    border-color: var(--accent);
-    background: var(--accent-soft);
+    background: var(--raise);
+    box-shadow: inset 0 2px 0 var(--acid);
+  }
+
+  .mode.selected strong {
+    color: var(--bright);
   }
 
   .mode small {
-    color: var(--muted);
+    font-family: var(--font);
+    color: var(--dim);
     font-size: 12px;
-    line-height: 1.35;
+    line-height: 1.4;
   }
 
   .actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 12px;
+    gap: 14px;
   }
 
   .hint {
     color: var(--faint);
-    font-size: 13px;
+    font-size: 12px;
   }
 </style>

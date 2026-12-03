@@ -21,28 +21,32 @@
     padding: 10px 12px;
     overflow: auto;
     font-family: var(--mono);
-    font-size: 12.5px;
-    line-height: 1.55;
-    background: var(--code-bg);
+    font-size: 12px;
+    line-height: 1.6;
+    background: var(--void);
+    border: 1px solid var(--rule);
     white-space: pre;
   }
 
   span {
     display: block;
-    padding: 0 6px;
-    margin: 0 -6px;
+    padding: 0 12px;
+    margin: 0 -12px;
+    color: var(--dim);
   }
 
   .add {
-    background: color-mix(in srgb, var(--ok) 13%, transparent);
+    color: var(--text);
+    background: color-mix(in srgb, var(--acid) 7%, transparent);
+    box-shadow: inset 1px 0 0 var(--acid);
   }
 
   .del {
-    background: color-mix(in srgb, var(--err) 12%, transparent);
+    background: color-mix(in srgb, var(--red) 7%, transparent);
+    box-shadow: inset 1px 0 0 var(--red);
   }
 
   .hunk {
-    color: var(--accent-text);
-    opacity: 0.8;
+    color: var(--faint);
   }
 </style>

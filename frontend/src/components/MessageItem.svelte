@@ -90,18 +90,19 @@
 {:else if message.role === "note"}
   <div class="note">{t("message.note")}</div>
 {:else if message.role === "user"}
-  <div class="user">
+  <div class="m user">
+    <span class="who">{t("message.who.user")}</span>
     <div class="bubble">{message.content}</div>
   </div>
 {:else}
-  <div class="assistant" class:repeat={message.repeat}>
-    <img class="avatar" src="./icon.svg" alt="" />
+  <div class="m assistant" class:repeat={message.repeat}>
+    <span class="who" class:live={streaming}>meitapo</span>
     <div class="body">
       {#if message.reasoning}
         <button class="reasoning-toggle" onclick={() => (reasoningOpen = !reasoningOpen)}>
-          <Brain size={14} />
+          <Brain size={13} />
           {streaming && !message.content ? t("message.thinking.live") : t("message.thinking")}
-          <span class="chevron" class:open={showReasoning}><ChevronRight size={14} /></span>
+          <span class="chevron" class:open={showReasoning}><ChevronRight size={13} /></span>
         </button>
         {#if showReasoning}
           <div class="reasoning">{message.reasoning}</div>
@@ -112,7 +113,7 @@
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="markdown" class:streaming onclick={onContentClick}>{@html html}</div>
       {:else if streaming && !message.reasoning}
-        <div class="typing" aria-label="…"><span></span><span></span><span></span></div>
+        <div class="typing caret" aria-label="…"></div>
       {/if}
 
       {#if message.kind === "question" && message.options?.length}
@@ -158,36 +159,90 @@
 {/if}
 
 <style>
-  .note {
-    align-self: center;
-    max-width: 560px;
-    padding: 6px 14px;
-    border-radius: 999px;
-    background: var(--surface);
-    border: 1px dashed var(--border);
+  /* a message is a row: who on the left, what on the right, a hairline between */
+  .m {
+    display: grid;
+    grid-template-columns: 74px 1fr;
+    gap: 0 16px;
+    padding: 18px 0;
+    border-top: 1px solid var(--rule);
+    animation: rise var(--t-slow) var(--ease) both;
+  }
+
+  :global(.messages) > .m:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .who {
+    padding-top: 2px;
+    font-size: 11.5px;
     color: var(--faint);
-    font-size: 12.5px;
-    text-align: center;
   }
 
-  .diagnosis {
-    margin-left: 42px;
-    padding: 9px 14px;
-    border-radius: var(--radius);
-    border-left: 3px solid var(--warn);
-    background: color-mix(in srgb, var(--warn) 8%, var(--surface));
-    font-size: 13.5px;
+  .who.live {
+    color: var(--acid-text);
   }
 
-  .diagnosis {
+  .user .bubble {
+    font: 14.5px/1.6 var(--font);
+    color: var(--bright);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .body {
+    min-width: 0;
+  }
+
+  .assistant.repeat .body > :not(.meta) {
+    opacity: 0.45;
+  }
+
+  /* what the app says between messages: aligned with the text column */
+  .note,
+  .diagnosis,
+  .run-hint {
+    margin: 0 0 14px 90px;
+    animation: rise var(--t-slow) var(--ease) both;
+  }
+
+  .note {
+    color: var(--faint);
+    font-size: 12px;
+  }
+
+  .note::before {
+    content: "// ";
+    color: var(--rule-2);
+  }
+
+  .diagnosis,
+  .run-hint {
     display: flex;
     flex-direction: column;
     gap: 5px;
+    padding: 2px 0 2px 14px;
+    border-left: 1px solid var(--amber);
+    font-family: var(--font);
+    font-size: 13.5px;
+  }
+
+  .diagnosis strong {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 400;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--amber);
   }
 
   .diagnosis.handoff {
-    border-left-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    border-left-color: var(--acid);
+  }
+
+  .run-hint {
+    border-left-color: var(--acid);
   }
 
   .diagnosis .faint {
@@ -196,33 +251,47 @@
   }
 
   .diagnosis .outcome {
-    color: var(--warn);
+    color: var(--amber);
   }
 
   .diagnosis details summary {
     cursor: pointer;
-    color: var(--muted);
-    font-size: 12.5px;
+    font-family: var(--mono);
+    color: var(--dim);
+    font-size: 11.5px;
+    transition: color var(--t-fast) var(--ease);
+  }
+
+  .diagnosis details summary:hover {
+    color: var(--text);
+  }
+
+  .diagnosis details[open] > :not(summary) {
+    animation: fade var(--t) var(--ease) both;
   }
 
   .diagnosis .label {
     margin-top: 8px;
-    color: var(--muted);
-    font-size: 12px;
+    font-family: var(--mono);
+    color: var(--faint);
+    font-size: 10.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
   }
 
   .diagnosis pre,
   .diagnosis .mono,
-  .diagnosis code {
+  .diagnosis code,
+  .run-hint code {
     font-family: var(--mono);
     font-size: 12px;
   }
 
   .diagnosis pre {
     margin: 3px 0 0;
-    padding: 6px 9px;
-    border-radius: var(--radius-sm);
-    background: var(--surface);
+    padding: 6px 10px;
+    background: var(--panel);
+    border: 1px solid var(--rule);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     max-height: 220px;
@@ -230,105 +299,57 @@
   }
 
   .diagnosis pre.old {
-    background: var(--err-soft);
+    border-left: 1px solid var(--red);
+    color: var(--dim);
   }
 
   .diagnosis pre.new {
-    background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+    border-left: 1px solid var(--acid);
+  }
+
+  .run-hint code {
+    color: var(--bright);
+    user-select: all;
+    overflow-wrap: anywhere;
+  }
+
+  .diagnosis .pending {
+    color: var(--dim);
+    animation: pulse 1.6s var(--ease) infinite;
   }
 
   .options {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    margin-top: 10px;
+    margin-top: 12px;
   }
 
-  .run-hint {
-    margin-left: 42px;
-    padding: 9px 14px;
-    border-radius: var(--radius);
-    border-left: 3px solid var(--ok);
-    background: color-mix(in srgb, var(--ok) 8%, var(--surface));
-    font-size: 13.5px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .run-hint code {
-    font-family: var(--mono);
+  .options :global(.btn) {
+    padding: 6px 12px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
     font-size: 12.5px;
-    user-select: all;
-    overflow-wrap: anywhere;
-  }
-
-  .diagnosis .pending {
-    color: var(--muted);
-    animation: pulse 1.6s ease-in-out infinite;
-  }
-
-  @keyframes pulse {
-    50% {
-      opacity: 0.45;
-    }
-  }
-
-  .assistant.repeat .body > :not(.meta) {
-    opacity: 0.45;
-  }
-
-  .user {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  .bubble {
-    max-width: min(78%, 620px);
-    padding: 10px 15px;
-    border-radius: var(--radius-lg) var(--radius-lg) 6px var(--radius-lg);
-    background: var(--user-bubble);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  .assistant {
-    display: grid;
-    grid-template-columns: 28px 1fr;
-    gap: 14px;
-    align-items: start;
-  }
-
-  .avatar {
-    width: 28px;
-    height: 28px;
-    margin-top: 1px;
-  }
-
-  .body {
-    min-width: 0;
   }
 
   .reasoning-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 3px 9px 3px 7px;
-    margin-bottom: 8px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    color: var(--muted);
-    background: var(--surface);
-    border: 1px solid var(--border-soft);
+    gap: 7px;
+    margin-bottom: 10px;
+    font-size: 11.5px;
+    color: var(--dim);
+    transition: color var(--t-fast) var(--ease);
   }
 
   .reasoning-toggle:hover {
-    color: var(--text);
+    color: var(--bright);
   }
 
   .chevron {
     display: inline-flex;
-    transition: transform 0.15s;
+    transition: transform var(--t) var(--ease);
   }
 
   .chevron.open {
@@ -336,102 +357,66 @@
   }
 
   .reasoning {
-    margin: 0 0 12px;
-    padding: 10px 14px;
-    border-left: 2px solid var(--border);
-    color: var(--muted);
-    font-size: 13.5px;
+    margin: 0 0 14px;
+    padding: 2px 0 2px 14px;
+    border-left: 1px solid var(--rule-2);
+    color: var(--dim);
+    font: 13.5px/1.6 var(--font);
     white-space: pre-wrap;
     max-height: 320px;
     overflow-y: auto;
+    animation: fade var(--t) var(--ease) both;
   }
 
+  /* the block caret follows the text while the model writes */
   .markdown.streaming > :global(:last-child)::after {
     content: "";
     display: inline-block;
-    width: 7px;
+    width: 0.55em;
     height: 1.05em;
-    margin-left: 3px;
-    vertical-align: text-bottom;
-    border-radius: 2px;
-    background: var(--accent);
-    animation: caret 1s steps(2) infinite;
-  }
-
-  @keyframes caret {
-    50% {
-      opacity: 0;
-    }
+    margin-left: 2px;
+    vertical-align: -0.15em;
+    background: var(--acid);
+    animation: caret 1s steps(1) infinite;
   }
 
   .typing {
-    display: flex;
-    gap: 5px;
-    padding: 10px 0;
-  }
-
-  .typing span {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--faint);
-    animation: bounce 1.2s infinite ease-in-out;
-  }
-
-  .typing span:nth-child(2) {
-    animation-delay: 0.15s;
-  }
-
-  .typing span:nth-child(3) {
-    animation-delay: 0.3s;
-  }
-
-  @keyframes bounce {
-    0%,
-    80%,
-    100% {
-      opacity: 0.3;
-      transform: translateY(0);
-    }
-    40% {
-      opacity: 1;
-      transform: translateY(-4px);
-    }
+    padding: 2px 0;
   }
 
   .error {
     display: flex;
     align-items: flex-start;
     gap: 8px;
-    margin-top: 8px;
-    padding: 9px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--err-soft);
-    color: var(--err);
-    font-size: 13.5px;
+    margin-top: 10px;
+    padding: 2px 0 2px 12px;
+    border-left: 1px solid var(--red);
+    color: var(--red);
+    font-size: 12.5px;
     white-space: pre-wrap;
   }
 
   .meta {
-    margin-top: 8px;
-    font-size: 12px;
+    margin-top: 10px;
+    font-size: 11.5px;
     color: var(--faint);
   }
 
   .stats {
     display: flex;
     align-items: center;
-    gap: 12px;
-    opacity: 0.75;
-    transition: opacity 0.15s;
+    gap: 14px;
+    opacity: 0;
+    transition: opacity var(--t) var(--ease);
   }
 
-  .assistant:hover .stats {
+  .assistant:hover .stats,
+  .stats:focus-within {
     opacity: 1;
   }
 
   .stats .icon-btn {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
   }
 </style>

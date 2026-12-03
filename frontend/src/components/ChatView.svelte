@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Sparkles from "@lucide/svelte/icons/sparkles";
   import { tick } from "svelte";
   import { t } from "../lib/i18n";
   import { app, notify, send } from "../lib/store.svelte";
@@ -42,12 +41,16 @@
   <div class="scroll" bind:this={scroller} onscroll={onScroll}>
     {#if messages.length === 0}
       <div class="welcome">
-        <div class="logo"><Sparkles size={26} /></div>
+        <span class="cap">MEITAPO · {t("app.tagline")}</span>
         <h1>{t("chat.welcome.title")}</h1>
         <p>{t("chat.welcome.text")}</p>
         <div class="suggestions">
-          {#each suggestions as text}
-            <button disabled={!ready} onclick={() => suggest(text)}>{text}</button>
+          {#each suggestions as text, i}
+            <button disabled={!ready} onclick={() => suggest(text)} style:animation-delay={`${80 + i * 60}ms`}>
+              <span class="no">{String(i + 1).padStart(2, "0")}</span>
+              <span class="text">{text}</span>
+              <span class="go">→</span>
+            </button>
           {/each}
         </div>
       </div>
@@ -81,63 +84,81 @@
     padding: 28px 28px 12px;
     display: flex;
     flex-direction: column;
-    gap: 22px;
   }
 
   .welcome {
-    max-width: 620px;
+    max-width: 640px;
     margin: 0 auto;
-    padding: 12vh 28px 24px;
-    text-align: center;
-  }
-
-  .logo {
-    display: inline-grid;
-    place-items: center;
-    width: 54px;
-    height: 54px;
-    border-radius: 16px;
-    background: var(--gradient);
-    color: var(--on-accent);
-    box-shadow: 0 10px 30px rgba(110, 139, 255, 0.35);
+    padding: 14vh 28px 24px;
+    animation: rise var(--t-slow) var(--ease) both;
   }
 
   h1 {
-    margin: 18px 0 6px;
-    font-size: 26px;
-    letter-spacing: -0.3px;
+    margin: 14px 0 8px;
+    font: 300 30px/1.2 var(--font);
+    letter-spacing: -0.01em;
+    color: var(--bright);
   }
 
   .welcome p {
-    margin: 0 0 26px;
-    color: var(--muted);
+    margin: 0 0 30px;
+    color: var(--dim);
   }
 
   .suggestions {
     display: grid;
-    gap: 8px;
+    border-top: 1px solid var(--rule);
   }
 
   .suggestions button {
-    padding: 11px 16px;
-    border-radius: var(--radius);
-    background: var(--surface);
-    border: 1px solid var(--border-soft);
+    display: grid;
+    grid-template-columns: 34px 1fr auto;
+    align-items: baseline;
+    padding: 13px 4px;
+    border-bottom: 1px solid var(--rule);
     text-align: left;
-    color: var(--muted);
+    animation: rise var(--t-slow) var(--ease) both;
     transition:
-      background 0.15s,
-      color 0.15s,
-      border-color 0.15s;
+      background var(--t-fast) var(--ease),
+      padding var(--t) var(--ease);
   }
 
-  .suggestions button:hover:not(:disabled) {
-    background: var(--surface-2);
-    border-color: var(--border);
+  .no {
+    color: var(--faint);
+    font-size: 11px;
+  }
+
+  .text {
+    font-family: var(--font);
+    font-size: 14px;
     color: var(--text);
   }
 
+  .go {
+    color: var(--faint);
+    transform: translateX(-6px);
+    opacity: 0;
+    transition:
+      opacity var(--t) var(--ease),
+      transform var(--t) var(--ease);
+  }
+
+  .suggestions button:hover:not(:disabled) {
+    background: var(--panel);
+    padding-left: 10px;
+  }
+
+  .suggestions button:hover:not(:disabled) .no,
+  .suggestions button:hover:not(:disabled) .go {
+    color: var(--acid-text);
+  }
+
+  .suggestions button:hover:not(:disabled) .go {
+    opacity: 1;
+    transform: none;
+  }
+
   .suggestions button:disabled {
-    opacity: 0.5;
+    opacity: 0.45;
   }
 </style>

@@ -58,6 +58,7 @@
 
 <div class="wrap">
   <div class="composer" class:disabled={!ready}>
+    <span class="gt" aria-hidden="true">›</span>
     <textarea
       bind:this={input}
       bind:value={text}
@@ -85,11 +86,13 @@
       <span class="spacer"></span>
       {#if busy}
         <button class="send stop" title={t("composer.stop")} onclick={() => stop()}>
-          <Square size={13} fill="currentColor" />
+          <Square size={10} fill="currentColor" />
+          {t("composer.stop")}
         </button>
       {:else}
         <button class="send" title={t("composer.send")} disabled={!ready || !text.trim()} onclick={submit}>
-          <ArrowUp size={18} />
+          {t("composer.go")}
+          <ArrowUp size={14} />
         </button>
       {/if}
     </div>
@@ -98,31 +101,36 @@
 
 <style>
   .wrap {
-    padding: 8px 28px 18px;
+    padding: 0 28px 18px;
   }
 
   .composer {
+    display: grid;
+    grid-template-columns: 18px 1fr;
     max-width: var(--content);
     margin: 0 auto;
-    padding: 12px 12px 10px 16px;
-    border-radius: var(--radius-lg);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
-    transition:
-      border-color 0.15s,
-      box-shadow 0.15s;
+    padding: 14px 0 0;
+    border-top: 1px solid var(--rule-2);
+    transition: border-color var(--t) var(--ease);
   }
 
   .composer:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    box-shadow:
-      0 8px 28px rgba(0, 0, 0, 0.12),
-      0 0 0 3px var(--accent-soft);
+    border-top-color: var(--acid);
   }
 
   .composer.disabled {
-    opacity: 0.7;
+    opacity: 0.6;
+  }
+
+  .gt {
+    color: var(--faint);
+    font-size: 15px;
+    line-height: 1.5;
+    transition: color var(--t) var(--ease);
+  }
+
+  .composer:focus-within .gt {
+    color: var(--acid-text);
   }
 
   textarea {
@@ -131,9 +139,8 @@
     border: none;
     outline: none;
     background: transparent;
-    color: var(--text);
-    font: inherit;
-    line-height: 1.5;
+    color: var(--bright);
+    font: 14.5px/1.5 var(--font);
     max-height: 220px;
   }
 
@@ -142,10 +149,11 @@
   }
 
   .actions {
+    grid-column: 1 / -1;
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-top: 6px;
+    gap: 16px;
+    margin-top: 10px;
   }
 
   .spacer {
@@ -155,59 +163,67 @@
   .toggle {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    color: var(--muted);
-    border: 1px solid var(--border);
+    gap: 7px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    color: var(--dim);
+    border: 1px solid var(--rule-2);
     transition:
-      background 0.15s,
-      color 0.15s,
-      border-color 0.15s;
+      color var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease);
   }
 
   .toggle:hover {
     color: var(--text);
+    border-color: var(--dim);
+  }
+
+  .toggle.on {
+    color: var(--acid-text);
+    border-color: var(--acid);
   }
 
   .folders {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
+    gap: 7px;
+    font-size: 11.5px;
     color: var(--faint);
   }
 
-  .toggle.on {
-    color: var(--accent-text);
-    background: var(--accent-soft);
-    border-color: transparent;
-  }
-
   .send {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 11px;
-    background: var(--gradient);
-    color: var(--on-accent);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 16px;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    background: var(--acid);
+    color: var(--on-acid);
+    clip-path: var(--cut);
     transition:
-      opacity 0.15s,
-      filter 0.15s;
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease),
+      transform var(--t-fast) var(--ease);
   }
 
   .send:hover:not(:disabled) {
-    filter: brightness(1.1);
+    background: color-mix(in srgb, var(--acid) 86%, white);
+  }
+
+  .send:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .send:disabled {
-    opacity: 0.35;
+    background: var(--rule-2);
+    color: var(--faint);
   }
 
   .send.stop {
     background: var(--text);
-    color: var(--bg);
+    color: var(--void);
   }
 </style>

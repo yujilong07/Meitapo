@@ -23,11 +23,8 @@
 
 <aside>
   <div class="brand">
-    <img src="./icon.svg" alt="" />
-    <div>
-      <strong>Meitapo</strong>
-      <span>{t("app.tagline")}</span>
-    </div>
+    <span class="word">MEITAPO</span>
+    <span class="cap">{t("app.tagline")}</span>
   </div>
 
   <div class="tabs" role="tablist">
@@ -88,7 +85,7 @@
   <SearchSource />
 
   <button class="model" onclick={onChangeModel} title={t("status.model.change")}>
-    <span class="chip"><Cpu size={16} /></span>
+    <span class="chip"><Cpu size={15} /></span>
     <span class="info">
       <strong>{model?.model_name ?? choice?.name ?? "—"}</strong>
       <span>{model ? `${model.quant} · ${model.placement.toUpperCase()}` : phaseText(app.runtime?.phase ?? "detecting")}</span>
@@ -102,82 +99,80 @@
     grid-row: 1;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 14px 10px 10px;
-    background: var(--bg-side);
-    border-right: 1px solid var(--border-soft);
     min-height: 0;
+    background: var(--panel);
+    border-right: 1px solid var(--rule);
   }
 
   .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 2px 8px 12px;
-  }
-
-  .brand img {
-    width: 32px;
-    height: 32px;
-  }
-
-  .brand div {
     display: grid;
-    line-height: 1.2;
+    gap: 2px;
+    padding: 16px 18px 14px;
+    border-bottom: 1px solid var(--rule);
   }
 
-  .brand strong {
-    font-size: 15px;
-    letter-spacing: 0.2px;
-  }
-
-  .brand span {
+  .word {
+    font-weight: 700;
     font-size: 12px;
-    color: var(--faint);
+    letter-spacing: 0.3em;
+    color: var(--bright);
   }
 
   .tabs {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 4px;
-    padding: 3px;
-    margin-bottom: 4px;
-    border-radius: var(--radius);
-    background: var(--surface);
+    border-bottom: 1px solid var(--rule);
   }
 
   .tabs button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 6px 8px;
-    border-radius: 9px;
-    font-size: 12.5px;
-    color: var(--muted);
+    gap: 7px;
+    padding: 10px 8px 9px;
+    font-size: 10.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+    box-shadow: inset 0 -1px 0 transparent;
+    transition:
+      color var(--t-fast) var(--ease),
+      box-shadow var(--t) var(--ease);
+  }
+
+  .tabs button + button {
+    border-left: 1px solid var(--rule);
+  }
+
+  .tabs button:hover {
+    color: var(--text);
   }
 
   .tabs button.on {
-    background: var(--surface-2);
-    color: var(--text);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+    color: var(--bright);
+    box-shadow: inset 0 -1px 0 var(--acid);
   }
 
   .new-chat {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 9px 12px;
-    margin-bottom: 8px;
-    border-radius: var(--radius);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    font-weight: 600;
-    transition: background 0.15s;
+    gap: 10px;
+    padding: 11px 18px;
+    border-bottom: 1px solid var(--rule);
+    color: var(--text);
+    text-align: left;
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+
+  .new-chat :global(svg) {
+    color: var(--acid-text);
   }
 
   .new-chat:hover {
     background: var(--hover);
+    color: var(--bright);
   }
 
   nav {
@@ -185,50 +180,62 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    margin: 0 -4px;
-    padding: 0 4px;
+    padding: 6px 0;
   }
 
   .item {
     position: relative;
-    border-radius: var(--radius-sm);
-    transition: background 0.12s;
+    box-shadow: inset 0 0 0 transparent;
+    transition:
+      background var(--t-fast) var(--ease),
+      box-shadow var(--t) var(--ease);
   }
 
   .item:hover {
-    background: var(--surface);
+    background: var(--hover);
   }
 
   .item.active {
-    background: var(--surface-2);
+    background: var(--raise);
+    box-shadow: inset 2px 0 0 var(--acid);
   }
 
   .open {
     display: grid;
     width: 100%;
     text-align: left;
-    padding: 7px 34px 7px 10px;
+    padding: 7px 38px 7px 18px;
   }
 
   .title {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    font-family: var(--font);
     font-size: 13.5px;
+    color: var(--text);
+  }
+
+  .item.active .title {
+    color: var(--bright);
   }
 
   .time {
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--faint);
   }
 
   .delete {
     position: absolute;
-    right: 4px;
+    right: 8px;
     top: 50%;
     transform: translateY(-50%);
     opacity: 0;
+    transition: opacity var(--t-fast) var(--ease);
+  }
+
+  .delete:hover {
+    color: var(--red);
   }
 
   .item:hover .delete,
@@ -238,20 +245,18 @@
 
   .empty {
     color: var(--faint);
-    font-size: 13px;
-    padding: 6px 10px;
+    padding: 6px 18px;
+    margin: 0;
   }
 
   .model {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 9px 10px;
-    border-radius: var(--radius);
-    background: var(--surface);
-    border: 1px solid var(--border-soft);
+    gap: 12px;
+    padding: 12px 18px;
+    border-top: 1px solid var(--rule);
     text-align: left;
-    transition: background 0.15s;
+    transition: background var(--t-fast) var(--ease);
   }
 
   .model:hover {
@@ -261,11 +266,10 @@
   .chip {
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-    background: var(--accent-soft);
-    color: var(--accent-text);
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--rule-2);
+    color: var(--dim);
     flex: none;
   }
 
@@ -273,18 +277,19 @@
     flex: 1;
     min-width: 0;
     display: grid;
-    line-height: 1.25;
+    line-height: 1.3;
   }
 
   .info strong {
-    font-size: 13px;
+    font-weight: 500;
+    color: var(--bright);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .info span {
-    font-size: 11.5px;
+    font-size: 11px;
     color: var(--faint);
   }
 </style>

@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Meitapo — макет: задачі й конвеєр</title>
+<style>
+  :root {
+    --font: "Inter Variable", "Noto Sans", system-ui, sans-serif;
+    --mono: "JetBrains Mono Variable", "Hack", ui-monospace, monospace;
+    --bg: #13151a; --bg-side: #0e1014; --surface: #1a1d24; --surface-2: #21252e; --hover: #272c37;
+    --border: #2b303c; --border-soft: #22262f; --text: #e9ebf1; --muted: #a0a7b8; --faint: #6c7487;
+    --accent: #6e8bff; --accent-2: #8f5cff; --accent-soft: rgba(110,139,255,.14); --accent-text: #9fb3ff;
+    --ok: #3ddc97; --warn: #f5c04e; --err: #ff7b7b;
+    --gradient: linear-gradient(135deg, var(--accent), var(--accent-2));
+    --radius-sm: 8px; --radius: 12px; --radius-lg: 18px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: 52px 1fr 34px; background: var(--bg);
+         color: var(--text); font: 13.5px/1.45 var(--font); overflow: hidden; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+          background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .chip.accent { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
+  .chip.warn { background: rgba(245,192,78,.12); border-color: transparent; color: var(--warn); }
+  .chip.ok { background: rgba(61,220,151,.12); border-color: transparent; color: var(--ok); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+
+  /* top bar */
+  header { display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--border-soft); background: var(--bg-side); }
+  .logo { width: 24px; height: 24px; border-radius: 7px; background: var(--gradient); display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .project { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 5px 10px; border-radius: var(--radius-sm); }
+  .project:hover { background: var(--hover); }
+  .project small { color: var(--faint); font-weight: 400; font-family: var(--mono); font-size: 11.5px; }
+  .search { flex: 0 1 340px; margin-left: auto; display: flex; align-items: center; gap: 8px; background: var(--surface);
+            border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; color: var(--faint); }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: var(--radius-sm);
+         border: 1px solid var(--border); background: var(--surface); }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--gradient); border: 0; color: #fff; font-weight: 600; }
+  .needs { border-color: rgba(245,192,78,.45); color: var(--warn); font-weight: 600; }
+  .needs b { background: var(--warn); color: #1b1e26; border-radius: 999px; padding: 0 7px; font-size: 12px; }
+
+  main { display: grid; grid-template-columns: 330px 1fr; min-height: 0; position: relative; }
+
+  /* assistant (left) */
+  .assistant { display: flex; flex-direction: column; border-right: 1px solid var(--border-soft); background: var(--bg-side); min-height: 0; }
+  .assistant .head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border-soft); }
+  .avatar { width: 30px; height: 30px; border-radius: 9px; background: var(--gradient); display: grid; place-items: center; font-weight: 700; }
+  .assistant .head .t { font-weight: 600; }
+  .assistant .head .s { color: var(--faint); font-size: 12px; }
+  .msgs { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .bubble { padding: 9px 12px; border-radius: var(--radius); max-width: 92%; }
+  .bubble.user { align-self: flex-end; background: #262c3d; }
+  .bubble.bot { background: var(--surface); border: 1px solid var(--border-soft); }
+  .made { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .made a { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--surface-2);
+            color: var(--text); text-decoration: none; font-size: 12.5px; }
+  .made a span:first-child { color: var(--faint); font-family: var(--mono); font-size: 11.5px; }
+  .composer { margin: 12px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--surface); padding: 10px 12px;
+              box-shadow: 0 0 0 3px var(--accent-soft); }
+  .composer .ph { color: var(--faint); min-height: 40px; }
+  .composer .row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .composer .send { margin-left: auto; width: 32px; height: 32px; border-radius: 9px; border: 0; background: var(--gradient); color: #fff; }
+
+  /* board (middle) */
+  .board { display: grid; grid-template-columns: repeat(5, minmax(180px, 1fr)); gap: 12px; padding: 14px; overflow: auto; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: 10px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--radius-lg);
+         padding: 10px; min-height: 0; }
+  .col h3 { margin: 2px 4px 4px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .col h3 .n { color: var(--faint); font-weight: 400; }
+  .col h3 .who { margin-left: auto; font-weight: 400; color: var(--faint); font-size: 11.5px; }
+  .col .hint { margin: -6px 4px 2px; color: var(--faint); font-size: 11.5px; }
+  .card { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; display: flex;
+          flex-direction: column; gap: 7px; cursor: pointer; }
+  .card:hover { border-color: #3a4152; }
+  .card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .card .title { font-weight: 600; }
+  .card .meta { display: flex; gap: 6px; flex-wrap: wrap; }
+  .card .now { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--code-bg, #0f1116); border-radius: 6px; padding: 4px 7px; }
+  .src { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .stages { display: flex; gap: 4px; }
+  .stages i { flex: 1; height: 4px; border-radius: 2px; background: var(--border); }
+  .stages i.done { background: var(--ok); } .stages i.on { background: var(--accent); } .stages i.wait { background: var(--warn); }
+  .empty { border: 1px dashed var(--border); border-radius: var(--radius); padding: 14px; color: var(--faint); text-align: center; font-size: 12px; }
+  .needsyou { border-color: rgba(245,192,78,.5); }
+
+  /* task detail (right) */
+  .detail { position: absolute; top: 0; right: 0; bottom: 0; width: 400px; border-left: 1px solid var(--border); background: var(--bg-side);
+           display: flex; flex-direction: column; min-height: 0; box-shadow: -24px 0 60px rgba(0,0,0,.5); transform: translateX(105%); transition: transform .2s; }
+  body.open .detail { transform: none; }
+  .detail .close { position: absolute; top: 12px; right: 12px; border: 0; background: none; color: var(--faint); font-size: 18px; }
+  .detail .head { padding: 14px 16px 10px; border-bottom: 1px solid var(--border-soft); }
+  .detail h2 { margin: 6px 0 4px; font-size: 16px; }
+  .detail .body { overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+  .pipe { display: flex; flex-direction: column; gap: 0; }
+  .stage { display: grid; grid-template-columns: 26px 1fr; gap: 10px; }
+  .stage .rail { display: flex; flex-direction: column; align-items: center; }
+  .stage .rail b { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; border: 2px solid var(--border); color: var(--faint); background: var(--bg-side); }
+  .stage .rail span { flex: 1; width: 2px; background: var(--border); margin: 2px 0; }
+  .stage.done .rail b { border-color: var(--ok); color: var(--ok); }
+  .stage.on .rail b { border-color: var(--accent); color: var(--accent-text); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .stage.wait .rail b { border-color: var(--warn); color: var(--warn); }
+  .stage .c { padding-bottom: 14px; }
+  .stage .c .t { font-weight: 600; display: flex; gap: 8px; align-items: center; }
+  .stage .c .d { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .stage .c pre { margin: 6px 0 0; font: 11.5px/1.5 var(--mono); background: #0f1116; border-radius: 8px; padding: 7px 9px; color: var(--muted); white-space: pre-wrap; }
+  .approve { border: 1px solid rgba(245,192,78,.45); background: rgba(245,192,78,.06); border-radius: var(--radius); padding: 10px 12px; }
+  .approve .t { font-weight: 600; color: var(--warn); }
+  .approve .row { display: flex; gap: 8px; margin-top: 8px; }
+  .diff { font: 11.5px/1.55 var(--mono); background: #0f1116; border-radius: 8px; padding: 7px 9px; margin-top: 8px; }
+  .diff .a { color: var(--ok); } .diff .r { color: var(--err); }
+
+  /* device strip (bottom) */
+  footer { display: flex; align-items: center; gap: 16px; padding: 0 16px; border-top: 1px solid var(--border-soft); background: var(--bg-side);
+           color: var(--faint); font-size: 12px; }
+  .meter { display: inline-flex; align-items: center; gap: 6px; }
+  .meter i { width: 70px; height: 5px; border-radius: 3px; background: var(--border); position: relative; overflow: hidden; }
+  .meter i::after { content: ""; position: absolute; inset: 0; width: var(--v); background: var(--accent); }
+  footer .right { margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">M</div>
+  <div class="project">shop-api <small>~/projects/shop-api</small> ▾</div>
+  <span class="chip"><span class="dot" style="color:var(--ok)"></span>GitHub · 3 issues</span>
+  <span class="chip"><span class="dot" style="color:var(--accent)"></span>Jira · SHOP</span>
+  <div class="search">⌕ Знайти задачу</div>
+  <button class="btn primary">＋ Задача</button>
+  <button class="btn needs">Потрібні ви <b>2</b></button>
+</header>
+
+<main>
+  <!-- left: the conversation with the main model -->
+  <section class="assistant">
+    <div class="head">
+      <div class="avatar">M</div>
+      <div><div class="t">Помічник</div><div class="s">Gemma 4 12B · відеокарта · 24 ток/с (виміряно)</div></div>
+    </div>
+    <div class="msgs">
+      <div class="bubble user">Повернення мають витримувати повтори: додай ключі ідемпотентності й повтори вебхуків з паузою.</div>
+      <div class="bubble bot">Розбив на три задачі й поставив у чергу. Перша вже виконується; кожну зміну файлу покажу вам на схвалення.
+        <div class="made">
+          <a href="#"><span>#14</span> Ключі ідемпотентності для /refunds</a>
+          <a href="#"><span>#15</span> Повтори вебхуків з наростаючою паузою</a>
+          <a href="#"><span>#16</span> Тести на повторні запити</a>
+        </div>
+      </div>
+      <div class="bubble user">А що з issue #9 з GitHub?</div>
+      <div class="bubble bot">Узяв його в роботу як задачу #17: «Падає /health без бази». Вона в черзі після #16.</div>
+    </div>
+    <div class="composer">
+      <div class="ph">Напишіть, що треба зробити, своїми словами…</div>
+      <div class="row"><span class="chip">📎 Файл</span><span class="chip">↗ Issue / задача Jira</span><button class="send">➤</button></div>
+    </div>
+  </section>
+
+  <!-- middle: the pipeline as a board -->
+  <section class="board">
+    <div class="col">
+      <h3>Черга <span class="n">2</span></h3>
+      <div class="hint">По одній задачі за раз: пристрій не перевантажено</div>
+      <div class="card"><div class="title">Тести на повторні запити</div><div class="meta"><span class="src">#16 · чат</span></div>
+        <div class="stages"><i></i><i></i><i></i><i></i></div></div>
+      <div class="card"><div class="title">Падає /health без бази</div><div class="meta"><span class="src">#17 · GitHub issue #9</span></div>
+        <div class="stages"><i></i><i></i><i></i><i></i></div></div>
+    </div>
+    <div class="col">
+      <h3>Виконує <span class="n">1</span><span class="who">модель + інструменти</span></h3>
+      <div class="card selected" onclick="document.body.classList.add('open')"><div class="title">Ключі ідемпотентності для /refunds</div>
+        <div class="meta"><span class="src">#14 · чат</span><span class="chip warn">схваліть зміну</span></div>
+        <div class="now">edit_file app/refunds.py</div>
+        <div class="stages"><i class="on"></i><i></i><i></i><i></i></div></div>
+    </div>
+    <div class="col">
+      <h3>Перевірка <span class="n">1</span><span class="who">без моделі</span></h3>
+      <div class="hint">Тести й запуск програми ззовні</div>
+      <div class="card"><div class="title">Повтори вебхуків з паузою</div><div class="meta"><span class="src">#15 · чат</span></div>
+        <div class="now">pytest -q · 41 passed, 1 failed</div>
+        <div class="stages"><i class="done"></i><i class="on"></i><i></i><i></i></div></div>
+    </div>
+    <div class="col">
+      <h3>Наглядач <span class="n">1</span><span class="who">інша модель</span></h3>
+      <div class="hint">Читає зміни й результати, шукає помилки</div>
+      <div class="card needsyou"><div class="title">Ліміт запитів для /login</div>
+        <div class="meta"><span class="src">#12 · Jira SHOP-31</span><span class="chip warn">питання до вас</span></div>
+        <div class="stages"><i class="done"></i><i class="done"></i><i class="wait"></i><i></i></div></div>
+    </div>
+    <div class="col">
+      <h3>Готово <span class="n">2</span></h3>
+      <div class="card"><div class="title">Пагінація в /orders</div><div class="meta"><span class="src">#11 · GitHub #7</span><span class="chip ok">PR #22</span></div>
+        <div class="stages"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div></div>
+      <div class="card"><div class="title">README: як запустити</div><div class="meta"><span class="src">#10 · чат</span><span class="chip ok">3 файли</span></div>
+        <div class="stages"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i></div></div>
+    </div>
+  </section>
+
+  <!-- right: the selected task, stage by stage -->
+  <aside class="detail">
+    <div class="head"><button class="close" onclick="document.body.classList.remove('open')">✕</button>
+      <span class="src">#14 · з чату · 2 хв</span>
+      <h2>Ключі ідемпотентності для /refunds</h2>
+      <span class="chip accent"><span class="dot"></span>Виконує · крок 4</span>
+    </div>
+    <div class="body">
+      <div class="approve">
+        <div class="t">Потрібні ви: зміна у файлі</div>
+        <div class="diff">app/refunds.py<br><span class="r">- def create_refund(order_id, amount):</span><br><span class="a">+ def create_refund(order_id, amount, key):</span><br><span class="a">+     if seen := store.get(key): return seen</span></div>
+        <div class="row"><button class="btn primary">Схвалити</button><button class="btn">Відхилити</button><button class="btn">Схвалювати все в задачі</button></div>
+      </div>
+      <div class="pipe">
+        <div class="stage on"><div class="rail"><b>1</b><span></span></div><div class="c">
+          <div class="t">Виконавець <span class="chip">Gemma 4 12B</span></div>
+          <div class="d">Прочитав app/refunds.py і models.py, пише зміну</div>
+          <pre>read_file app/refunds.py      ✓
+search_files "refund" app/    ✓ 6
+edit_file app/refunds.py      … чекає</pre></div></div>
+        <div class="stage"><div class="rail"><b>2</b><span></span></div><div class="c">
+          <div class="t">Перевірка</div><div class="d">pytest, потім запуск API і запит до /refunds двічі з одним ключем</div></div></div>
+        <div class="stage"><div class="rail"><b>3</b><span></span></div><div class="c">
+          <div class="t">Наглядач <span class="chip">Qwen3 4B</span></div><div class="d">Інша модель читає зміни й результати перевірки. На слабкому пристрої — та сама модель, після виконавця</div></div></div>
+        <div class="stage"><div class="rail"><b>✓</b></div><div class="c">
+          <div class="t">Результат</div><div class="d">Звіт, зміни з кнопкою «скасувати», за бажанням — PR на GitHub і коментар у Jira</div></div></div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <span class="meter">Відеокарта <i style="--v:88%"></i> 7.1 / 8 ГБ</span>
+  <span class="meter">Пам'ять <i style="--v:42%"></i> 6.6 / 16 ГБ</span>
+  <span>Одна модель у пам'яті; наглядач запуститься після виконавця</span>
+  <span class="right">Усе працює на цьому комп'ютері · офлайн</span>
+</footer>
+<script>if (location.hash === '#open') document.body.classList.add('open');
+document.querySelectorAll('.card').forEach(c => c.addEventListener('click', () => document.body.classList.add('open')));</script>
+</body>
+</html>

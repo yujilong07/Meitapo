@@ -154,13 +154,15 @@
     padding: 26px 28px 40px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 16px;
   }
 
   header {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 18px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--rule);
   }
 
   header > div:first-child {
@@ -170,161 +172,164 @@
 
   h1 {
     margin: 0;
-    font-size: 20px;
-    font-family: var(--mono);
+    font-size: 17px;
+    font-weight: 500;
+    color: var(--bright);
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   header p {
-    margin: 2px 0 0;
-    color: var(--muted);
-    font-size: 13px;
+    margin: 4px 0 0;
+    color: var(--dim);
+    font-size: 12px;
   }
 
   .progress {
     display: grid;
     gap: 6px;
-    font-size: 12px;
-    color: var(--muted);
+    font-size: 11.5px;
+    color: var(--dim);
     min-width: 180px;
   }
 
   .bar {
-    height: 6px;
-    border-radius: 3px;
-    background: var(--border);
+    height: 3px;
+    background: var(--rule-2);
     overflow: hidden;
   }
 
   .bar span {
     display: block;
     height: 100%;
-    background: var(--gradient);
-    transition: width 0.3s;
+    background: var(--acid);
+    transition: width var(--t-slow) var(--ease);
   }
 
   section {
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius);
-    background: var(--surface);
-    overflow: hidden;
+    border: 1px solid var(--rule);
+    background: var(--panel);
+    animation: rise var(--t-slow) var(--ease) both;
   }
 
   .overview {
     padding: 14px 16px;
-    border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+    border-top: 1px solid var(--acid);
   }
 
   h2 {
-    margin: 0 0 8px;
-    font-size: 14px;
+    margin: 0 0 10px;
+    font-size: 10.5px;
+    font-weight: 400;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--faint);
   }
 
   .file.muted {
-    opacity: 0.6;
+    opacity: 0.55;
   }
 
   .file-head {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     padding: 10px 14px;
-    border-bottom: 1px solid var(--border-soft);
+    border-bottom: 1px solid var(--rule);
   }
 
   .path {
     flex: 1;
     min-width: 0;
-    font-family: var(--mono);
-    font-size: 13px;
-    font-weight: 600;
+    color: var(--bright);
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .counts {
-    font-family: var(--mono);
-    font-size: 12px;
+    font-size: 11.5px;
   }
 
   .add {
-    color: var(--ok);
+    color: var(--acid-text);
   }
 
   .del {
-    color: var(--err);
+    color: var(--red);
   }
 
   .state {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
-    color: var(--muted);
+    font-size: 11.5px;
+    color: var(--dim);
   }
 
   .summary {
     margin: 0;
     padding: 10px 14px;
+    font-family: var(--font);
     color: var(--text);
   }
 
   .finding {
-    margin: 0 14px 10px;
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg);
-    border-left: 3px solid var(--faint);
+    margin: 0 14px 12px;
+    padding: 4px 0 4px 14px;
+    border-left: 1px solid var(--faint);
   }
 
   .sev-bug,
   .sev-security {
-    border-left-color: var(--err);
+    border-left-color: var(--red);
   }
 
   .sev-performance {
-    border-left-color: var(--warn);
+    border-left-color: var(--amber);
   }
 
   .sev-suggestion {
-    border-left-color: var(--accent);
+    border-left-color: var(--acid);
   }
 
   .finding-head {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
   }
 
+  .finding-head strong {
+    font-family: var(--font);
+    font-weight: 500;
+    color: var(--bright);
+  }
+
   .badge {
-    padding: 0 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    background: var(--surface-2);
-    color: var(--muted);
+    font-size: 10px;
+    letter-spacing: 0.14em;
     text-transform: uppercase;
-    letter-spacing: 0.3px;
+    color: var(--dim);
   }
 
   .sev-bug .badge,
   .sev-security .badge {
-    background: var(--err-soft);
-    color: var(--err);
+    color: var(--red);
+  }
+
+  .sev-performance .badge {
+    color: var(--amber);
   }
 
   .where {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--faint);
-    font-family: var(--mono);
   }
 
   .explanation {
     margin-top: 6px;
     font-size: 13.5px;
-    color: var(--muted);
+    color: var(--dim);
   }
 
   .suggested {
@@ -335,15 +340,15 @@
   }
 
   .suggested > span {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--muted);
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--faint);
   }
 
   .suggested :global(pre),
   .fix :global(pre) {
     width: 100%;
-    border-radius: var(--radius-sm);
   }
 
   .fix {
@@ -354,7 +359,7 @@
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     margin-top: 8px;
   }
 
@@ -363,12 +368,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 13px;
+    font-size: 12px;
     color: var(--faint);
   }
 
   .label.ok {
-    color: var(--ok);
+    color: var(--acid-text);
   }
 
   .toggle {
@@ -377,14 +382,22 @@
     gap: 6px;
     width: 100%;
     padding: 8px 14px;
-    font-size: 12.5px;
-    color: var(--muted);
-    border-top: 1px solid var(--border-soft);
+    font-size: 11.5px;
+    color: var(--dim);
+    border-top: 1px solid var(--rule);
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+
+  .toggle:hover {
+    background: var(--hover);
+    color: var(--bright);
   }
 
   .chevron {
     display: inline-flex;
-    transition: transform 0.15s;
+    transition: transform var(--t) var(--ease);
   }
 
   .chevron.open {
@@ -396,10 +409,9 @@
     gap: 8px;
     align-items: flex-start;
     margin: 0 14px 10px;
-    padding: 9px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--err-soft);
-    color: var(--err);
-    font-size: 13px;
+    padding: 2px 0 2px 12px;
+    border-left: 1px solid var(--red);
+    color: var(--red);
+    font-size: 12.5px;
   }
 </style>

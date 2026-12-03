@@ -4,7 +4,6 @@
   import Cpu from "@lucide/svelte/icons/cpu";
   import Download from "@lucide/svelte/icons/download";
   import HardDrive from "@lucide/svelte/icons/hard-drive";
-  import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import X from "@lucide/svelte/icons/x";
   import { bytes, memory, speed, tokens } from "../lib/format";
@@ -107,7 +106,7 @@
       <button class="icon-btn close" title={t("setup.close")} onclick={onClose}><X size={17} /></button>
     {/if}
     <header>
-      <img src="./icon.svg" alt="" />
+      <span class="cap">MEITAPO</span>
       <div>
         <h2 id="setup-title">{dismissible ? t("setup.change.title") : t("setup.title")}</h2>
         <p>{dismissible ? t("setup.change.subtitle") : t("setup.subtitle")}</p>
@@ -115,7 +114,7 @@
     </header>
 
     {#if runtime.phase === "detecting"}
-      <div class="center"><LoaderCircle class="spin" size={28} /><p>{t("setup.detecting")}</p></div>
+      <div class="center"><span class="sweep" aria-hidden="true"><span></span></span><p>{t("setup.detecting")}</p></div>
     {:else if runtime.phase === "installing"}
       {@const p = runtime.progress}
       <div class="progress-block">
@@ -130,9 +129,9 @@
         </div>
       </div>
     {:else if runtime.phase === "loading"}
-      <div class="center"><LoaderCircle class="spin" size={28} /><p>{t("setup.loading")}</p></div>
+      <div class="center"><span class="sweep" aria-hidden="true"><span></span></span><p>{t("setup.loading")}</p></div>
     {:else if runtime.phase === "measuring"}
-      <div class="center"><LoaderCircle class="spin" size={28} /><p>{t("setup.measuring")}</p></div>
+      <div class="center"><span class="sweep" aria-hidden="true"><span></span></span><p>{t("setup.measuring")}</p></div>
     {:else if runtime.phase === "error"}
       <div class="error">
         <div class="error-title"><CircleAlert size={18} /> {t("setup.error")}</div>
@@ -242,74 +241,72 @@
     display: grid;
     place-items: center;
     padding: 24px;
-    background: color-mix(in srgb, var(--bg) 70%, transparent);
-    backdrop-filter: blur(6px);
+    background: color-mix(in srgb, var(--void) 84%, transparent);
     z-index: 20;
+    animation: fade var(--t) var(--ease) both;
   }
 
   .card {
     position: relative;
-    width: min(640px, 100%);
+    width: min(680px, 100%);
     max-height: 100%;
     overflow-y: auto;
-    padding: 28px;
-    border-radius: 20px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow);
+    padding: 26px 28px 24px;
+    background: var(--panel);
+    border: 1px solid var(--rule-2);
+    border-top: 1px solid var(--acid);
+    animation: rise var(--t-slow) var(--ease) both;
   }
 
   .close {
     position: absolute;
-    top: 14px;
-    right: 14px;
+    top: 12px;
+    right: 12px;
   }
 
   header {
-    display: flex;
-    gap: 16px;
-    align-items: center;
+    display: grid;
+    gap: 8px;
     margin-bottom: 22px;
-  }
-
-  header img {
-    width: 48px;
-    height: 48px;
   }
 
   h2 {
     margin: 0;
-    font-size: 20px;
-    letter-spacing: -0.2px;
+    font: 300 24px/1.25 var(--font);
+    letter-spacing: -0.01em;
+    color: var(--bright);
   }
 
   header p {
-    margin: 2px 0 0;
-    color: var(--muted);
-    font-size: 13.5px;
+    margin: 4px 0 0;
+    color: var(--dim);
   }
 
   .facts {
     display: grid;
-    gap: 8px;
-    margin: 0 0 22px;
-    padding: 14px 16px;
-    border-radius: var(--radius);
-    background: var(--surface-2);
+    margin: 0 0 24px;
+    border-top: 1px solid var(--rule);
   }
 
   .facts div {
     display: grid;
     grid-template-columns: 190px 1fr;
     gap: 12px;
-    font-size: 13px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .facts .engine-note {
+    border-bottom: 0;
+    padding-top: 0;
+    color: var(--dim);
   }
 
   dt {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    color: var(--muted);
+    color: var(--faint);
   }
 
   dd {
@@ -326,11 +323,14 @@
     grid-template-columns: auto 1fr;
     gap: 8px 10px;
     align-items: start;
-    margin: 0 0 14px;
-    padding: 12px 14px;
-    border-radius: var(--radius);
-    background: color-mix(in srgb, var(--warn) 12%, transparent);
-    font-size: 13px;
+    margin: 0 0 18px;
+    padding: 4px 0 4px 14px;
+    border-left: 1px solid var(--amber);
+    color: var(--text);
+  }
+
+  .substitute :global(svg) {
+    color: var(--amber);
   }
 
   .substitute .btn {
@@ -340,56 +340,74 @@
 
   h3 {
     margin: 0 0 10px;
-    font-size: 14px;
+    font-size: 10.5px;
+    font-weight: 400;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--faint);
   }
 
   .choices {
     display: grid;
-    gap: 8px;
+    border-top: 1px solid var(--rule);
   }
 
   .choice {
     display: flex;
-    gap: 12px;
+    gap: 14px;
     align-items: flex-start;
-    padding: 12px 14px;
-    border-radius: var(--radius);
-    border: 1px solid var(--border);
+    padding: 12px 12px 12px 10px;
+    border-bottom: 1px solid var(--rule);
     text-align: left;
+    box-shadow: inset 0 0 0 transparent;
     transition:
-      border-color 0.15s,
-      background 0.15s;
+      background var(--t-fast) var(--ease),
+      box-shadow var(--t) var(--ease);
   }
 
   .choice:hover:not(:disabled) {
-    background: var(--surface-2);
+    background: var(--hover);
   }
 
   .choice:disabled {
-    opacity: 0.55;
+    opacity: 0.5;
     cursor: not-allowed;
   }
 
   .nofit {
-    color: var(--warn);
+    color: var(--amber);
   }
 
   .choice.selected {
-    border-color: var(--accent);
-    background: var(--accent-soft);
+    background: var(--raise);
+    box-shadow: inset 2px 0 0 var(--acid);
   }
 
   .radio {
     flex: none;
-    width: 16px;
-    height: 16px;
-    margin-top: 2px;
-    border-radius: 50%;
-    border: 2px solid var(--border);
+    position: relative;
+    width: 11px;
+    height: 11px;
+    margin-top: 4px;
+    border: 1px solid var(--dim);
+    transition: border-color var(--t-fast) var(--ease);
+  }
+
+  .radio::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    background: var(--acid);
+    transform: scale(0);
+    transition: transform var(--t) var(--ease);
   }
 
   .selected .radio {
-    border: 5px solid var(--accent);
+    border-color: var(--acid);
+  }
+
+  .selected .radio::after {
+    transform: scale(1);
   }
 
   .choice-main {
@@ -398,44 +416,46 @@
   }
 
   .choice-name {
-    font-weight: 600;
+    font-family: var(--font);
+    font-size: 14px;
+    color: var(--bright);
   }
 
   .quant {
     font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
+    font-size: 11.5px;
+    color: var(--dim);
   }
 
   .tag {
     display: inline-block;
-    margin-left: 6px;
-    padding: 0 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    background: var(--surface-2);
-    color: var(--muted);
-    vertical-align: 1px;
+    margin-left: 8px;
+    padding: 0 6px;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    border: 1px solid var(--rule-2);
+    color: var(--dim);
+    vertical-align: 2px;
   }
 
   .tag.accent {
-    background: var(--gradient);
-    color: var(--on-accent);
+    border-color: var(--acid);
+    color: var(--acid-text);
   }
 
   .choice-facts {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px;
-    font-size: 12.5px;
-    color: var(--muted);
+    gap: 16px;
+    font-size: 11.5px;
+    color: var(--dim);
   }
 
   .hint {
     margin: 10px 2px 0;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--faint);
   }
 
@@ -448,9 +468,27 @@
   .center {
     display: grid;
     justify-items: center;
-    gap: 12px;
-    padding: 30px 0 10px;
-    color: var(--muted);
+    gap: 16px;
+    padding: 34px 0 14px;
+    color: var(--dim);
+  }
+
+  /* an indeterminate line while something without a known length runs */
+  .sweep {
+    position: relative;
+    display: block;
+    width: 160px;
+    height: 1px;
+    background: var(--rule-2);
+    overflow: hidden;
+  }
+
+  .sweep span {
+    position: absolute;
+    inset: 0;
+    width: 33%;
+    background: var(--acid);
+    animation: sweep 1.3s var(--ease) infinite;
   }
 
   .progress-block {
@@ -461,38 +499,40 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-weight: 600;
-    margin-bottom: 12px;
+    margin-bottom: 14px;
+    color: var(--bright);
   }
 
   .bar {
-    height: 8px;
-    border-radius: 4px;
-    background: var(--surface-2);
+    height: 3px;
+    background: var(--rule-2);
     overflow: hidden;
   }
 
   .bar span {
     display: block;
     height: 100%;
-    background: var(--gradient);
-    transition: width 0.25s;
+    background: var(--acid);
+    transition: width var(--t-slow) var(--ease);
   }
 
   .progress-meta {
     display: flex;
     justify-content: space-between;
     margin-top: 8px;
-    font-size: 12.5px;
-    color: var(--muted);
+    font-size: 11.5px;
+    color: var(--dim);
   }
 
   .error-title {
     display: flex;
     align-items: center;
     gap: 8px;
-    color: var(--err);
-    font-weight: 600;
+    color: var(--red);
+  }
+
+  .error p {
+    font-family: var(--font);
   }
 
   .error pre {
@@ -500,8 +540,8 @@
     padding: 12px;
     max-height: 220px;
     overflow: auto;
-    border-radius: var(--radius-sm);
-    background: var(--code-bg);
+    background: var(--void);
+    border: 1px solid var(--rule);
     font-family: var(--mono);
     font-size: 12px;
     white-space: pre-wrap;

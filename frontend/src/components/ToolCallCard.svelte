@@ -80,7 +80,7 @@
 
 <div class="call status-{call.status}">
   <button class="head" onclick={() => (open = !open)} disabled={!expandable}>
-    <span class="icon"><Icon size={14} /></span>
+    <span class="icon"><Icon size={13} /></span>
     <span class="what">{toolText(call.name)}</span>
     <span class="subject">{subject}</span>
     {#if call.change}
@@ -184,29 +184,35 @@
 
 <style>
   .call {
-    margin: 8px 0;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius);
-    background: var(--surface);
-    overflow: hidden;
+    margin: 10px 0;
+    border: 1px solid var(--rule);
+    background: var(--panel);
+    animation: rise var(--t) var(--ease) both;
+    transition: border-color var(--t) var(--ease);
   }
 
   .call.status-awaiting {
-    border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+    border-color: var(--acid);
+    box-shadow: inset 2px 0 0 var(--acid);
   }
 
   .call.status-error {
-    border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+    border-color: color-mix(in srgb, var(--red) 55%, var(--rule));
   }
 
   .head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     width: 100%;
     padding: 7px 12px;
     text-align: left;
-    font-size: 13px;
+    font-size: 12px;
+    transition: background var(--t-fast) var(--ease);
+  }
+
+  .head:not(:disabled):hover {
+    background: var(--hover);
   }
 
   .head:disabled {
@@ -215,11 +221,16 @@
 
   .icon {
     display: inline-flex;
-    color: var(--accent-text);
+    color: var(--dim);
+  }
+
+  .status-running .icon,
+  .status-awaiting .icon {
+    color: var(--acid-text);
   }
 
   .what {
-    font-weight: 600;
+    color: var(--text);
     white-space: nowrap;
   }
 
@@ -229,30 +240,25 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--muted);
+    color: var(--dim);
   }
 
   .counts {
     display: inline-flex;
-    gap: 6px;
-    font-family: var(--mono);
-    font-size: 12px;
+    gap: 8px;
   }
 
   .counts em {
     font-style: normal;
-    color: var(--muted);
-    font-family: var(--font);
+    color: var(--dim);
   }
 
   .add {
-    color: var(--ok);
+    color: var(--acid-text);
   }
 
   .del {
-    color: var(--err);
+    color: var(--red);
   }
 
   .state {
@@ -260,13 +266,17 @@
     color: var(--faint);
   }
 
+  .status-running .state {
+    color: var(--acid-text);
+  }
+
   .status-error .state {
-    color: var(--err);
+    color: var(--red);
   }
 
   .chevron {
     display: inline-flex;
-    transition: transform 0.15s;
+    transition: transform var(--t) var(--ease);
   }
 
   .chevron.open {
@@ -278,15 +288,16 @@
     align-items: center;
     gap: 10px;
     padding: 10px 12px;
-    border-top: 1px solid var(--border-soft);
+    border-top: 1px solid var(--rule);
+    font-family: var(--font);
     font-size: 13.5px;
-    color: var(--muted);
+    color: var(--dim);
   }
 
   .access code {
     font-family: var(--mono);
-    font-size: 12.5px;
-    color: var(--text);
+    font-size: 12px;
+    color: var(--bright);
   }
 
   pre {
@@ -295,15 +306,17 @@
     max-height: 320px;
     overflow: auto;
     font-family: var(--mono);
-    font-size: 12.5px;
-    line-height: 1.55;
-    background: var(--code-bg);
-    border-top: 1px solid var(--border-soft);
+    font-size: 12px;
+    line-height: 1.6;
+    background: var(--void);
+    border-top: 1px solid var(--rule);
     white-space: pre;
+    animation: fade var(--t) var(--ease) both;
   }
 
   .command {
     white-space: pre-wrap;
+    color: var(--bright);
   }
 
   .prompt {
@@ -312,42 +325,48 @@
 
   .output {
     white-space: pre-wrap;
-    color: var(--muted);
+    color: var(--dim);
   }
 
   .diff span {
     display: block;
-    padding: 0 6px;
-    margin: 0 -6px;
+    padding: 0 12px;
+    margin: 0 -12px;
+    color: var(--dim);
   }
 
   .diff .add {
-    background: color-mix(in srgb, var(--ok) 13%, transparent);
+    color: var(--text);
+    background: color-mix(in srgb, var(--acid) 7%, transparent);
+    box-shadow: inset 1px 0 0 var(--acid);
   }
 
   .diff .del {
-    background: color-mix(in srgb, var(--err) 12%, transparent);
+    color: var(--dim);
+    background: color-mix(in srgb, var(--red) 7%, transparent);
+    box-shadow: inset 1px 0 0 var(--red);
   }
 
   .diff .hunk {
-    color: var(--accent-text);
-    opacity: 0.8;
+    color: var(--faint);
   }
 
   .actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
-    padding: 8px 10px;
-    border-top: 1px solid var(--border-soft);
-    font-size: 13px;
+    gap: 10px;
+    padding: 8px 10px 8px 12px;
+    border-top: 1px solid var(--rule);
+    font-size: 12px;
   }
 
   .ask {
     margin-right: auto;
-    color: var(--warn);
-    font-weight: 600;
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--acid-text);
   }
 
   .label {
@@ -359,16 +378,10 @@
   }
 
   .label.ok {
-    color: var(--ok);
+    color: var(--acid-text);
   }
 
   .label.warn {
-    color: var(--warn);
-  }
-
-  :global(.btn.small) {
-    padding: 6px 12px;
-    font-size: 13px;
-    border-radius: 9px;
+    color: var(--amber);
   }
 </style>

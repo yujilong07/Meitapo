@@ -53,18 +53,17 @@
 
 <style>
   section {
-    padding: 8px 0 4px;
-    border-top: 1px solid var(--border-soft);
+    padding: 10px 0 8px;
+    border-top: 1px solid var(--rule);
   }
 
   .title {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 4px 4px 10px;
-    font-size: 11.5px;
-    font-weight: 600;
-    letter-spacing: 0.4px;
+    padding: 0 10px 4px 18px;
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
     color: var(--faint);
   }
@@ -73,31 +72,34 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 10px;
-    font-size: 12.5px;
-    color: var(--muted);
+    padding: 2px 18px;
+    color: var(--dim);
   }
 
   form {
     display: flex;
     gap: 4px;
-    padding: 4px 4px 0 10px;
+    padding: 4px 10px 0 18px;
   }
 
   input {
     flex: 1;
     min-width: 0;
     padding: 4px 8px;
-    font-size: 12.5px;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius-sm);
-    background: var(--surface);
+    border: 1px solid var(--rule-2);
+    background: var(--void);
     color: var(--text);
+    outline: none;
+    transition: border-color var(--t-fast) var(--ease);
+  }
+
+  input:focus {
+    border-color: var(--acid);
   }
 
   .hint {
-    margin: 4px 4px 0 10px;
-    font-size: 11.5px;
+    margin: 4px 10px 0 18px;
+    font-size: 11px;
     color: var(--faint);
   }
 </style>

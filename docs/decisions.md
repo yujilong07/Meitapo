@@ -218,3 +218,27 @@ which layers use the window (`attention.sliding_window_pattern`); a windowed lay
 holds its window plus one batch (llama.cpp's n_swa + n_ubatch). Speed estimates read
 the window only. Headers that give a window but no pattern (llama.cpp hardcodes some
 per architecture) still count every layer in full: an over-estimate, never a guess.
+
+## 19. The interface: a strict, quiet look with one accent (2026-12-03)
+
+The owner chose the look from mockups in `docs/design/`: `hybrid-mockup.html` (the
+task board to come: the conversation on the left, columns for the pipeline stages,
+details in a drawer) and `settings-mockup.html` (settings: search, sections, one line
+on what each changes, "auto" shows the value chosen). Rejected on the way: a copy of an
+existing agent board's look (too close to someone else's product) and a "metro line"
+layout (looked machine-generated).
+
+The rules, kept as tokens in `frontend/src/app.css`:
+- near-black panels split by 1px hairlines; no rounded corners, shadows, gradients,
+  glow, background patterns or emoji;
+- one acid accent (`--acid`), only for what runs now or wants the user (the selected
+  item, the action button, a pending approval, the streaming caret); amber warns, red
+  fails;
+- mono type for the interface, sans for prose (the model's and the user's words);
+- a chamfered corner marks an action button; status is a small square;
+- motion is short and plain (120–260 ms, one easing curve): new things rise a few
+  pixels and fade in, a block caret blinks while the model writes, a running status
+  square pulses, an indeterminate line sweeps. `prefers-reduced-motion` turns it off.
+Light follows the system setting with the same rules (the accent darkens where it is
+text). The first step restyles the screens that exist; the board, the drawer and the
+settings screen come with tasks in the core.
