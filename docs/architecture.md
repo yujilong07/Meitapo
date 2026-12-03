@@ -65,7 +65,10 @@ can tell when a restart is due (`POST /api/runtime/restart`, refused while a tas
    wait as `queued` and join their chat only when they start. A running task's stage
    is `running`, `checking` (the app runs and debugs the work) or `waiting` (a request
    waits for the user; the queue waits too); it ends `done` (answered, asked, reported)
-   or `stopped`. The UI gets every change as a `tasks` event.
+   or `stopped`. The UI gets every change as a `tasks` event. A task also says which
+   tool call runs now (`step`), how many it made, the stage it waits in (`waiting_in`)
+   and whether the app checked the work (`checked`): the board (`Board.svelte`) puts
+   each task in the column of its stage and opens its part of the chat in a drawer.
 2. `_turn` decides who leads (see [agent-loop.md](agent-loop.md)): a guided build,
    an app-led repair, or the free loop of one tool call per step.
 3. Every tool call that touches the user (reads outside trusted folders, writes,

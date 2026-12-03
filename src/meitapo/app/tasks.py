@@ -15,6 +15,7 @@ last, capped at MAX_KEPT.
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from pathlib import Path
@@ -29,8 +30,32 @@ MAX_KEPT = 300  # finished tasks kept for the board; the chats keep everything e
 TITLE_LENGTH = 60
 
 
+SUBJECT_LENGTH = 80
+
+
 def _now() -> float:
     return time.time()
+
+
+class Step(BaseModel):
+    """What a running task does now, for its card: a tool and what it works on."""
+
+    tool: str
+    subject: str = ""  # a path, a command, a query or an address: data, never a sentence
+
+    @classmethod
+    def of(cls, tool: str, arguments: str) -> Step:
+        try:
+            args = json.loads(arguments or "{}")
+        except ValueError:
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        subject = next((str(args[k]) for k in ("command", "query", "url", "path", "pattern") if args.get(k)), "")
+        subject = " ".join(subject.split())
+        if len(subject) > SUBJECT_LENGTH:
+            subject = subject[: SUBJECT_LENGTH - 1] + "…"
+        return cls(tool=tool, subject=subject)
 
 
 class Task(BaseModel):
@@ -41,6 +66,11 @@ class Task(BaseModel):
     message_id: str = ""  # that message in the chat, once started
     thinking: bool = False
     stage: Stage = "queued"
+    # While `waiting`: the stage it waits in (the board keeps the card in that column).
+    waiting_in: Literal["running", "checking"] | None = None
+    checked: bool = False  # the app checked the work (ran it, its tests) on the way
+    step: Step | None = None  # the tool call running now
+    steps: int = 0  # tool calls made so far
     outcome: Outcome = ""
     created: float = Field(default_factory=_now)
     started: float | None = None
@@ -79,7 +109,7 @@ class TaskStore:
         for task in data.tasks:
             if task.active:
                 # The app closed while it waited or ran: never restarted behind the user's back.
-                task.stage, task.outcome = "stopped", "interrupted"
+                task.stage, task.outcome, task.waiting_in, task.step = "stopped", "interrupted", None, None
                 task.finished = task.finished or _now()
         self.tasks = data.tasks
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import Board from "./components/Board.svelte";
   import ChatView from "./components/ChatView.svelte";
   import NewReview from "./components/NewReview.svelte";
   import ReviewView from "./components/ReviewView.svelte";
@@ -11,7 +12,7 @@
   import { app, start } from "./lib/store.svelte";
 
   let pickingModel = $state(false);
-  let before: "chats" | "reviews" = "chats"; // where "back" from the settings returns
+  let before: "chats" | "board" | "reviews" = "chats"; // where "back" from the settings returns
   const openSettings = () => {
     if (app.mode !== "settings") before = app.mode;
     app.mode = "settings";
@@ -41,6 +42,8 @@
       <main class:scroll={app.mode === "reviews"}>
         {#if app.mode === "reviews"}
           {#if app.review}<ReviewView />{:else}<NewReview />{/if}
+        {:else if app.mode === "board"}
+          <Board />
         {:else}
           <ChatView />
         {/if}

@@ -15,7 +15,7 @@ from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
-from meitapo.app.tasks import Task, TaskList, TaskStore
+from meitapo.app.tasks import Step, Task, TaskList, TaskStore
 
 
 class RecordingBus(EventBus):
@@ -175,6 +175,20 @@ def test_a_task_waits_for_the_user_and_its_check_is_its_own_stage(tmp_path: Path
     assert stages[0] == "queued" and stages[-1] == "done"
     assert "checking" in stages and "waiting" in stages
     assert stages.index("checking") < stages.index("waiting")  # the trial run waits for approval inside the check
+    # The card stays in the column it waits in, and says what runs now.
+    seen = [e["tasks"][-1] for e in bus.events if e["type"] == "tasks" and e["tasks"]]
+    assert {t["waiting_in"] for t in seen if t["stage"] == "waiting"} >= {"checking"}
+    assert all(t["waiting_in"] is None for t in seen if t["stage"] != "waiting")
+    assert any(t["step"] and t["step"]["tool"] == "trial_run" for t in seen)
+    assert task.checked and task.steps >= 2 and task.step is None  # finished: nothing runs now
+
+
+def test_a_step_says_what_it_works_on_in_a_line():
+    assert Step.of("run_command", '{"command": "pytest  -q\\n tests"}').subject == "pytest -q tests"
+    assert Step.of("read_file", '{"path": "app/main.py"}').subject == "app/main.py"
+    assert Step.of("web_search", '{"query": "httpx timeout"}').subject == "httpx timeout"
+    assert len(Step.of("write_file", '{"path": "' + "a" * 300 + '"}').subject) == 80
+    assert Step.of("list_dir", "not json").subject == "" and Step.of("x", "[1]").subject == ""
 
 
 def test_how_a_task_ended(tmp_path: Path):
@@ -208,12 +222,14 @@ def test_how_a_task_ended(tmp_path: Path):
 
 def test_tasks_left_running_by_a_closed_app_load_as_interrupted(tmp_path: Path):
     path = tmp_path / "tasks.json"
-    tasks = [Task(number=1, chat_id="c", request="a", stage="running"), Task(number=2, chat_id="c", request="b"),
+    tasks = [Task(number=1, chat_id="c", request="a", stage="waiting", waiting_in="checking", step=Step(tool="trial_run")),
+             Task(number=2, chat_id="c", request="b"),
              Task(number=3, chat_id="c", request="c", stage="done", outcome="answered")]  # fmt: skip
     path.write_text(TaskList(tasks=tasks).model_dump_json())
     loaded = TaskStore(path).tasks
     assert [(t.stage, t.outcome) for t in loaded] == [
         ("stopped", "interrupted"), ("stopped", "interrupted"), ("done", "answered"),
     ]  # never restarted behind the user's back
+    assert loaded[0].waiting_in is None and loaded[0].step is None
     path.write_text("{broken")
     assert TaskStore(path).tasks == []  # a damaged file does not stop the app

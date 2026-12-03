@@ -4,7 +4,7 @@
   import Layers from "@lucide/svelte/icons/layers";
   import { memory, speed, tokens } from "../lib/format";
   import { phaseText, t, tf } from "../lib/i18n";
-  import { app } from "../lib/store.svelte";
+  import { app, notify, openTask, wanting } from "../lib/store.svelte";
   import StatusDot from "./StatusDot.svelte";
 
   let { onChangeModel }: { onChangeModel: () => void } = $props();
@@ -18,6 +18,7 @@
   const contextShare = $derived(model && lastStats ? Math.min(1, lastStats.context_used / model.context) : 0);
   const progress = $derived(runtime?.progress);
   const waiting = $derived(app.tasks.filter((t) => t.stage === "queued").length);
+  const wants = $derived(wanting(app.tasks));
 </script>
 
 <footer>
@@ -29,9 +30,16 @@
     {/if}
   </button>
 
+  {#if wants.length}
+    <span class="sep"></span>
+    <button class="item wants" onclick={() => openTask(wants[0].id).catch((e) => notify(String(e)))}>
+      {tf("status.wants", { n: String(wants.length) })}
+    </button>
+  {/if}
+
   {#if waiting}
     <span class="sep"></span>
-    <span class="item queue">{tf("status.queue", { n: String(waiting) })}</span>
+    <button class="item queue" onclick={() => (app.mode = "board")}>{tf("status.queue", { n: String(waiting) })}</button>
   {/if}
 
   {#if model}
@@ -109,6 +117,14 @@
 
   .queue {
     color: var(--amber);
+  }
+
+  .wants {
+    color: var(--acid-text);
+  }
+
+  button.item:hover {
+    color: var(--bright);
   }
 
   .sep {

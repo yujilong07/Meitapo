@@ -51,7 +51,7 @@ from meitapo.agent.tools import (
 )
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
-from meitapo.app.tasks import Task, TaskStore
+from meitapo.app.tasks import Step, Task, TaskStore
 from meitapo.paths import data_dir
 
 DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a second
@@ -521,7 +521,7 @@ class ChatService:
     def _end(self, task: Task, outcome: str) -> None:
         task.outcome = outcome  # type: ignore[assignment]
         task.stage = "stopped" if outcome in ("stopped", "interrupted") else "done"
-        task.finished = _now()
+        task.finished, task.waiting_in, task.step = _now(), None, None
         self.tasks.save()
         self._publish_tasks()
 
@@ -531,9 +531,18 @@ class ChatService:
         if task is None or task.chat_id != chat.id or task.stage == stage:
             return stage
         before, task.stage = task.stage, stage  # type: ignore[assignment]
+        task.waiting_in = before if stage == "waiting" and before in ("running", "checking") else None  # type: ignore[assignment]
+        task.checked = task.checked or stage == "checking"
         self.tasks.save()
         self._publish_tasks()
         return before
+
+    def _doing(self, chat: Chat, call: ToolCall) -> None:
+        """The running task's card says which call runs now."""
+        task = self._running
+        if task is not None and task.chat_id == chat.id:
+            task.step, task.steps = Step.of(call.name, call.arguments), task.steps + 1
+            self._publish_tasks()  # saved with the next stage change
 
     def _publish_tasks(self) -> None:
         self.bus.publish("tasks", tasks=self.tasks.views())
@@ -1369,6 +1378,7 @@ class ChatService:
         call = ToolCall(id=_id(), name="trial_run", arguments=json.dumps({"command": start}, ensure_ascii=False))
         call.command = CommandView(command=start, cwd=policy.show(root))
         answer.tool_calls.append(call)
+        self._doing(chat, call)
         try:
             if await self._ask(chat, answer, call) == "reject":
                 call.command = call.command.model_copy(update={"status": "rejected"})
@@ -1443,6 +1453,7 @@ class ChatService:
 
     async def _run_one(self, chat: Chat, answer: Message, call: ToolCall) -> None:
         """Run one tool call; if the user presses stop, record what was left undone."""
+        self._doing(chat, call)
         try:
             await self._run_tool(chat, answer, call)
         except asyncio.CancelledError:

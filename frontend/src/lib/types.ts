@@ -176,6 +176,10 @@ export interface Task {
   message_id: string;
   thinking: boolean;
   stage: TaskStage;
+  waiting_in: "running" | "checking" | null; // while waiting: the stage it waits in
+  checked: boolean; // the app checked the work on the way
+  step: { tool: string; subject: string } | null; // the tool call running now
+  steps: number;
   outcome: "" | "answered" | "asked" | "reported" | "stopped" | "error" | "interrupted";
   created: number;
   started: number | null;

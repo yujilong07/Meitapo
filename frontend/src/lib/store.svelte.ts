@@ -22,7 +22,8 @@ interface AppState {
   tasks: Task[]; // every request, oldest first: the queue and what became of each
   current: Chat | null;
   settings: Settings | null;
-  mode: "chats" | "reviews" | "settings";
+  mode: "chats" | "board" | "reviews" | "settings";
+  task: string | null; // the task open in the board's drawer
   reviews: ReviewSummary[];
   review: Review | null; // the open review; null shows the "new review" form
   notice: string | null; // a transient error to show the user
@@ -36,6 +37,7 @@ export const app: AppState = $state({
   current: null,
   settings: null,
   mode: "chats",
+  task: null,
   reviews: [],
   review: null,
   notice: null,
@@ -142,6 +144,24 @@ export async function send(text: string): Promise<void> {
   if (!app.current) await newChat();
   const chat = app.current!;
   await post(`/chats/${chat.id}/messages`, { text });
+}
+
+/** Tasks that want the user: one waiting for an approval, or one that ended with a
+ * question nobody answered yet (no later request in its chat). */
+export function wanting(tasks: Task[]): Task[] {
+  return tasks.filter(
+    (task) =>
+      task.stage === "waiting" ||
+      (task.outcome === "asked" && !tasks.some((later) => later.chat_id === task.chat_id && later.number > task.number)),
+  );
+}
+
+/** Show a task on the board with its drawer open; its chat is loaded for the steps. */
+export async function openTask(id: string): Promise<void> {
+  app.mode = "board";
+  app.task = id;
+  const task = app.tasks.find((t) => t.id === id);
+  if (task && app.current?.id !== task.chat_id) await openChat(task.chat_id);
 }
 
 export async function cancelTask(id: string): Promise<void> {

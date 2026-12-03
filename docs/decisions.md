@@ -329,3 +329,24 @@ a `<meta>` tag, read before the first paint (an inline script would break the co
 policy). The light theme now draws the accent in a deep shade of the chosen
 colour (the bright acid was invisible on white), with white text on its fills. Size
 scales the whole interface (`zoom`), text and room together, so nothing is cramped.
+
+## 24. The board shows the pipeline as it is (2026-12-03)
+
+The "Tasks" tab is a board with one column per stage of the pipeline: queue, execution,
+check, review, done (`docs/design/hybrid-mockup.html`). A task waiting for the user
+stays in the column of the stage it waits in (the core says which: `waiting_in`), marked
+in the accent, so a waiting check does not look like a waiting edit. The review column
+is on the board already, empty, with a line saying the stage is not connected yet:
+hiding it would change the board when the supervisor arrives, and showing tasks there
+would claim a check nobody made. Each card shows the tool call that runs now (a tool
+and its subject, data the interface words itself) and four marks: done, running, failed,
+or dashed for a stage the task did not need (a plain answer has no check).
+
+A card opens a drawer with the task's part of its chat: the request and the messages
+that followed it, drawn by the same components as the chat, so an approval can be given
+from the board. The drawer loads the task's chat as the current one: one source of live
+updates, no second copy of the chat in the interface. A task that ended with a question
+wants the user until the user writes in that chat again; then it reads "asked a
+question", not "waits for you". The current step is published, not saved on every call
+(it is saved with the next stage change): it is only true while the task runs.
+

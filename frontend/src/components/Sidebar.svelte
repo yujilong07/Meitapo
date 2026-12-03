@@ -2,17 +2,19 @@
   import Cpu from "@lucide/svelte/icons/cpu";
   import MessageSquare from "@lucide/svelte/icons/message-square";
   import ScanSearch from "@lucide/svelte/icons/scan-search";
+  import LayoutGrid from "@lucide/svelte/icons/layout-grid";
   import Plus from "@lucide/svelte/icons/plus";
   import SettingsIcon from "@lucide/svelte/icons/settings";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import { ago } from "../lib/format";
-  import { phaseText, t, tx } from "../lib/i18n";
-  import { app, deleteChat, deleteReview, newChat, notify, openChat, openReview } from "../lib/store.svelte";
+  import { phaseText, t, tf, tx } from "../lib/i18n";
+  import { app, deleteChat, deleteReview, newChat, notify, openChat, openReview, wanting } from "../lib/store.svelte";
   import StatusDot from "./StatusDot.svelte";
 
   let { onChangeModel, onSettings }: { onChangeModel: () => void; onSettings: () => void } = $props();
 
   const model = $derived(app.runtime?.model);
+  const waiting = $derived(wanting(app.tasks).length);
   const choice = $derived(app.runtime?.choices.find((c) => c.id === app.settings?.main_model?.id));
 
   function run(action: () => Promise<void>) {
@@ -29,6 +31,10 @@
   <div class="tabs" role="tablist">
     <button role="tab" aria-selected={app.mode === "chats"} class:on={app.mode === "chats"} onclick={() => (app.mode = "chats")}>
       <MessageSquare size={14} /> {t("nav.chats")}
+    </button>
+    <button role="tab" aria-selected={app.mode === "board"} class:on={app.mode === "board"} onclick={() => (app.mode = "board")}>
+      <LayoutGrid size={14} /> {t("nav.board")}
+      {#if waiting}<i class="dot" title={tf("status.wants", { n: String(waiting) })}></i>{/if}
     </button>
     <button role="tab" aria-selected={app.mode === "reviews"} class:on={app.mode === "reviews"} onclick={() => (app.mode = "reviews")}>
       <ScanSearch size={14} /> {t("nav.reviews")}
@@ -58,7 +64,7 @@
       {/each}
     </nav>
   {:else}
-  <button class="new-chat" onclick={() => run(newChat)}>
+  <button class="new-chat" onclick={() => run(() => newChat().then(() => void (app.mode = "chats")))}>
     <Plus size={17} />
     {t("chat.new")}
   </button>
@@ -66,7 +72,7 @@
   <nav>
     {#each app.chats as chat (chat.id)}
       <div class="item" class:active={app.current?.id === chat.id}>
-        <button class="open" onclick={() => run(() => openChat(chat.id))}>
+        <button class="open" onclick={() => run(() => openChat(chat.id).then(() => void (app.mode = "chats")))}>
           <span class="title">{chat.title || t("chat.untitled")}</span>
           <span class="time">{ago(chat.updated)}</span>
         </button>
@@ -121,7 +127,7 @@
 
   .tabs {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, auto);
     border-bottom: 1px solid var(--rule);
   }
 
@@ -129,10 +135,11 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    padding: 10px 8px 9px;
+    gap: 6px;
+    padding: 10px 6px 9px;
     font-size: 10.5px;
-    letter-spacing: 0.14em;
+    letter-spacing: 0.1em;
+    white-space: nowrap;
     text-transform: uppercase;
     color: var(--dim);
     box-shadow: inset 0 -1px 0 transparent;
@@ -147,6 +154,12 @@
 
   .tabs button:hover {
     color: var(--text);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    background: var(--acid);
   }
 
   .tabs button.on {
