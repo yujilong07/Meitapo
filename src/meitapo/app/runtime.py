@@ -221,6 +221,7 @@ class ModelRuntime:
         self._hardware: HardwareProfile | None = None  # as detected
         self._profile: HardwareProfile | None = None  # as the installed build can use it
         self._trying_cuda = False
+        self._offer_lock = threading.Lock()  # the offer's check and set, against a trial starting
 
     # -- public -----------------------------------------------------------------
 
@@ -409,14 +410,17 @@ class ModelRuntime:
         def ask() -> None:
             with self.deps.http_client() as client:
                 size = self.deps.trial_size(client, hardware)
-            if size and not self._trying_cuda and self.deps.trials.load() is None:  # not tried meanwhile
-                current = current_speed(self._calibration(profile), engine.variant, model_id)
-                self._set(cuda_offer=CudaOffer(download_bytes=size, current=current))
+            with self._offer_lock:  # a trial that starts meanwhile clears the offer after this, never before
+                if size and not self._trying_cuda and self.deps.trials.load() is None:  # not tried meanwhile
+                    current = current_speed(self._calibration(profile), engine.variant, model_id)
+                    self._set(cuda_offer=CudaOffer(download_bytes=size, current=current))
 
         threading.Thread(target=ask, name="meitapo-cuda-offer", daemon=True).start()
 
     def _try_cuda(self) -> None:
-        self._trying_cuda = True  # from now on, no offer to try it
+        with self._offer_lock:
+            self._trying_cuda = True  # from now on, no offer to try it
+            self._set(cuda_offer=None)
         settings = load_settings(self.deps.settings_path)
         ref = settings.main_model
         if ref is None or self.deps.store.find(ref.id, ref.quant) is None:
