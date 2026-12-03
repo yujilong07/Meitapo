@@ -9,7 +9,7 @@ from conftest import load_profile
 
 from meitapo.calibration import BenchResult, Calibration, CalibrationStore, fingerprint
 from meitapo.catalog import Catalog
-from meitapo.catalog.estimate import active_bytes_per_token, kv_cost_bytes_per_token
+from meitapo.catalog.estimate import active_bytes_per_token, kv_read_bytes
 from meitapo.engines.bench import filler_prompt, measure
 from meitapo.hardware.types import GiB
 from meitapo.planner import plan
@@ -112,7 +112,7 @@ def test_measured_speeds_drive_the_plan(catalog: Catalog):
     result = plan(profile, catalog, calibration=cal)
     main = result.main
     model = catalog.get(main.model_id)
-    kv_working = kv_cost_bytes_per_token(model) * min(WORKING_CONTEXT, main.context)
+    kv_working = kv_read_bytes(model, min(WORKING_CONTEXT, main.context))
     expected = 1 / PoolSpeed(WEIGHT_GBS, ATTENTION_GBS, 60.0).decode_seconds(
         active_bytes_per_token(model, main.quant), kv_working
     )

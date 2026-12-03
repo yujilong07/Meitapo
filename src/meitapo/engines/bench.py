@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import httpx
 
 from meitapo.calibration import BenchResult, EngineFlags
-from meitapo.catalog.estimate import active_bytes_per_token, kv_cost_bytes_per_token
+from meitapo.catalog.estimate import active_bytes_per_token, kv_read_bytes
 from meitapo.catalog.spec import ModelSpec
 from meitapo.planner import Assignment
 
@@ -114,7 +114,10 @@ def bench_result(
         active_bytes_per_token=active_bytes_per_token(spec, a.quant),
         active_params_b=spec.active_b,
         kv_cache_type=a.kv_cache_type,
-        kv_bytes_per_token=kv_cost_bytes_per_token(spec),
+        # What each token between the two measured contexts added to the reads: the
+        # slope between them is that over the attention bandwidth.
+        kv_bytes_per_token=(kv_read_bytes(spec, round(speeds.long_context)) - kv_read_bytes(spec, round(speeds.short_context)))
+        / max(speeds.long_context - speeds.short_context, 1),
         short_context=speeds.short_context,
         short_decode_tps=speeds.short_decode_tps,
         long_context=speeds.long_context,

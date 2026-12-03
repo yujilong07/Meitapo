@@ -57,7 +57,7 @@ class BenchResult(BaseModel):
     active_bytes_per_token: int
     active_params_b: float
     kv_cache_type: str
-    kv_bytes_per_token: float  # f16-equivalent, per token of context (see kv_cost_bytes_per_token)
+    kv_bytes_per_token: float  # f16 KV reads each token of context adds, between the two contexts measured
     short_context: float  # average context while generating, short run
     short_decode_tps: float
     long_context: float

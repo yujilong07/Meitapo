@@ -81,17 +81,22 @@ def spec_from_gguf(
         raise GgufError("GGUF reports no attention heads")
     kv_heads = max(attention_kv)
 
-    key_len, value_len = get("attention.key_length"), get("attention.value_length")
-    if key_len and value_len:
-        head_dim = (key_len + value_len) // 2
-    elif key_len:
-        head_dim = key_len
-    else:
-        head_dim = (get("embedding_length") or 0) // max(heads or [1])
+    head_dim = _head_dim(get("attention.key_length"), get("attention.value_length"))
+    head_dim = head_dim or (get("embedding_length") or 0) // max(heads or [1])
     if head_dim <= 0:
         raise GgufError("cannot determine attention head size")
 
     kv_layers = _count_kv_layers(info, layers, get("full_attention_interval"), len(attention_kv))
+    swa = _sliding_window(info, get, layers, kv_per_layer)
+    if swa is not None:
+        full_heads, swa_layers, swa_heads = swa
+        kv_heads = full_heads or swa_heads
+        swa_fields = {
+            "swa_layers": swa_layers, "swa_window": get("attention.sliding_window"), "swa_kv_heads": swa_heads,
+            "swa_head_dim": _head_dim(get("attention.key_length_swa"), get("attention.value_length_swa")) or head_dim,
+        }  # fmt: skip
+    else:
+        swa_fields = {}
 
     total = sum(t.elements for t in info.tensors)
     if total <= 0:
@@ -115,6 +120,7 @@ def spec_from_gguf(
         kv_layers=kv_layers if kv_layers < layers else None,
         kv_heads=kv_heads,
         head_dim=head_dim,
+        **swa_fields,
         context_max=int(get("context_length") or 4096),
         quants=(quant,),
         file_size_gb={quant: file_size / 1e9},
@@ -122,6 +128,38 @@ def spec_from_gguf(
         sampling=sampling,
         sampling_from="gguf" if sampling else None,
     )
+
+
+def _head_dim(key_len, value_len) -> int | None:
+    if key_len and value_len:
+        return (key_len + value_len) // 2
+    return key_len or None
+
+
+def _sliding_window(info: GgufInfo, get, layers: int, kv_per_layer: list[int]) -> tuple[int, int, int] | None:
+    """(KV heads of the full layers, sliding-window layers, their KV heads), when the
+    header says which layers use a window (`attention.sliding_window_pattern`, one
+    bool per layer). Headers that give a window but no pattern (llama.cpp knows it per
+    architecture) are counted as full layers: an over-estimate, never a guess."""
+    pattern, window = get("attention.sliding_window_pattern"), get("attention.sliding_window")
+    if not isinstance(pattern, list) or len(pattern) != layers or not isinstance(window, int) or window <= 0:
+        return None
+    kv_blocks = _kv_blocks(info)
+    keeps = [bool(kv_per_layer[i]) and (not kv_blocks or str(i) in kv_blocks) for i in range(layers)]
+    full = [kv_per_layer[i] for i in range(layers) if keeps[i] and not pattern[i]]
+    windowed = [kv_per_layer[i] for i in range(layers) if keeps[i] and pattern[i]]
+    if not windowed:
+        return None
+    return max(full, default=0), len(windowed), max(windowed)
+
+
+def _kv_blocks(info: GgufInfo) -> set[str]:
+    blocks = set()
+    for tensor in info.tensors:
+        parts = tensor.name.split(".")
+        if len(parts) >= 3 and parts[0] == "blk" and parts[2] in _KV_TENSORS:
+            blocks.add(parts[1])
+    return blocks
 
 
 def _per_layer(value, layers: int) -> list[int]:
@@ -136,11 +174,7 @@ def _per_layer(value, layers: int) -> list[int]:
 def _count_kv_layers(info: GgufInfo, layers: int, full_attention_interval, nonzero_kv: int) -> int:
     """Layers that keep a KV cache. Hybrid models interleave attention layers
     with linear-attention / SSM layers that keep only a small fixed state."""
-    blocks = set()
-    for tensor in info.tensors:
-        parts = tensor.name.split(".")
-        if len(parts) >= 3 and parts[0] == "blk" and parts[2] in _KV_TENSORS:
-            blocks.add(parts[1])
+    blocks = _kv_blocks(info)
     if blocks:
         return len(blocks)
     if isinstance(full_attention_interval, int) and full_attention_interval > 0:

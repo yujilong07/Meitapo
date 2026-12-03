@@ -206,3 +206,15 @@ app that cannot see them looks empty. Ollama's model layer is a plain GGUF file,
   which llama.cpp refuses.
 Rejected: copying the files (doubles gigabytes on disk) and running models through
 Ollama's server (a second engine Meitapo cannot measure, place or pin to a GPU).
+
+## 17. Sliding-window layers are counted as their window (2026-12-03)
+
+Gemma 4 keeps a 1024-token window in 40 of its 48 layers. Counted as full layers its
+cache for 32K is ~13 GiB; llama.cpp allocates 527 MiB (measured: 272 MiB for the 8
+full layers, 255 MiB for 1536 cells of the 40 windowed ones). The over-estimate split a
+model that fits on an 8 GB GPU between GPU and CPU. So `ModelSpec` has `swa_layers`,
+`swa_window` and the windowed layers' own heads, read from the header when it says
+which layers use the window (`attention.sliding_window_pattern`); a windowed layer
+holds its window plus one batch (llama.cpp's n_swa + n_ubatch). Speed estimates read
+the window only. Headers that give a window but no pattern (llama.cpp hardcodes some
+per architecture) still count every layer in full: an over-estimate, never a guess.

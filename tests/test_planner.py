@@ -6,6 +6,7 @@ from conftest import RUNNABLE_PROFILES, load_profile
 from meitapo.calibration import Calibration
 from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import model_quant_quality
+from meitapo.catalog.spec import ModelSpec
 from meitapo.hardware.types import Backend, CpuInfo, GiB, HardwareProfile, MemoryInfo
 from meitapo.planner import (
     Assignment,
@@ -16,6 +17,7 @@ from meitapo.planner import (
     ReviewerMode,
     RuntimePlan,
     SpeedPreference,
+    assign,
     plan,
 )
 from meitapo.planner.planner import SPEED_FLOOR_TPS, raised_reserve, ram_reserve
@@ -205,3 +207,20 @@ def test_each_memory_shortage_keeps_more_free_up_to_half_of_ram():
         reserves.append(raised_reserve(profile, learned))
     assert reserves == sorted(reserves) and reserves[1] > reserves[0]
     assert reserves[-1] == profile.memory.total_bytes // 2
+
+
+def test_sliding_window_layers_leave_room_for_a_long_context():
+    # Gemma 4 12B: 40 of 48 layers keep a 1024-token window. Counted as full layers,
+    # the cache for 32K would be ~13 GiB; it is ~0.5 GiB (measured on llama.cpp).
+    base = dict(
+        id="g", name="G", family="gemma", params_b=11.9, layers=48, kv_heads=8, head_dim=512,
+        context_max=262144, quants=("Q4_0",), file_size_gb={"Q4_0": 6.98},
+    )  # fmt: skip
+    windowed = base | dict(kv_heads=1, swa_layers=40, swa_window=1024, swa_kv_heads=8, swa_head_dim=256)
+    rtx3060 = load_profile("desktop_rtx3060_32gb")
+    before = assign(rtx3060, Catalog([ModelSpec(**base)]), "g", "Q4_0", Preferences(), None)
+    after = assign(rtx3060, Catalog([ModelSpec(**windowed)]), "g", "Q4_0", Preferences(), None)
+    assert after.placement is Placement.GPU and after.context > before.context
+    assert after.kv_cache_type == "f16"  # room enough for the exact cache
+    with pytest.raises(ValueError, match="swa_window"):
+        ModelSpec(**base | dict(swa_layers=40))

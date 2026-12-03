@@ -30,8 +30,8 @@ from meitapo.catalog.estimate import (
     HOST_OVERHEAD_BYTES,
     active_bytes_per_token,
     compute_overhead_bytes,
-    kv_bytes_per_token,
-    kv_cost_bytes_per_token,
+    kv_cache_bytes,
+    kv_read_bytes,
     model_quant_quality,
     weight_bytes,
 )
@@ -415,8 +415,8 @@ def _fit(
 ) -> Assignment | None:
     """Fastest placement of this configuration that fits the budget, if any."""
     weights = weight_bytes(model, quant)
-    kv_cache = int(kv_bytes_per_token(model, kv_type) * context)
-    kv_working = kv_cost_bytes_per_token(model) * min(working_context, context)
+    kv_cache = kv_cache_bytes(model, kv_type, context)
+    kv_working = kv_read_bytes(model, min(working_context, context))
     overhead = compute_overhead_bytes(model, quant)
     active = active_bytes_per_token(model, quant)
     layers = model.layers

@@ -30,7 +30,7 @@ from meitapo import __version__
 from meitapo.app.events import EventBus
 from meitapo.calibration import Calibration, CalibrationStore
 from meitapo.catalog import Catalog
-from meitapo.catalog.estimate import compute_overhead_bytes, kv_bytes_per_token, weight_bytes
+from meitapo.catalog.estimate import compute_overhead_bytes, kv_cache_bytes, weight_bytes
 from meitapo.download import ProgressFn
 from meitapo.engines.bench import Speeds, bench_result, measure
 from meitapo.engines.devices import confirmed_profile, device_args, missing_libraries
@@ -556,7 +556,7 @@ class ModelRuntime:
                 # Installed but too big for the memory free now: show it, greyed out.
                 needed = (
                     weight_bytes(spec, quant)
-                    + int(kv_bytes_per_token(spec, "q8_0") * prefs.min_context)
+                    + kv_cache_bytes(spec, "q8_0", prefs.min_context)
                     + compute_overhead_bytes(spec, quant)
                 )
                 choices.append(

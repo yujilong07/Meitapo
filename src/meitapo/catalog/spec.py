@@ -61,6 +61,13 @@ class ModelSpec(BaseModel):
     kv_layers: int | None = Field(default=None, gt=0)
     kv_heads: int = Field(gt=0)
     head_dim: int = Field(gt=0)
+    # Sliding-window attention: this many of the KV layers keep only the last
+    # `swa_window` tokens (Gemma 4: 40 of 48 layers, 1024 tokens). Their heads may differ
+    # from the full layers' (`kv_heads`, `head_dim` then describe the full layers).
+    swa_layers: int = Field(default=0, ge=0)
+    swa_window: int | None = Field(default=None, gt=0)
+    swa_kv_heads: int | None = Field(default=None, gt=0)
+    swa_head_dim: int | None = Field(default=None, gt=0)
     context_max: int = Field(gt=0)
     quants: tuple[str, ...] = DEFAULT_QUANTS
     file_size_gb: dict[str, float] = Field(default_factory=dict)  # exact sizes, when known
@@ -77,6 +84,10 @@ class ModelSpec(BaseModel):
             raise ValueError(f"{self.id}: active_params_b exceeds params_b")
         if self.kv_layers is not None and self.kv_layers > self.layers:
             raise ValueError(f"{self.id}: kv_layers exceeds layers")
+        if self.swa_layers > (self.kv_layers or self.layers):
+            raise ValueError(f"{self.id}: swa_layers exceeds the layers that keep a KV cache")
+        if self.swa_layers and self.swa_window is None:
+            raise ValueError(f"{self.id}: swa_layers needs swa_window")
         unsized = [q for q in self.quants if q not in QUANT_BITS_PER_WEIGHT and q not in self.file_size_gb]
         if unsized:
             raise ValueError(f"{self.id}: quants {unsized} are unknown and have no file_size_gb")
@@ -92,6 +103,11 @@ class ModelSpec(BaseModel):
     @property
     def attention_layers(self) -> int:
         return self.kv_layers or self.layers
+
+    @property
+    def full_attention_layers(self) -> int:
+        """KV layers whose cache grows with the whole context."""
+        return self.attention_layers - self.swa_layers
 
     @property
     def is_moe(self) -> bool:
