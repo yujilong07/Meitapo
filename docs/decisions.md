@@ -275,3 +275,16 @@ text being in one file only is what the model meant; the user still approves the
 change, and the card shows the real path. When the text is in several files, nothing is
 changed and the model is told all of them. The rule that a failed check is never changed
 to pass (agent-loop.md) applies to the moved edit too.
+
+## 21. Words that ask are recognised by one short request (2026-12-03)
+
+Since decision 18 a model may ask in words instead of calling `ask_user` (Gemma 4 did on
+ask-vague). The task must still be known to wait for the user (the board shows it
+waiting, the UI offers answers as buttons). Final words that contain a question mark
+get one small structured request: does this wait for information or a choice only the
+user can give, and what could the user answer? Rejected: a question mark alone (a
+finished answer often ends with an offer, "want me to show an example?", and would wait
+forever on the board); the app asking "what and where?" itself for any create request
+without a folder ("write a function that counts words" wants the code in the reply). The
+cost is one short request (a few hundred tokens of prompt), only for words with a
+question mark; when it fails, the words are an answer, as before.

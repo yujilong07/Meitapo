@@ -211,6 +211,61 @@ async def repro_command(client: httpx.AsyncClient, base_url: str, request: str, 
     return str(data.get("command", "")).strip() if isinstance(data, dict) else ""
 
 
+WAITS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "waits": {"type": "boolean"},
+        "options": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+    },
+    "required": ["waits", "options"],
+}
+WAITS_CHARS = 1500  # of the request and of the reply, from their ends
+
+
+@dataclass(frozen=True)
+class Waiting:
+    waits: bool
+    options: tuple[str, ...] = ()
+
+
+def may_ask(reply: str) -> bool:
+    """Words that might wait for the user: they contain a question mark (any script's)."""
+    return any(mark in reply for mark in "?？؟")
+
+
+async def waits_for_user(client: httpx.AsyncClient, base_url: str, request: str, reply: str) -> Waiting:
+    """Whether a reply in words is a question the task waits on (information or a choice
+    only the user can give), not a finished answer that offers more help; with up to four
+    short answers to offer as buttons. A small separate request, made only for words that
+    may ask (`may_ask`): a model that asks in words instead of calling ask_user is still
+    asking, and the app must know a task waits for the user."""
+    text = await _complete(
+        client,
+        base_url,
+        [
+            {
+                "role": "system",
+                "content": "You read an assistant's reply to a user's request. waits: true if the reply asks "
+                "for information or a decision that only the user can give, and the task cannot go on without "
+                "it; false if the reply answers or finishes the request (a closing offer such as \"want me to "
+                "show more?\" is not waiting). options: when waits, up to four short answers the user could "
+                "pick, in the reply's language; otherwise empty.",
+            },
+            {"role": "user", "content": f"Request:\n{request[-WAITS_CHARS:]}\n\nReply:\n{reply[-WAITS_CHARS:]}"},
+        ],
+        max_tokens=200,
+        schema=WAITS_SCHEMA,
+    )
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise GuidedError("the answer was not valid JSON") from None
+    if not isinstance(data, dict) or not isinstance(data.get("waits"), bool):
+        raise GuidedError("the answer did not say whether the reply waits")
+    options = data.get("options") if data["waits"] and isinstance(data.get("options"), list) else []
+    return Waiting(data["waits"], tuple(str(o).strip() for o in options if str(o).strip())[:4])
+
+
 async def verify_plan(
     client: httpx.AsyncClient, base_url: str, request: str, folder: str, listing: list[str], changed: list[str]
 ) -> Plan:

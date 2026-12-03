@@ -51,6 +51,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     1.7B: read_file at line 1, 2, 3, ...)          calls before it run, the task goes on
     "fixes" a failing assert by changing the       refused (in the app's repair and in its own
     assert (Qwen3 1.7B: `== 4` -> `== 4.0`)        steps); told the check is right, fix the code
+    asks the user in words instead of ask_user     words with a question mark are checked (one
+    (Gemma 4 after tool_choice "auto")             short request): a question gets its options;
+                                                   a closing offer stays an answer
 """
 
 from __future__ import annotations
@@ -528,3 +531,24 @@ def test_changes_the_failed_check_in_its_own_steps(home: Path, tmp_path: Path):
     assert all("assert double(2) == 4" in c.output for c in edits[:2])
     assert "== 4" in (project / "check.py").read_text()
     assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+
+
+def test_asks_the_user_in_words(home: Path, tmp_path: Path):
+    """Gemma 4 on ask-vague: "Будь ласка, напишіть: 1. Що саме має робити програма? ..." in
+    words, not ask_user; the task did not count as waiting for the user."""
+    words_question = "Мені потрібно більше деталей. Що саме має робити програма і в якій теці її створити?"
+    waits = json.dumps({"waits": True, "options": ["Калькулятор у ~/calc", "Гра у ~/game"]})
+    chat, model = run_task(home, tmp_path, "Зроби мені програму.", [words(words_question)], guided=[waits])
+    last = chat.messages[-1]
+    assert (last.kind, last.content) == ("question", words_question)
+    assert last.options == ["Калькулятор у ~/calc", "Гра у ~/game"]
+
+
+def test_ends_an_answer_with_an_offer(home: Path, tmp_path: Path):
+    offer = "TCP гарантує доставку, UDP — ні. Хочете, я покажу приклад коду?"
+    chat, model = run_task(home, tmp_path, "чим TCP відрізняється від UDP?", [words(offer)],
+                           guided=[json.dumps({"waits": False, "options": ["Так"]})])  # fmt: skip
+    assert chat.messages[-1].kind == "" and chat.messages[-1].options == []
+    # Words without a question mark are an answer: no extra request.
+    chat, model = run_task(home, tmp_path, "чим TCP відрізняється від UDP?", [words("TCP гарантує доставку.")])
+    assert [r for r in model.requests if not r.get("stream")] == []

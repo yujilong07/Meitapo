@@ -40,6 +40,10 @@ questions are answered in words, as the model would answer them on its own.
   builds a project nobody described.
 - **A task never stops silently.** It ends in a result, an honest report, or one
   precise question. Empty last words are marked `no_answer` so the UI never shows a blank.
+- **A question in words is a question.** Final words with a question mark get one
+  short structured request (`guided.waits_for_user`): if they wait for something only
+  the user can give, they become the question (`kind: question`, with options), as an
+  `ask_user` call would. A closing offer ("want me to show more?") stays an answer.
 
 ## Who leads
 

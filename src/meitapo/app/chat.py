@@ -636,6 +636,7 @@ class ChatService:
                         answer.kind = "no_answer"  # said nothing: the UI says so, never a blank
                         self._save(chat)
                         self._publish_message(chat, answer)
+                    await self._asks_in_words(chat, answer, request)
                     return
                 for call in answer.tool_calls:
                     key = f"{call.name}:{_normalized(call.arguments)}"
@@ -810,6 +811,23 @@ class ChatService:
             content=HANDOFF.format(reason=reason, command=result.command, output=output),
         )  # fmt: skip
         self._add_note(chat, result.answer, note)
+
+    async def _asks_in_words(self, chat: Chat, answer: Message, request: str) -> None:
+        """Final words that ask the user (in place of ask_user) become the question, with
+        options, so the task is known to wait for the user. Only words with a question
+        mark are looked at (one short request); unknown means an answer, as before."""
+        base_url = self._base_url()
+        if answer.status != "done" or answer.kind or base_url is None or not guided.may_ask(answer.content):
+            return
+        async with self._client_factory() as client:
+            try:
+                waiting = await guided.waits_for_user(client, base_url, request, answer.content)
+            except (guided.GuidedError, httpx.HTTPError):
+                return
+        if waiting.waits:
+            answer.kind, answer.options = "question", list(waiting.options)
+            self._save(chat)
+            self._publish_message(chat, answer)
 
     def _question(self, chat: Chat, answer: Message, call: ToolCall) -> None:
         """The model asks the user: the question becomes the message, with its options as
