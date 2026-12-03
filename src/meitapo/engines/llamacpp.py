@@ -24,7 +24,8 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from meitapo.download import ProgressFn, RemoteFile, download_file
-from meitapo.hardware.types import Backend, HardwareProfile
+from meitapo.engines.devices import EngineDevice, list_devices, missing_libraries, no_gpu_note
+from meitapo.hardware.types import Backend, HardwareProfile, Note
 from meitapo.paths import data_dir
 
 RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
@@ -54,6 +55,25 @@ class EngineInstall(BaseModel):
     variant: Variant
     root: Path  # directory holding llama-server and its libraries
     server: Path
+    # What the build itself says it can use (`--list-devices`); None: not asked yet.
+    devices: tuple[EngineDevice, ...] | None = None
+    notes: tuple[Note, ...] = ()  # why this build (e.g. the CUDA one could not see the GPU)
+
+    @property
+    def backend(self) -> Backend | None:
+        return VARIANT_BACKEND.get(self.variant)
+
+    @property
+    def sees_its_gpu(self) -> bool:
+        """A GPU build that lists no GPU of its kind runs everything on the CPU."""
+        if self.backend is None or self.devices is None:
+            return True  # a CPU build, or one never asked
+        return any(d.backend == self.backend for d in self.devices)
+
+
+VARIANT_BACKEND = {
+    Variant.CUDA: Backend.CUDA, Variant.ROCM: Backend.ROCM, Variant.VULKAN: Backend.VULKAN, Variant.METAL: Backend.METAL,
+}  # fmt: skip
 
 
 def engines_dir() -> Path:
@@ -73,6 +93,18 @@ def choose_variant(profile: HardwareProfile) -> Variant:
         if any(backend in g.backends for g in discrete):
             return variant
     return Variant.CPU
+
+
+def fallbacks(profile: HardwareProfile, first: Variant) -> list[Variant]:
+    """Builds to try in order when one cannot see the GPU: a vendor build first, then
+    Vulkan (works through the GPU driver alone, no toolkit), then the CPU."""
+    chain = [first]
+    discrete = [g for g in profile.gpus if not g.integrated or profile.unified_memory]
+    if first in (Variant.CUDA, Variant.ROCM) and any(Backend.VULKAN in g.backends for g in discrete):
+        chain.append(Variant.VULKAN)
+    if first is not Variant.CPU:
+        chain.append(Variant.CPU)
+    return chain
 
 
 def _asset_regex(os_name: str, arch: str, variant: Variant) -> re.Pattern[str]:
@@ -194,9 +226,43 @@ def install(
         staging.rename(target)
         fresh = EngineInstall(tag=build.tag, variant=variant, root=target, server=target / server_name)
         (target / "manifest.json").write_text(fresh.model_dump_json(indent=2))
-    installed = EngineInstall.model_validate_json((target / "manifest.json").read_text())
+    installed = _with_devices(EngineInstall.model_validate_json((target / "manifest.json").read_text()))
+    (target / "manifest.json").write_text(installed.model_dump_json(indent=2))
     (root / "current.json").write_text(installed.model_dump_json(indent=2))
     return installed
+
+
+def install_best(
+    client: httpx.Client,
+    profile: HardwareProfile,
+    *,
+    root: Path | None = None,
+    progress: ProgressFn | None = None,
+) -> EngineInstall:
+    """Install the build for the best accelerator here, and make sure it can use it:
+    a build that lists no GPU (a CUDA build without the CUDA runtime) is replaced by
+    the next one (`fallbacks`), and the notes say why. Never silently the CPU."""
+    notes: list[Note] = []
+    chain = fallbacks(profile, choose_variant(profile))
+    for variant in chain:
+        try:
+            engine = install(client, profile, variant, root=root, progress=progress)
+        except EngineError as exc:
+            notes.append(Note(code="engine.build_unavailable", message=f"No {variant} build of llama.cpp: {exc}"))
+            continue
+        if engine.sees_its_gpu or variant is chain[-1]:
+            final = engine.model_copy(update={"notes": tuple(notes)})
+            ((root or engines_dir()) / "current.json").write_text(final.model_dump_json(indent=2))
+            return final
+        assert engine.backend is not None
+        notes.append(no_gpu_note(variant, engine.backend, missing_libraries(engine.root, engine.backend)))
+    raise EngineError("no llama.cpp build could be installed: " + "; ".join(n.message for n in notes))
+
+
+def _with_devices(engine: EngineInstall) -> EngineInstall:
+    if engine.devices is not None:
+        return engine
+    return engine.model_copy(update={"devices": list_devices(engine.server)})
 
 
 def installed_engine(root: Path | None = None) -> EngineInstall | None:
@@ -205,6 +271,10 @@ def installed_engine(root: Path | None = None) -> EngineInstall | None:
     if current.exists():
         engine = EngineInstall.model_validate_json(current.read_text())
         if engine.server.exists():
+            if engine.devices is None:  # installed before Meitapo asked builds
+                engine = _with_devices(engine)
+                if engine.devices is not None:
+                    current.write_text(engine.model_dump_json(indent=2))
             return engine
     on_path = shutil.which("llama-server")
     if on_path:

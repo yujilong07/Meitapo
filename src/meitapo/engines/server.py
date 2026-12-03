@@ -38,10 +38,12 @@ def server_command(
     webui: bool = True,
     flags: EngineFlags | None = None,
     sampling: Sampling | None = None,
+    device: Sequence[str] = (),
 ) -> list[str]:
     """The llama-server command line. `flags`: the settings `meitapo bench --tune` found
     fastest on this machine (None: llama.cpp's defaults). `sampling`: the model authors'
-    settings, the server's defaults for every request that does not set its own."""
+    settings, the server's defaults for every request that does not set its own.
+    `device`: `--device` and the planned GPUs (engines/devices.py `device_args`)."""
     command = [
         str(server),
         "--model", str(model_path),
@@ -61,6 +63,7 @@ def server_command(
         command += ["--flash-attn", flags.flash_attn]
     if flags is not None and flags.threads_batch:
         command += ["--threads-batch", str(flags.threads_batch)]
+    command += device
     if sampling is not None:
         for flag, value in (
             ("--temp", sampling.temperature), ("--top-p", sampling.top_p),

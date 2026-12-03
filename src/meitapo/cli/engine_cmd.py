@@ -16,6 +16,7 @@ from meitapo.cli.common import (
     Progress,
     calibration_for,
     full_catalog,
+    launch_devices,
     http_client,
     load_profile,
     make_plan,
@@ -24,7 +25,16 @@ from meitapo.cli.format import format_assignment, format_sampling
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.download import DownloadError
 from meitapo.engines.bench import measure
-from meitapo.engines.llamacpp import EngineError, Variant, choose_variant, install, installed_engine
+from meitapo.engines.devices import missing_libraries, no_gpu_note
+from meitapo.engines.llamacpp import (
+    EngineError,
+    EngineInstall,
+    Variant,
+    choose_variant,
+    install,
+    install_best,
+    installed_engine,
+)
 from meitapo.engines.server import (
     DEFAULT_HOST,
     LlamaServer,
@@ -34,6 +44,7 @@ from meitapo.engines.server import (
     server_command,
 )
 from meitapo.engines.tuning import candidates, fastest, step_seconds
+from meitapo.hardware import detect
 from meitapo.hardware.types import GiB, HardwareProfile
 from meitapo.models.store import InstalledModel, ModelStore
 from meitapo.paths import data_dir
@@ -80,16 +91,34 @@ def register(commands: argparse._SubParsersAction) -> None:
 
 
 def run_install(args: argparse.Namespace) -> int:
-    profile = load_profile(None)
+    profile = detect()  # the hardware itself, not what the current build can see
     variant = Variant(args.variant) if args.variant else choose_variant(profile)
     print(f"Installing llama.cpp ({variant} build for {profile.os}/{profile.cpu.arch})")
     try:
         with http_client() as client:
-            engine = install(client, profile, variant, progress=Progress("llama.cpp"))
+            if args.variant:
+                engine = install(client, profile, variant, progress=Progress("llama.cpp"))
+            else:
+                engine = install_best(client, profile, progress=Progress("llama.cpp"))
     except (EngineError, DownloadError, httpx.HTTPError) as exc:
         raise CliError(str(exc)) from exc
-    print(f"  {engine.tag} installed: {engine.server}")
+    for note in engine.notes:
+        print(f"  ! {note.message}")
+    print(f"  {engine.tag} ({engine.variant}) installed: {engine.server}")
+    _print_devices(engine)
+    if not engine.sees_its_gpu:
+        assert engine.backend is not None
+        print(f"  ! {no_gpu_note(engine.variant, engine.backend, missing_libraries(engine.root, engine.backend)).message}")
     return 0
+
+
+def _print_devices(engine: EngineInstall) -> None:
+    if engine.devices is None:
+        print("  devices: unknown (the build could not be asked)")
+    elif not engine.devices:
+        print("  devices: none (the CPU only)")
+    else:
+        print("  devices: " + "; ".join(f"{d.name} {d.description}" for d in engine.devices))
 
 
 def run_status(args: argparse.Namespace) -> int:
@@ -98,6 +127,7 @@ def run_status(args: argparse.Namespace) -> int:
         print("llama.cpp is not installed. Run: meitapo engine install")
         return 1
     print(f"llama.cpp {engine.tag} ({engine.variant}): {engine.server}")
+    _print_devices(engine)
     try:
         out = subprocess.run([str(engine.server), "--version"], capture_output=True, text=True, timeout=30)
         version = (out.stdout + out.stderr).strip().splitlines()
@@ -157,7 +187,10 @@ def _tune(
     for index, flags in enumerate(options, 1):
         print(f"  [{index}/{len(options)}] {flags.describe(threads)}")
         port = free_port()
-        command = server_command(server_path, model_path, assignment, threads=threads, port=port, webui=False, flags=flags)
+        command = server_command(
+            server_path, model_path, assignment, threads=threads, port=port, webui=False, flags=flags,
+            device=launch_devices(profile, assignment),
+        )  # fmt: skip
         try:
             with LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log) as server, http_client() as client:
                 speeds = measure(client, server.base_url, long_prompt_tokens=args.prompt_tokens, generate=args.generate, rounds=1)
@@ -194,6 +227,7 @@ def run_serve(args: argparse.Namespace) -> int:
     command = server_command(
         engine.server, model.path, assignment, threads=profile.cpu.physical_cores, host=args.host, port=port,
         webui=not args.no_webui, flags=tuned_flags(profile, assignment), sampling=spec.sampling,
+        device=launch_devices(profile, assignment),
     )  # fmt: skip
     log = data_dir() / "logs" / f"llama-server-{assignment.model_id}.log"
     server = LlamaServer(command, host=args.host, port=port, log_path=log)
@@ -245,7 +279,10 @@ def run_bench(args: argparse.Namespace) -> int:
     if args.tune:
         flags = _tune(args, engine.server, model.path, assignment, profile, log)
     port = free_port()
-    command = server_command(engine.server, model.path, assignment, threads=threads, port=port, webui=False, flags=flags)
+    command = server_command(
+        engine.server, model.path, assignment, threads=threads, port=port, webui=False, flags=flags,
+        device=launch_devices(profile, assignment),
+    )  # fmt: skip
     try:
         with LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log) as server, http_client() as client:
             speeds = measure(

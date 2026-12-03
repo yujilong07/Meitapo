@@ -13,7 +13,7 @@ import os
 import signal
 import time
 
-from meitapo.cli.common import CliError, full_catalog, load_profile
+from meitapo.cli.common import CliError, full_catalog, launch_devices, load_profile
 from meitapo.cli.engine_cmd import resolve_target, tuned_flags
 from meitapo.cli.format import format_assignment
 from meitapo.cli.plan_cmd import add_speed_argument
@@ -85,6 +85,7 @@ def run_eval(args: argparse.Namespace) -> int:
     command = server_command(
         engine.server, model.path, assignment, threads=profile.cpu.physical_cores, port=port, webui=False,
         flags=tuned_flags(profile, assignment), sampling=full_catalog(ModelStore()).get(model.id).sampling,
+        device=launch_devices(profile, assignment),
     )  # fmt: skip
     server = LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=data_dir() / "logs" / f"eval-{label}.log")
     signal.signal(signal.SIGTERM, _interrupt)

@@ -11,9 +11,11 @@ import httpx
 from meitapo import __version__
 from meitapo.calibration import Calibration, CalibrationStore
 from meitapo.catalog import Catalog
+from meitapo.engines.devices import confirmed_profile, device_args
+from meitapo.engines.llamacpp import installed_engine
 from meitapo.hardware import HardwareProfile, detect
 from meitapo.models.store import ModelStore, with_installed
-from meitapo.planner import NoFeasiblePlan, Preferences, RuntimePlan, SpeedPreference, plan
+from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, RuntimePlan, SpeedPreference, plan
 
 
 class CliError(Exception):
@@ -21,9 +23,18 @@ class CliError(Exception):
 
 
 def load_profile(path: Path | None) -> HardwareProfile:
+    """A saved profile, or this machine as the installed llama.cpp build can use it
+    (a GPU the build cannot see is planned as absent)."""
     if path is None:
-        return detect()
+        engine = installed_engine()
+        return confirmed_profile(detect(), engine.devices if engine else None)
     return HardwareProfile.model_validate_json(path.read_text())
+
+
+def launch_devices(profile: HardwareProfile, assignment: Assignment) -> list[str]:
+    """`--device` arguments for launching this assignment with the installed build."""
+    engine = installed_engine()
+    return device_args(profile, engine.devices if engine else None, assignment.backend, assignment.gpu_layers > 0)
 
 
 def full_catalog(store: ModelStore) -> Catalog:

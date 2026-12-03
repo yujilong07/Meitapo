@@ -417,3 +417,46 @@ def test_chats_and_settings_over_the_api(tmp_path: Path):
     assert load_settings(tmp_path / "settings.json").thinking is True
     assert load_settings(tmp_path / "settings.json").search_key == "brave-key"
     assert (tmp_path / "settings.json").stat().st_mode & 0o077 == 0  # the key: readable by the user only
+
+
+def test_a_gpu_build_that_sees_no_gpu_is_replaced_and_the_gpu_is_pinned(tmp_path: Path):
+    from meitapo.engines.devices import parse_devices
+    from meitapo.hardware.types import Note
+
+    deps, servers = _deps(tmp_path)
+    blind = EngineInstall(
+        tag="b1", variant=Variant.CUDA, root=tmp_path, server=tmp_path / "llama-server",
+        devices=parse_devices("Available devices:\n  (none)\n"),
+    )  # fmt: skip
+    vulkan = EngineInstall(
+        tag="b2", variant=Variant.VULKAN, root=tmp_path, server=tmp_path / "llama-server",
+        devices=parse_devices(
+            "Available devices:\n  Vulkan0: Intel(R) Graphics (ADL GT2) (11775 MiB, 4751 MiB free)\n"
+            "  Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7793 MiB free)\n"
+        ),
+        notes=(Note(code="engine.build_sees_no_gpu", message="The cuda build ... cannot load libcudart.so.13."),),
+    )  # fmt: skip
+    current = {"engine": blind}
+    deps.detect = lambda: load_profile("laptop_rtx4060_intel_16gb")
+    deps.find_engine = lambda: current["engine"]
+
+    def install_engine(client, profile, progress) -> EngineInstall:
+        current["engine"] = vulkan
+        return vulkan
+
+    deps.install_engine = install_engine
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    # The CUDA build would run everything on the CPU: it counts as not installed.
+    assert runtime.state.phase is Phase.NEEDS_SETUP and not runtime.state.engine_installed
+
+    runtime.choose("tiny", "Q4_K_M")
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert runtime.state.engine_notes[0].code == "engine.build_sees_no_gpu"
+    command = servers[-1].command
+    assert command[command.index("--device") + 1] == "Vulkan1"  # the RTX, not the Intel GPU
+    assert runtime.state.model.backend.value == "vulkan"
+    runtime.stop()

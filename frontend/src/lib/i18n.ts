@@ -109,6 +109,8 @@ const uk = {
   "setup.loading": "Завантажую модель у пам'ять…",
   "setup.error": "Щось пішло не так",
   "setup.retry": "Спробувати знову",
+  "note.engine.build_sees_no_gpu": "Перша спроба не змогла використати відеокарту, тому встановлено іншу збірку, яка її бачить.",
+  "note.engine.build_unavailable": "Однієї зі збірок llama.cpp для цього комп'ютера немає, тому взято наступну.",
   "runtime.error.model.out_of_memory": "Система зупинила модель: закінчилася оперативна пам'ять. Тепер на цьому комп'ютері більше пам'яті лишатиметься вільною для інших програм. Запустіть модель знову: вона може отримати коротший контекст або меншу модель.",
   "setup.close": "Закрити",
   "unit.tps": "ток/с",
@@ -327,6 +329,8 @@ const en: Record<Key, string> = {
   "setup.loading": "Loading the model into memory…",
   "setup.error": "Something went wrong",
   "setup.retry": "Try again",
+  "note.engine.build_sees_no_gpu": "The first build could not use the GPU, so another build that can see it was installed.",
+  "note.engine.build_unavailable": "One llama.cpp build is not available for this computer, so the next one was used.",
   "runtime.error.model.out_of_memory": "The system stopped the model: memory ran out. From now on more memory stays free for other programs on this computer. Start the model again: it may get a shorter context or a smaller model.",
   "setup.close": "Close",
   "unit.tps": "tok/s",
@@ -439,6 +443,12 @@ const table: Record<Key, string> = lang === "uk" ? uk : en;
 
 export function t(key: Key): string {
   return table[key];
+}
+
+/** A note from the core in words, falling back to its English message. */
+export function noteText(note: { code: string; message: string }): string {
+  const key = `note.${note.code}` as Key;
+  return key in table ? table[key] : note.message;
 }
 
 /** A known runtime error, in words; null for one the interface has no words for. */

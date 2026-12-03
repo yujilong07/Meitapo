@@ -106,3 +106,21 @@ that, swapping made the whole desktop stutter. So:
 Rejected: reading free memory again while the model runs and shrinking it (llama.cpp
 cannot shrink a loaded context; restarting mid-task loses the prompt cache), and
 lowering the model's OOM priority (the kernel would kill the user's programs instead).
+
+## 12. Plan only on GPUs the installed build confirmed (2026-12-03)
+
+The hardware probe sees a GPU and its driver, not whether a llama.cpp build can use it.
+On an RTX 4060 laptop the CUDA build (Linux archives do not bundle the CUDA runtime)
+listed no devices, so llama.cpp ran everything on the CPU, five times slower, with what
+the plan meant for VRAM landing in RAM. Nothing said so. So:
+- After installing, the build is asked (`llama-server --list-devices`); its devices are
+  stored with the install. The planner gets the profile as the build sees it
+  (`engines/devices.py confirmed_profile`).
+- A GPU build that lists no GPU of its kind is replaced by the next build in
+  `fallbacks` (CUDA or ROCm, then Vulkan, which needs only the GPU driver, then the
+  CPU), and a note names what it could not load (`ldd`: `libcudart.so.13`).
+- The server is pinned to the planned GPUs (`--device`); integrated GPUs are left out
+  (their memory is the RAM the plan keeps free), except on unified memory.
+Rejected: trusting the driver probe (it was wrong here), and installing the CUDA
+toolkit with the package manager (needs admin rights; offered later as a download of
+NVIDIA's redistributable runtime, decided by a measurement).

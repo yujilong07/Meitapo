@@ -27,10 +27,11 @@ from meitapo.calibration import Calibration, CalibrationStore
 from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import compute_overhead_bytes, kv_bytes_per_token, weight_bytes
 from meitapo.download import ProgressFn
-from meitapo.engines.llamacpp import EngineInstall, install, installed_engine
+from meitapo.engines.devices import confirmed_profile, device_args
+from meitapo.engines.llamacpp import EngineInstall, install_best, installed_engine
 from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, killed_for_memory, server_command
 from meitapo.hardware import HardwareProfile, detect
-from meitapo.hardware.types import GiB
+from meitapo.hardware.types import GiB, Note
 from meitapo.models.hub import find_quant, list_quants
 from meitapo.models.store import ModelStore, with_installed
 from meitapo.paths import data_dir
@@ -92,6 +93,9 @@ class RuntimeState(BaseModel):
     step: str = ""  # what is happening now (English; the UI words each phase itself)
     hardware: HardwareSummary = HardwareSummary()
     engine_installed: bool = False
+    # Why the installed llama.cpp build is the one it is (e.g. the CUDA build could not
+    # see the GPU, so the Vulkan one runs); the interface words them by code.
+    engine_notes: tuple[Note, ...] = ()
     calibrated: bool = False
     choices: tuple[ModelChoice, ...] = ()
     disk_free_bytes: int | None = None
@@ -120,7 +124,7 @@ class RuntimeDeps:
     calibrations: CalibrationStore = field(default_factory=CalibrationStore)
     find_engine: Callable[[], EngineInstall | None] = installed_engine
     install_engine: Callable[[httpx.Client, HardwareProfile, ProgressFn], EngineInstall] = (
-        lambda client, profile, progress: install(client, profile, progress=progress)
+        lambda client, profile, progress: install_best(client, profile, progress=progress)
     )
     http_client: Callable[[], httpx.Client] = _client
     make_server: Callable[[list[str], int, Path], LlamaServer] = (
@@ -138,7 +142,8 @@ class ModelRuntime:
         self._lock = threading.Lock()
         self._busy = threading.Lock()  # held while a worker runs
         self._server: LlamaServer | None = None
-        self._profile: HardwareProfile | None = None
+        self._hardware: HardwareProfile | None = None  # as detected
+        self._profile: HardwareProfile | None = None  # as the installed build can use it
 
     # -- public -----------------------------------------------------------------
 
@@ -186,11 +191,12 @@ class ModelRuntime:
 
     def _prepare(self) -> None:
         self._set(phase=Phase.DETECTING, step="Detecting hardware", error=None, error_code=None, progress=None)
-        profile = self.deps.detect()
-        self._profile = profile
+        self._hardware = self.deps.detect()
+        engine = self._usable_engine()
+        profile = self._profile
+        assert profile is not None
         settings = load_settings(self.deps.settings_path)
         choices = self._choices(profile)
-        engine = self.deps.find_engine()
         self._set(
             hardware=_summary(profile),
             engine_installed=engine is not None,
@@ -209,13 +215,17 @@ class ModelRuntime:
             self._set(phase=Phase.NEEDS_SETUP, step="Waiting for the user to choose a model")
 
     def _install_and_launch(self, ref: ModelRef) -> None:
-        profile = self._profile or self.deps.detect()
-        self._profile = profile
-        if self.deps.find_engine() is None:
+        if self._hardware is None:
+            self._hardware = self.deps.detect()
+        if self._usable_engine() is None:
             self._set(phase=Phase.INSTALLING, step="Installing llama.cpp", error=None, error_code=None)
             with self.deps.http_client() as client:
-                self.deps.install_engine(client, profile, self._progress("llama.cpp"))
-            self._set(engine_installed=True)
+                engine = self.deps.install_engine(client, self._hardware, self._progress("llama.cpp"))
+            self._set(engine_installed=True, engine_notes=engine.notes)
+            self._usable_engine()
+        profile = self._profile
+        assert profile is not None
+        self._set(hardware=_summary(profile), choices=self._choices(profile))
         store = self.deps.store
         if store.find(ref.id, ref.quant) is None:
             spec = self._catalog().get(ref.id)
@@ -255,6 +265,7 @@ class ModelRuntime:
             engine.server, installed.path, assignment,
             threads=profile.cpu.physical_cores, port=port, webui=False, flags=flags,
             sampling=catalog.get(ref.id).sampling,
+            device=device_args(profile, engine.devices, assignment.backend, assignment.gpu_layers > 0),
         )  # fmt: skip
         server = self.deps.make_server(command, port, self.deps.logs_dir / f"llama-server-{ref.id}.log")
         server.start()
@@ -289,6 +300,19 @@ class ModelRuntime:
             time.sleep(WATCH_INTERVAL)
 
     # -- helpers ----------------------------------------------------------------
+
+    def _usable_engine(self) -> EngineInstall | None:
+        """The installed build, if it can use the GPU it was installed for; sets the
+        profile the planner works with to what that build can see. A GPU build that
+        sees no GPU counts as missing, so setup installs one that does."""
+        assert self._hardware is not None
+        engine = self.deps.find_engine()
+        if engine is not None and not engine.sees_its_gpu:
+            engine = None
+        self._profile = confirmed_profile(self._hardware, engine.devices if engine else None)
+        if engine is not None:
+            self._set(engine_notes=engine.notes)
+        return engine
 
     def _remember_out_of_memory(self) -> int:
         """Keep more RAM free on this machine from now on; returns the new reserve."""

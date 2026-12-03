@@ -39,6 +39,7 @@ export interface RuntimeState {
   step: string;
   hardware: { cpu: string; ram_bytes: number; gpus: string[] };
   engine_installed: boolean;
+  engine_notes: { code: string; message: string }[];
   calibrated: boolean;
   choices: ModelChoice[];
   disk_free_bytes: number | null;

@@ -8,7 +8,7 @@
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import X from "@lucide/svelte/icons/x";
   import { bytes, memory, speed, tokens } from "../lib/format";
-  import { errorText, t } from "../lib/i18n";
+  import { errorText, noteText, t } from "../lib/i18n";
   import { app, chooseModel, notify, retry } from "../lib/store.svelte";
 
   let { dismissible, onClose }: { dismissible: boolean; onClose: () => void } = $props();
@@ -112,6 +112,9 @@
           <dt><CircleCheck size={15} /> {t("setup.engine")}</dt>
           <dd>{runtime.engine_installed ? t("setup.engine.ok") : t("setup.engine.missing")}</dd>
         </div>
+        {#each runtime.engine_notes as note (note.code + note.message)}
+          <div class="engine-note"><dt></dt><dd title={note.message}>{noteText(note)}</dd></div>
+        {/each}
         <div><dt><HardDrive size={15} /> {t("setup.disk")}</dt><dd>{bytes(runtime.disk_free_bytes)}</dd></div>
       </dl>
 
