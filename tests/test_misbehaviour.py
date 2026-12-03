@@ -70,6 +70,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes relative paths in a project's chat      they are taken in the project's folder; a
     (`app/core/config.py` landed in ~/app)         command in its folder before it exists is told
                                                    how to make it
+    (the app stopped a whole spec after 16 steps   no step count: the task goes on while it makes
+    and waited for "continue")                     progress; a task that fills the context has its
+                                                   older steps shortened to a line each
 """
 
 from __future__ import annotations
@@ -690,3 +693,45 @@ def test_writes_relative_paths_in_a_projects_chat(home: Path, tmp_path: Path):
     assert "~/Тест does not exist yet. write_file creates a file together with its folders" in failed.output
     assert (home / "Тест" / "app" / "core" / "config.py").read_text() == "DEBUG = False\n"
     assert not (home / "app").exists()
+
+
+def used(body: bytes, tokens: int) -> bytes:
+    """A streamed step whose context, as the server reports it, holds `tokens` tokens."""
+    usage = f"data: {json.dumps({'choices': [], 'timings': {'prompt_n': tokens}})}\n\n".encode()
+    return body.replace(b"data: [DONE]", usage + b"data: [DONE]")
+
+
+def test_a_whole_spec_is_not_cut_at_a_step_count(home: Path, tmp_path: Path):
+    """"Write it all yourself": the work went on for 16 steps, then the app ended the
+    task and the user had to say "continue". A task now goes on while it makes progress."""
+    writes = [sse(call("write_file", {"path": f"~/project/m{n}.py", "content": f"N = {n}\n"})) for n in range(25)]
+    chat, _ = run_task(
+        home, tmp_path, "Напиши всі модулі сам.", [*writes, sse(call("answer", {})), words("Усі 25 модулів готові.")],
+        guided=[json.dumps({"waits": False, "goes_on": False, "options": []})],
+    )  # fmt: skip
+    assert all((home / "project" / f"m{n}.py").exists() for n in range(25))
+    assert kinds(chat, "stuck") == [] and chat.messages[-1].content == "Усі 25 модулів готові."
+
+
+def test_a_long_task_is_shortened_when_it_fills_the_context(home: Path, tmp_path: Path):
+    big = "x = 1\n" * 400
+    writes = [
+        used(sse(call("write_file", {"path": f"~/project/m{n}.py", "content": big})), 6000 if n == 5 else 2500)
+        for n in range(8)
+    ]
+    chat, model = run_task(
+        home, tmp_path, "Напиши всі модулі сам.", [*writes, sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps({"waits": False, "goes_on": False, "options": []})], context=8192,
+    )  # fmt: skip
+    assert [m.kind for m in chat.messages].count("checkpoint") == 1  # once: the next steps fit again
+    after = [r["messages"] for r in model.stepped if chat_module.SHORTENED in str(r["messages"][2:3])]
+    assert after, "no step was sent shortened"
+    first = after[0]  # [system, request, the steps so far, the latest steps whole...]
+    assert first[1]["content"].startswith("Напиши всі модулі сам.")  # the request stays whole
+    note = first[2]["content"]
+    assert "Steps so far: write_file ~/project/m0.py" in note and "read a file again" in note
+    before = model.stepped[model.stepped.index(next(r for r in model.stepped if r["messages"] == first)) - 1]
+    assert len(json.dumps(first)) < 0.6 * len(json.dumps(before["messages"]))  # early writes not sent whole
+    prefixes = [r[:4] for r in after]
+    assert all(p == prefixes[0] for p in prefixes)  # one rebuild of the cache, then it holds
+    assert all((home / "project" / f"m{n}.py").exists() for n in range(8))

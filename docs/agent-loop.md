@@ -17,7 +17,7 @@ questions are answered in words, as the model would answer them on its own.
   step; in words it is cut, keeping the text an answer or question carried, and so is a
   tool result the model imagines after it.
 - **No progress is detected by the app**: a repeated call (it only counts while no file
-  changed), `MAX_FAILURES` failures in a row, or the step limit. Then the model may
+  changed) or `MAX_FAILURES` failures in a row. Then the model may
   only answer or ask (`STUCK`, `STUCK_REASONS`). The note repeats the last failure, so
   the model reports what happened instead of inventing a result.
 - **A repeated call is not run again**: the model gets the earlier result back
@@ -96,8 +96,14 @@ The same way in every language, never per framework:
   that this one runs instead (`runtime.describe_model`): users ask the model about
   itself, and only the app knows. It changes only with the model server, whose cache
   starts empty anyway.
+- **A task has no step count.** It goes on while it makes progress, as Claude Code and
+  Codex do; `MAX_STEPS` (200) only ends a loop nobody noticed.
 - **The current task is append-only**: never rewritten, because llama-server's prompt
-  cache keys on the prefix and on a CPU re-reading costs minutes.
+  cache keys on the prefix and on a CPU re-reading costs minutes. The one exception is a
+  task that fills `SHORTEN_AT` of the context: a checkpoint note goes in, and from then on
+  the steps before it are sent one line each (`_shortened`: the request whole, every step,
+  the files written, the model's latest words). The cache is rebuilt once there, not at
+  every step.
 - **Finished tasks are compacted** deterministically (`_compact`): the request, one line
   of steps, the final words.
 - **Notes from the app** state facts (what failed and why), never imply a result.

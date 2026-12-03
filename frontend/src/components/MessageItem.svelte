@@ -112,6 +112,8 @@
     <code>cd {message.detail.folder} && {message.detail.command}</code>
     {#if message.detail.url}<span>{t("message.run_hint.open")} <code>{message.detail.url}</code></span>{/if}
   </div>
+{:else if message.role === "note" && message.kind === "checkpoint"}
+  <div class="note">{t("message.checkpoint")}</div>
 {:else if message.role === "note"}
   <div class="note">{t("message.note")}</div>
 {:else if message.role === "user"}

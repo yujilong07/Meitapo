@@ -58,7 +58,20 @@ from meitapo.paths import data_dir
 
 DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a second
 TITLE_LENGTH = 48
-MAX_STEPS = 16  # model calls per user message, so a confused model cannot loop forever
+# A task goes on while it makes progress, as Claude Code and Codex work: what stops it is
+# no progress (the same step again, failures in a row), never a count of steps. (It was 16:
+# a whole project spec ended after 16 steps with "say continue".) This bound only ends a
+# loop nobody noticed; past it the model reports what is done and what is left.
+MAX_STEPS = 200
+# When a step's context passes this share of the model's context, the task's older steps
+# are shortened to one line each; the request and the latest steps stay whole. One rebuild
+# of the prompt cache, not one per step (see `history`).
+SHORTEN_AT = 0.7
+KEEP_WHOLE = 2  # latest messages of the task kept whole when it is shortened (the rest: a line each)
+SHORTENED = (
+    "[Meitapo] Note from the app: the earlier steps of this task are shortened to one line each to fit your "
+    "context. Files are as those steps left them: read a file again before you change it. Go on with the task."
+)
 REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
 # A sentence this long, word for word from an earlier answer, is copied, not said again by
 # chance (Qwen3 1.7B ended three answers in a row with the same 115-character sentence).
@@ -284,7 +297,14 @@ def history(
     current = starts[-1] if starts else 0
     for begin, end in zip(starts, starts[1:]):
         out += _compact(chat.messages[begin:end], language)
-    for m in chat.messages[current:]:
+    task = chat.messages[current:]
+    # A long task is shortened at its last checkpoint: the steps before it one line each.
+    cut = max((i for i, m in enumerate(task) if m.kind == "checkpoint"), default=0)
+    if cut:
+        out += _shortened(task[:cut], language)
+    for m in task[cut:]:
+        if m.kind == "checkpoint":
+            continue  # said in the shortened part
         if m.role in ("user", "note"):
             if m.content:  # an empty diagnosis (the model found no fix) says nothing
                 out.append(_user_entry(m, language) if m.role == "user" else {"role": "user", "content": m.content})
@@ -326,6 +346,20 @@ def _compact(task: list[Message], language: str | None) -> list[dict]:
     words = [m.content.strip() for m in task[1:] if m.role == "assistant" and not m.repeat and m.content.strip()]
     if words:
         out.append({"role": "assistant", "content": "\n\n".join(words)})
+    return out
+
+
+def _shortened(task: list[Message], language: str | None) -> list[dict]:
+    """The current task up to a checkpoint: the request whole, every step in one line (the
+    files written are named, so the model knows what exists), and its latest words (its
+    plan of what comes next). The same text at every step until the next checkpoint."""
+    out = [_user_entry(task[0], language)]
+    calls = [c for m in task[1:] if m.role == "assistant" and not m.repeat for c in m.tool_calls if c.status != "running"]
+    steps = "; ".join(_step(c) for c in calls) or "none"
+    out.append({"role": "user", "content": f"{SHORTENED}\nSteps so far: {steps}."})
+    words = [m.content.strip() for m in task[1:] if m.role == "assistant" and not m.repeat and m.content.strip()]
+    if words:
+        out.append({"role": "assistant", "content": _clip(words[-1], EARLIER_CHARS)})
     return out
 
 
@@ -795,6 +829,7 @@ class ChatService:
                         answer = self._next_answer(chat)
             for step in range(MAX_STEPS):
                 if step:
+                    self._shorten_if_full(chat)
                     answer = Message(role="assistant", status="streaming")
                     chat.messages.append(answer)
                     self._touch(chat)
@@ -962,6 +997,21 @@ class ChatService:
             chat.updated = _now()
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
+
+    def _shorten_if_full(self, chat: Chat) -> None:
+        """Put a checkpoint into a task whose last step filled most of the model's context:
+        the steps before it are sent one line each from now on (see `history`)."""
+        context = self._context()
+        last = next((m for m in reversed(chat.messages) if m.role == "assistant" and m.stats), None)
+        if not context or last is None or last.stats.context_used < SHORTEN_AT * context:
+            return
+        start = max(i for i, m in enumerate(chat.messages) if m.role == "user")
+        since = max((i for i, m in enumerate(chat.messages) if m.kind == "checkpoint" and i > start), default=start)
+        at = len(chat.messages) - KEEP_WHOLE
+        if at <= since + 1:
+            return  # nothing to shorten yet: the latest steps alone fill it
+        chat.messages.insert(at, Message(role="note", kind="checkpoint"))
+        self._touch(chat)
 
     def _breaks_check(
         self, chat: Chat, call: ToolCall, repro: tuple[Path, str] | None, checks: dict[str, list[str]]
