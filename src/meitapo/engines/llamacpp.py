@@ -11,9 +11,11 @@ llama.cpp publishes a build for every commit as a release tagged `bNNNNN`
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import stat
+import subprocess
 import tarfile
 import zipfile
 from dataclasses import dataclass
@@ -84,15 +86,76 @@ def engines_dir() -> Path:
 # Choosing a build
 
 
-def choose_variant(profile: HardwareProfile) -> Variant:
-    """The backend that will use the best accelerator the planner can use."""
+def choose_variant(profile: HardwareProfile, libraries: frozenset[str] = frozenset()) -> Variant:
+    """The build for the best accelerator, using what is already set up here.
+
+    A vendor build (CUDA, ROCm) needs the vendor's runtime libraries; Linux archives do
+    not bring them (Windows CUDA builds do: `cudart_asset`). So it is chosen only when
+    they come with it or `libraries` (`system_libraries`) has them, e.g. the CUDA
+    toolkit is installed. Otherwise Vulkan, which needs only the
+    GPU driver: a small download that works now. Whether a vendor build would be
+    faster is measured before offering its runtime (hundreds of MB)."""
     if profile.unified_memory and any(Backend.METAL in g.backends for g in profile.gpus):
         return Variant.METAL
     discrete = [g for g in profile.gpus if g.usable and not g.integrated]
-    for backend, variant in ((Backend.CUDA, Variant.CUDA), (Backend.ROCM, Variant.ROCM), (Backend.VULKAN, Variant.VULKAN)):
+    cuda_ready = profile.os == "windows" or bool(cuda_runtimes(libraries))  # Windows: runtime downloaded with it
+    if any(Backend.CUDA in g.backends for g in discrete) and cuda_ready:
+        return Variant.CUDA
+    if any(Backend.ROCM in g.backends for g in discrete) and rocm_runtime(libraries):
+        return Variant.ROCM
+    if any(Backend.VULKAN in g.backends for g in discrete):
+        return Variant.VULKAN
+    for backend, variant in ((Backend.CUDA, Variant.CUDA), (Backend.ROCM, Variant.ROCM)):
         if any(backend in g.backends for g in discrete):
-            return variant
+            return variant  # no Vulkan to fall back on: try it (a note says what it misses)
     return Variant.CPU
+
+
+# -- what is already installed --------------------------------------------------------
+
+_CUDA_LINUX = re.compile(r"^lib(cudart|cublas)\.so\.(\d+)$")
+_CUDA_WINDOWS = re.compile(r"^(cudart|cublas)64_(\d+)\.dll$")
+
+
+def system_libraries(os_name: str) -> frozenset[str]:
+    """Shared library file names the system can load (lower case): Linux's loader cache
+    and LD_LIBRARY_PATH, Windows' PATH. Never raises; empty when unknown."""
+    names: set[str] = set()
+    try:
+        if os_name == "linux":
+            done = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True, timeout=30, check=False)
+            names |= parse_ldconfig(done.stdout)
+            folders = os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+        elif os_name == "windows":
+            folders = os.environ.get("PATH", "").split(os.pathsep)
+        else:
+            return frozenset()
+        for folder in filter(None, folders):
+            path = Path(folder)
+            if path.is_dir():
+                names |= {f.name.lower() for f in path.iterdir()}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return frozenset(names)
+
+
+def parse_ldconfig(text: str) -> frozenset[str]:
+    """`ldconfig -p` lines ("\tlibcudart.so.13 (libc6,x86-64) => /usr/...") -> names."""
+    return frozenset(line.split()[0].lower() for line in text.splitlines()[1:] if "=>" in line)
+
+
+def cuda_runtimes(libraries: frozenset[str]) -> frozenset[int]:
+    """CUDA major versions whose runtime and cuBLAS are both installed."""
+    found: dict[str, set[int]] = {"cudart": set(), "cublas": set()}
+    for name in libraries:
+        match = _CUDA_LINUX.match(name) or _CUDA_WINDOWS.match(name)
+        if match:
+            found[match.group(1)].add(int(match.group(2)))
+    return frozenset(found["cudart"] & found["cublas"])
+
+
+def rocm_runtime(libraries: frozenset[str]) -> bool:
+    return any(n.startswith(("libamdhip64.so", "amdhip64")) for n in libraries)
 
 
 def fallbacks(profile: HardwareProfile, first: Variant) -> list[Variant]:
@@ -137,9 +200,15 @@ def _version(text: str) -> tuple[int, ...]:
 
 
 def select_asset(
-    asset_names: list[str], os_name: str, arch: str, variant: Variant, min_compute_capability: float | None = None
+    asset_names: list[str],
+    os_name: str,
+    arch: str,
+    variant: Variant,
+    min_compute_capability: float | None = None,
+    cuda_majors: frozenset[int] = frozenset(),
 ) -> str | None:
-    """Pick the archive for this machine from one release's asset names."""
+    """Pick the archive for this machine from one release's asset names. `cuda_majors`:
+    the CUDA runtimes installed here; a CUDA build for one of them is preferred."""
     pattern = _asset_regex(os_name, arch, variant)
     matches = [(name, m) for name in asset_names if (m := pattern.match(name))]
     if variant is not Variant.CUDA or not matches:
@@ -149,6 +218,8 @@ def select_asset(
     usable = [(name, _version(m.group("ver"))) for name, m in matches]
     if old_gpu:
         usable = [(name, v) for name, v in usable if v < (13,)]
+    installed = [(name, v) for name, v in usable if v[0] in cuda_majors]
+    usable = installed or usable
     return max(usable, key=lambda item: item[1])[0] if usable else None
 
 
@@ -168,7 +239,9 @@ class Build:
     urls: tuple[str, ...]
 
 
-def find_build(client: httpx.Client, profile: HardwareProfile, variant: Variant) -> Build:
+def find_build(
+    client: httpx.Client, profile: HardwareProfile, variant: Variant, cuda_majors: frozenset[int] = frozenset()
+) -> Build:
     """Newest build release that has an archive for this machine and variant."""
     cuda_gpus = [g.compute_capability for g in profile.gpus if Backend.CUDA in g.backends and g.compute_capability]
     min_cc = min(cuda_gpus) if cuda_gpus else None
@@ -179,7 +252,7 @@ def find_build(client: httpx.Client, profile: HardwareProfile, variant: Variant)
             if not BUILD_TAG_RE.match(release.get("tag_name", "")):
                 continue
             by_name = {a["name"]: a for a in release.get("assets", [])}
-            chosen = select_asset(list(by_name), profile.os, profile.cpu.arch, variant, min_cc)
+            chosen = select_asset(list(by_name), profile.os, profile.cpu.arch, variant, min_cc, cuda_majors)
             if chosen is None:
                 continue
             names = [chosen]
@@ -207,10 +280,11 @@ def install(
     *,
     root: Path | None = None,
     progress: ProgressFn | None = None,
+    cuda_majors: frozenset[int] = frozenset(),
 ) -> EngineInstall:
     root = root or engines_dir()
     variant = variant or choose_variant(profile)
-    build = find_build(client, profile, variant)
+    build = find_build(client, profile, variant, cuda_majors)
     target = root / f"{build.tag}-{variant}"
     if not (target / "manifest.json").exists():
         staging = root / f".staging-{build.tag}-{variant}"
@@ -238,15 +312,24 @@ def install_best(
     *,
     root: Path | None = None,
     progress: ProgressFn | None = None,
+    libraries: frozenset[str] | None = None,
 ) -> EngineInstall:
     """Install the build for the best accelerator here, and make sure it can use it:
     a build that lists no GPU (a CUDA build without the CUDA runtime) is replaced by
     the next one (`fallbacks`), and the notes say why. Never silently the CPU."""
     notes: list[Note] = []
-    chain = fallbacks(profile, choose_variant(profile))
+    libraries = system_libraries(profile.os) if libraries is None else libraries
+    first = choose_variant(profile, libraries)
+    if first is Variant.VULKAN and any(Backend.CUDA in g.backends for g in profile.gpus if not g.integrated):
+        notes.append(Note(
+            code="engine.vulkan_without_cuda",
+            message="The NVIDIA GPU runs through Vulkan: the CUDA runtime is not installed here.",
+        ))  # fmt: skip
+    chain = fallbacks(profile, first)
+    cuda_majors = cuda_runtimes(libraries)
     for variant in chain:
         try:
-            engine = install(client, profile, variant, root=root, progress=progress)
+            engine = install(client, profile, variant, root=root, progress=progress, cuda_majors=cuda_majors)
         except EngineError as exc:
             notes.append(Note(code="engine.build_unavailable", message=f"No {variant} build of llama.cpp: {exc}"))
             continue

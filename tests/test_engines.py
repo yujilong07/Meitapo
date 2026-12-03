@@ -17,6 +17,8 @@ from meitapo.engines.llamacpp import (
     EngineError,
     Variant,
     choose_variant,
+    cuda_runtimes,
+    parse_ldconfig,
     cudart_asset,
     find_build,
     install,
@@ -85,18 +87,61 @@ def test_windows_cuda_needs_the_runtime_archive():
     assert cudart_asset(ASSETS, "llama-b12902-bin-ubuntu-x64.tar.gz") is None
 
 
+CUDA13 = frozenset({"libcudart.so.13", "libcublas.so.13"})
+
+
 @pytest.mark.parametrize(
-    ("profile", "variant"),
+    ("profile", "libraries", "variant"),
     [
-        ("laptop_i7_mx150_nouveau", Variant.CPU),  # GPU unusable, iGPU ignored
-        ("laptop_i7_mx150_nvidia", Variant.CUDA),
-        ("workstation_rtx4090_64gb", Variant.CUDA),
-        ("macbook_m3_max_64gb", Variant.METAL),
-        ("laptop_cpu_only_8gb", Variant.CPU),
+        ("laptop_i7_mx150_nouveau", frozenset(), Variant.CPU),  # GPU unusable, iGPU ignored
+        ("laptop_i7_mx150_nvidia", frozenset(), Variant.VULKAN),  # no CUDA runtime: Vulkan works now
+        ("laptop_i7_mx150_nvidia", CUDA13, Variant.CUDA),  # the CUDA toolkit is installed
+        ("workstation_rtx4090_64gb", frozenset({"libcudart.so.13"}), Variant.VULKAN),  # no cuBLAS: not usable
+        ("workstation_rtx4090_64gb", CUDA13, Variant.CUDA),
+        ("macbook_m3_max_64gb", frozenset(), Variant.METAL),
+        ("laptop_cpu_only_8gb", CUDA13, Variant.CPU),
     ],
 )
-def test_variant_follows_the_hardware(profile, variant):
-    assert choose_variant(load_profile(profile)) is variant
+def test_variant_uses_what_is_already_set_up(profile, libraries, variant):
+    assert choose_variant(load_profile(profile), libraries) is variant
+
+
+def test_windows_gets_the_cuda_build_with_its_runtime():
+    # llama.cpp publishes the CUDA runtime for Windows next to the build; it is installed with it.
+    windows = load_profile("workstation_rtx4090_64gb").model_copy(update={"os": "windows"})
+    assert choose_variant(windows, frozenset()) is Variant.CUDA
+
+
+def test_an_amd_gpu_uses_rocm_only_when_it_is_installed():
+    from meitapo.hardware.types import Backend, GpuVendor
+
+    profile = load_profile("workstation_rtx4090_64gb")
+    amd = profile.gpus[0].model_copy(update={
+        "vendor": GpuVendor.AMD, "name": "AMD Radeon RX 7900 XTX", "backends": (Backend.ROCM, Backend.VULKAN),
+    })  # fmt: skip
+    profile = profile.model_copy(update={"gpus": (amd,)})
+    assert choose_variant(profile, frozenset()) is Variant.VULKAN
+    assert choose_variant(profile, frozenset({"libamdhip64.so.6"})) is Variant.ROCM
+
+
+def test_installed_libraries_are_read():
+    ldconfig = (
+        "1234 libs found in cache `/etc/ld.so.cache'\n"
+        "\tlibcudart.so.12 (libc6,x86-64) => /usr/local/cuda/lib64/libcudart.so.12\n"
+        "\tlibcublas.so.12 (libc6,x86-64) => /usr/local/cuda/lib64/libcublas.so.12\n"
+        "\tlibvulkan.so.1 (libc6,x86-64) => /lib64/libvulkan.so.1\n"
+    )
+    libraries = parse_ldconfig(ldconfig)
+    assert "libvulkan.so.1" in libraries
+    assert cuda_runtimes(libraries) == {12}
+    assert cuda_runtimes(frozenset({"cudart64_13.dll", "cublas64_13.dll"})) == {13}  # Windows
+    assert cuda_runtimes(frozenset({"cudart64_13.dll"})) == frozenset()
+
+
+def test_a_cuda_build_for_the_installed_runtime_is_picked():
+    # CUDA 12 installed, the GPU supports 13 too: the 12.8 build runs, the 13.5 one would not.
+    chosen = select_asset(ASSETS, "linux", "x86_64", Variant.CUDA, 8.9, frozenset({12}))
+    assert chosen == "llama-b12902-bin-ubuntu-cuda-12.8-x64.tar.gz"
 
 
 # --- installing -------------------------------------------------------------------

@@ -31,9 +31,11 @@ from meitapo.engines.llamacpp import (
     EngineInstall,
     Variant,
     choose_variant,
+    cuda_runtimes,
     install,
     install_best,
     installed_engine,
+    system_libraries,
 )
 from meitapo.engines.server import (
     DEFAULT_HOST,
@@ -92,14 +94,17 @@ def register(commands: argparse._SubParsersAction) -> None:
 
 def run_install(args: argparse.Namespace) -> int:
     profile = detect()  # the hardware itself, not what the current build can see
-    variant = Variant(args.variant) if args.variant else choose_variant(profile)
+    libraries = system_libraries(profile.os)  # a CUDA or ROCm runtime already set up here
+    variant = Variant(args.variant) if args.variant else choose_variant(profile, libraries)
     print(f"Installing llama.cpp ({variant} build for {profile.os}/{profile.cpu.arch})")
     try:
         with http_client() as client:
             if args.variant:
-                engine = install(client, profile, variant, progress=Progress("llama.cpp"))
+                engine = install(
+                    client, profile, variant, progress=Progress("llama.cpp"), cuda_majors=cuda_runtimes(libraries)
+                )
             else:
-                engine = install_best(client, profile, progress=Progress("llama.cpp"))
+                engine = install_best(client, profile, progress=Progress("llama.cpp"), libraries=libraries)
     except (EngineError, DownloadError, httpx.HTTPError) as exc:
         raise CliError(str(exc)) from exc
     for note in engine.notes:

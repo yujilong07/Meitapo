@@ -124,3 +124,22 @@ the plan meant for VRAM landing in RAM. Nothing said so. So:
 Rejected: trusting the driver probe (it was wrong here), and installing the CUDA
 toolkit with the package manager (needs admin rights; offered later as a download of
 NVIDIA's redistributable runtime, decided by a measurement).
+
+## 13. Use the GPU runtime that is already set up; otherwise Vulkan (2026-12-03)
+
+Some users have the CUDA toolkit (or ROCm) installed, most do not. A CUDA build without
+the CUDA runtime sees no GPU (decision 12), and downloading the build to find that out
+costs ~230 MB. So before choosing a build, Meitapo reads which libraries the system can
+load (`ldconfig -p` and `LD_LIBRARY_PATH` on Linux, `PATH` on Windows;
+`engines/llamacpp.py system_libraries`):
+- CUDA build only when both `libcudart` and `libcublas` of one major version are there,
+  and then the build for that version (CUDA 12 installed: the 12.8 build, not 13.x);
+  on Windows always, since llama.cpp publishes the runtime next to the build;
+- ROCm build only when `libamdhip64` is there;
+- otherwise Vulkan, which needs only the GPU driver, with a note
+  (`engine.vulkan_without_cuda`) when an NVIDIA GPU runs through it.
+A GPU with no Vulkan still gets the vendor build (nothing else could use it); the
+fallback of decision 12 covers the rest. Rejected: always CUDA first (a 230 MB download
+that cannot run on most Linux machines), always Vulkan (wastes a working CUDA setup).
+Whether downloading NVIDIA's runtime (~450 MB) is worth it is a measurement, not a guess:
+offered later with the numbers.

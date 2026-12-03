@@ -145,18 +145,35 @@ def _engine(tmp_path: Path, variant: Variant, listing: str) -> EngineInstall:
     )  # fmt: skip
 
 
-def test_a_cuda_build_without_the_cuda_runtime_is_replaced_by_vulkan(tmp_path: Path, monkeypatch):
+CUDA13 = frozenset({"libcudart.so.13", "libcublas.so.13"})
+
+
+def test_without_the_cuda_runtime_vulkan_is_installed_and_says_why(tmp_path: Path, monkeypatch):
+    tried = []
+
+    def install(client, profile, variant, **kw):
+        tried.append(variant)
+        return _engine(tmp_path, variant, VULKAN_LISTING)
+
+    monkeypatch.setattr(llamacpp, "install", install)
+    engine = install_best(httpx.Client(), load_profile(LAPTOP), root=tmp_path, libraries=frozenset())
+    assert tried == [Variant.VULKAN]  # no 230 MB CUDA build that could not run anyway
+    assert engine.variant is Variant.VULKAN and engine.sees_its_gpu
+    assert [n.code for n in engine.notes] == ["engine.vulkan_without_cuda"]
+
+
+def test_a_cuda_build_that_still_sees_no_gpu_is_replaced_by_vulkan(tmp_path: Path, monkeypatch):
     builds = {Variant.CUDA: NO_DEVICES, Variant.VULKAN: VULKAN_LISTING}
     tried = []
 
-    def install(client, profile, variant, *, root=None, progress=None):
-        tried.append(variant)
+    def install(client, profile, variant, **kw):
+        tried.append((variant, kw.get("cuda_majors")))
         return _engine(tmp_path, variant, builds[variant])
 
     monkeypatch.setattr(llamacpp, "install", install)
     monkeypatch.setattr(llamacpp, "missing_libraries", lambda root, backend: ("libcudart.so.13",))
-    engine = install_best(httpx.Client(), load_profile(LAPTOP), root=tmp_path)
-    assert tried == [Variant.CUDA, Variant.VULKAN]
+    engine = install_best(httpx.Client(), load_profile(LAPTOP), root=tmp_path, libraries=CUDA13)
+    assert tried == [(Variant.CUDA, {13}), (Variant.VULKAN, {13})]  # the build for the installed CUDA 13
     assert engine.variant is Variant.VULKAN and engine.sees_its_gpu
     assert [n.code for n in engine.notes] == ["engine.build_sees_no_gpu"]
     assert "libcudart.so.13" in engine.notes[0].message  # says why, never silently the CPU
@@ -167,8 +184,8 @@ def test_a_build_that_works_is_kept(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         llamacpp, "install", lambda client, profile, variant, **kw: _engine(tmp_path, variant, CUDA_LISTING)
     )
-    engine = install_best(httpx.Client(), load_profile(LAPTOP), root=tmp_path)
-    assert engine.variant is Variant.CUDA and engine.notes == ()
+    engine = install_best(httpx.Client(), load_profile(LAPTOP), root=tmp_path, libraries=CUDA13)
+    assert engine.variant is Variant.CUDA and engine.notes == ()  # the toolkit was already there
 
 
 def test_when_no_build_sees_the_gpu_the_cpu_build_runs_and_says_so(tmp_path: Path, monkeypatch):
@@ -176,6 +193,6 @@ def test_when_no_build_sees_the_gpu_the_cpu_build_runs_and_says_so(tmp_path: Pat
         llamacpp, "install", lambda client, profile, variant, **kw: _engine(tmp_path, variant, NO_DEVICES)
     )
     monkeypatch.setattr(llamacpp, "missing_libraries", lambda root, backend: ())
-    engine = install_best(httpx.Client(), load_profile(LAPTOP), root=tmp_path)
+    engine = install_best(httpx.Client(), load_profile(LAPTOP), root=tmp_path, libraries=CUDA13)
     assert engine.variant is Variant.CPU and engine.sees_its_gpu  # nothing to see for a CPU build
     assert [n.code for n in engine.notes] == ["engine.build_sees_no_gpu", "engine.build_sees_no_gpu"]
