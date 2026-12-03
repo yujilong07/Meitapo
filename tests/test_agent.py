@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 from pathlib import Path
 
 import httpx
@@ -457,7 +458,7 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
     assert not wants_new_files("виправ помилку у ~/project/app.py")  # edits stay in the free loop
 
     plan = {"folder": "~/shop", "files": [{"path": "app.py", "purpose": "Flask CRUD"}],
-            "start": f"{sys.executable} app.py", "kind": "program"}
+            "start": f"{shlex.quote(sys.executable)} app.py", "kind": "program"}
     replies = [
         json.dumps(plan),
         "```python\ndef create(:\n    pass\n```",  # a syntax error...
@@ -498,7 +499,7 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
     answer, hint = chat.messages[-2], chat.messages[-1]
     assert answer.content == "- app.py: Flask CRUD"
     assert [c.name for c in answer.tool_calls] == ["write_file", "trial_run"]
-    assert hint.kind == "run_hint" and hint.detail["command"] == f"{sys.executable} app.py"
+    assert hint.kind == "run_hint" and hint.detail["command"] == f"{shlex.quote(sys.executable)} app.py"
 
 
 def test_file_names_echoed_into_content_are_dropped():
@@ -739,7 +740,7 @@ def test_a_trial_run_uses_a_site_like_a_browser(tmp_path: Path):
     from meitapo.agent.trial import trial
 
     (tmp_path / "server.py").write_text(SITE)
-    result = trial(f"{sys.executable} server.py", tmp_path, "server", wait=15)
+    result = trial(f"{shlex.quote(sys.executable)} server.py", tmp_path, "server", wait=15)
     assert result.url is not None and result.port_from_env
     assert not result.ok
     assert "GET /broken (a link on /) answered 500: Internal Server Error." in result.problems
@@ -756,14 +757,14 @@ def test_a_trial_run_of_a_program(tmp_path: Path):
     from meitapo.agent.trial import trial
 
     (tmp_path / "ok.py").write_text("print('done')\n")
-    assert trial(f"{sys.executable} ok.py", tmp_path, "program").ok
+    assert trial(f"{shlex.quote(sys.executable)} ok.py", tmp_path, "program").ok
     (tmp_path / "crash.py").write_text("import sys\nprint('bad', file=sys.stderr)\nsys.exit(3)\n")
-    crashed = trial(f"{sys.executable} crash.py", tmp_path, "program")
+    crashed = trial(f"{shlex.quote(sys.executable)} crash.py", tmp_path, "program")
     assert not crashed.ok and "exit code 3" in crashed.problems[0] and "bad" in crashed.output
     (tmp_path / "ask.py").write_text("name = input('name? ')\nprint(name)\n")
-    asked = trial(f"{sys.executable} ask.py", tmp_path, "program")
+    asked = trial(f"{shlex.quote(sys.executable)} ask.py", tmp_path, "program")
     assert asked.ok and "reads input" in asked.note
-    exited = trial(f"{sys.executable} ok.py", tmp_path, "server", wait=5)
+    exited = trial(f"{shlex.quote(sys.executable)} ok.py", tmp_path, "server", wait=5)
     assert not exited.ok and "instead of starting a server" in exited.problems[0]
 
 

@@ -35,6 +35,7 @@ never come back unnoticed. No real model and no network: the whole file runs in 
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -139,7 +140,7 @@ def test_reads_a_file_that_is_not_there(home: Path, tmp_path: Path):
 def test_fixes_with_a_change_that_changes_nothing(home: Path, tmp_path: Path):
     program = "import sys\nsys.exit('boom')\n"
     plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
-            "start": f"{sys.executable} main.py", "kind": "program"}  # fmt: skip
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
     same = {"cause": "It exits with boom.", "action": "edit_file", "path": "main.py", "old": "",
             "new": program, "content": "", "command": ""}  # fmt: skip
     chat, model = run_task(
@@ -206,7 +207,7 @@ def test_never_runs_the_failing_command_in_a_repair(home: Path, tmp_path: Path):
     chat, model = run_task(
         home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
         steps=[words("Виправив double у calc.py, check.py проходить.")],
-        guided=[json.dumps({"command": f"{sys.executable} check.py"}), json.dumps(fix)],
+        guided=[json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"}), json.dumps(fix)],
     )  # fmt: skip
     trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
     assert [c.status for c in trials] == ["error", "done"]  # the app ran it, fixed, ran it again
