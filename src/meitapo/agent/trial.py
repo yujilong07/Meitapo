@@ -92,7 +92,12 @@ class TrialResult:
     def signature(self) -> str:
         """The same problems and the same last error mean the last fix changed nothing."""
         errors = re.findall(r"^\s*([\w.]*(?:Error|Exception)\b.*)$", self.output, re.M)
-        return re.sub(r"\d+", "#", "\n".join(self.problems) + "\n" + (errors[-1] if errors else ""))
+        # No English error word (a compiler or make in another language says "помилка"):
+        # the last line it printed. Without it every failure looked the same, and a fix
+        # that moved the build on to the next error was taken for no progress.
+        lines = [line.strip() for line in self.output.splitlines() if line.strip()]
+        last = errors[-1] if errors else lines[-1] if lines else ""
+        return re.sub(r"\d+", "#", "\n".join(self.problems) + "\n" + last)
 
 
 def trial(command: str, root: Path, kind: str, bin_dir: str = "", wait: float | None = None) -> TrialResult:

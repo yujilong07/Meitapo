@@ -18,6 +18,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from meitapo.agent import facts
+
 Kind = Literal["server", "program", "library"]
 
 
@@ -90,10 +92,18 @@ def missing_package(chain: Toolchain, output: str, root: Path) -> str | None:
                 name = "/".join(name.split("/")[:2])  # @scope/package/sub -> @scope/package
             else:
                 name = name.split("/")[0]
-            if (root / name).exists() or any(root.glob(f"{name}.*")):
+            if _ours(root, name):
                 return None
             return chain.packages.get(name, name)
     return None
+
+
+def _ours(root: Path, name: str) -> bool:
+    """The project has a module of this name, at any depth (`from models import Item`
+    inside shop/ means shop/models.py: a wrong import, not a package to download)."""
+    if (root / name).exists() or any(root.glob(f"{name}.*")):
+        return True
+    return any(path.stem == name or name in path.relative_to(root).parts[:-1] for path in facts.code_files(root))
 
 
 def install_command(chain: Toolchain, root: Path, package: str) -> str:

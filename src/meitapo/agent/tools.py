@@ -18,7 +18,7 @@ import platform
 import re
 import signal
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from meitapo.agent import facts, web
@@ -309,6 +309,28 @@ class Toolbox:
 
     # -- writing and commands (need the user) -----------------------------------------
 
+    def owner_of(self, target: Path, old_text: str) -> Path | None:
+        """The one other project file that has old_text exactly once, or None."""
+        places = self._places(target, old_text)
+        return places[0] if len(places) == 1 else None
+
+    def _places(self, target: Path, old_text: str) -> list[Path]:
+        """Project files near target (not target) that have old_text exactly once."""
+        needle = old_text.strip()
+        if not needle:
+            return []
+        found = []
+        for path in facts.code_files(target.parent)[:100]:
+            if path == target or self.policy.check_read(path) is not None:
+                continue
+            try:
+                text = _text(path)
+            except (ValueError, OSError):
+                continue
+            if text.count(old_text) == 1:
+                found.append(path)
+        return found
+
     def _edit_help(self, target: Path, old_text: str, current: str) -> str:
         """Exact facts after old_text was not found, so the next call can be right: the
         project file that does contain it (small models mix up which file a line is in),
@@ -353,6 +375,15 @@ class Toolbox:
         if old_text == new_text:
             raise ValueError("new_text is the same as old_text, so nothing would change: put the corrected code in new_text")
         count = current.count(old_text) if old_text else 0
+        if count == 0 and (owner := self.owner_of(target, old_text)) is not None:
+            # Small models mix up which file a line is in (Qwen3 1.7B: the line it meant
+            # was in stats.py, the path it gave check_stats.py, even after being told). The
+            # text is in one project file only: that is the file it meant. The user still
+            # sees the real path on the change.
+            other = _text(owner)
+            result = self._propose(owner, other.replace(old_text, new_text, 1), self.policy.check_write(owner))
+            moved = f"old_text is not in {path}; it is in {self.policy.show(owner)}, so that file was changed. "
+            return replace(result, output=moved + result.output) if result.output else result
         if count != 1:
             found = "not found" if count == 0 else f"found {count} times; include more surrounding text"
             hint = self._edit_help(target, old_text, current) if count == 0 else ""

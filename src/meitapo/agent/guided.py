@@ -563,8 +563,8 @@ def fix_import(output: str, root: Path) -> ImportFix | None:
         return None
     modules = project_modules(root)
     missing = bad.group(3)
-    if missing and missing.split(".")[0] not in {m.split(".")[0] for m in modules}:
-        return None  # a third-party package, not our code
+    if missing and missing.split(".")[0] not in {part for m in modules for part in m.split(".")}:
+        return None  # a third-party package, not our code (`models` may be shop/models.py)
     frame = _project_frame(output, root)
     if frame is None:
         return None
@@ -597,6 +597,39 @@ def fix_import(output: str, root: Path) -> ImportFix | None:
         right=tuple(groups),
         content="".join(lines),
     )
+
+
+# A line that checks a result (Python/Node/Rust/C `assert…`, Jest/Chai `expect(…)`).
+_CHECK_LINE = re.compile(r"\bassert|\bexpect\s*\(", re.I)
+# Where a failure points: Python's `File "p", line N`, and `p:N` as most tools print it.
+_LOCATIONS = (re.compile(r'File "([^"]+)", line (\d+)'), re.compile(r"((?:[~\w.\\/-]+/)?[\w.-]+\.\w+):(\d+)"))
+
+
+def failed_checks(output: str, root: Path) -> dict[str, list[str]]:
+    """The check lines a failure points at, by project file: {relative path: [line text]}.
+    A fix that changes one of them makes the check pass without fixing anything (Qwen3
+    1.7B "fixed" `assert average([2, 4, 6]) == 4` by writing `== 4.0`, then the message)."""
+    base = root.resolve()
+    found: dict[str, list[str]] = {}
+    for pattern in _LOCATIONS:
+        for raw, number in pattern.findall(output):
+            path = Path(raw)
+            path = path if path.is_absolute() else base / path
+            try:
+                relative = path.resolve().relative_to(base).as_posix()
+            except (ValueError, OSError):
+                continue
+            lines = _read(base / relative).splitlines()
+            line = lines[int(number) - 1].strip() if 0 < int(number) <= len(lines) else ""
+            if _CHECK_LINE.search(line) and line not in found.setdefault(relative, []):
+                found[relative].append(line)
+    return {path: lines for path, lines in found.items() if lines}
+
+
+def changed_check(relative: str, content: str, checks: dict[str, list[str]]) -> str | None:
+    """The failed check line that new content for a file no longer has, or None."""
+    kept = {line.strip() for line in content.splitlines()}
+    return next((line for line in checks.get(relative, []) if line not in kept), None)
 
 
 def _project_frame(output: str, root: Path) -> tuple[str, int] | None:

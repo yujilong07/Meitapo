@@ -13,7 +13,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     repeats the same step                          does not run it again; it must report or ask
     fails step after step                          after MAX_FAILURES: report or ask
     never finishes                                 at the step limit: report or ask
-    edits the wrong file                           names the file the text is really in
+    edits the wrong file (the text is in another  made in the one file that has the text; told
+    file, even after being told so)                which; in several files, told all of them
     reads a file that is not there                 lists what is there, suggests the close name
     "fixes" with a change that changes nothing     not applied; the model debugs with its tools
     leaks <think> tags                             cut from the answer
@@ -48,6 +49,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     did not parse
     writes hundreds of calls in one step (Qwen3    the stream stops past MAX_STEP_CALLS; the
     1.7B: read_file at line 1, 2, 3, ...)          calls before it run, the task goes on
+    "fixes" a failing assert by changing the       refused (in the app's repair and in its own
+    assert (Qwen3 1.7B: `== 4` -> `== 4.0`)        steps); told the check is right, fix the code
 """
 
 from __future__ import annotations
@@ -145,7 +148,8 @@ def test_edits_the_wrong_file(home: Path, tmp_path: Path):
     wrong = call("edit_file", {"path": "~/project/src/app.h", "old_text": "def hello():", "new_text": "def hi():"})
     chat, model = run_task(home, tmp_path, "що в проекті?", [sse(wrong), sse(call("answer", {})), words("Ок.")])
     told = model.stepped[1]["messages"][-1]["content"]
-    assert "That text is in ~/project/src/app.py (line 1)" in told
+    assert "it is in ~/project/src/app.py, so that file was changed" in told
+    assert (home / "project" / "src" / "app.py").read_text().startswith("def hi():")
 
 
 def test_reads_a_file_that_is_not_there(home: Path, tmp_path: Path):
@@ -164,9 +168,11 @@ def test_fixes_with_a_change_that_changes_nothing(home: Path, tmp_path: Path):
     chat, model = run_task(
         home, tmp_path, "створи програму у ~/tool",
         steps=[sse(call("answer", {})), words("Програма завершується з помилкою boom.")],
-        guided=[json.dumps(plan), program, json.dumps(same)],
+        guided=[json.dumps(plan), program, json.dumps(same), json.dumps(same)],
     )  # fmt: skip
-    diagnosis = next(m for m in chat.messages if m.kind == "diagnosis")
+    diagnoses = [m for m in chat.messages if m.kind == "diagnosis"]
+    assert len(diagnoses) == 2  # the first no-op fix gets one more round; the second ends it
+    diagnosis = diagnoses[0]
     assert diagnosis.detail["action"] == "edit_file" and diagnosis.detail["outcome"] == "no_change"
     assert "boom" in diagnosis.detail["error"] and diagnosis.detail["command"].endswith("main.py")
     assert kinds(chat, "handoff") == ["no_change"]
@@ -468,3 +474,57 @@ def test_writes_hundreds_of_calls_in_one_step(home: Path, tmp_path: Path):
     assert all(c.status == "done" for c in step.tool_calls)
     assert (step.kind, step.detail) == ("cut", {"reason": "calls"})
     assert chat.messages[-1].content == "У notes.txt два рядки."  # the task went on
+
+
+def _calc(home: Path) -> Path:
+    project = home / "project" / "calc"
+    project.mkdir()
+    (project / "calc.py").write_text("def double(x):\n    return x + x + 1\n")
+    (project / "check.py").write_text("from calc import double\n\nassert double(2) == 4, double(2)\nprint('PASS')\n")
+    return project
+
+
+def _fix(path: str, old: str, new: str) -> str:
+    return json.dumps({"cause": "x", "action": "edit_file", "path": path, "old": old, "new": new, "content": "", "command": ""})
+
+
+def test_changes_the_failed_check_in_the_apps_repair(home: Path, tmp_path: Path):
+    """Seen with Qwen3 1.7B on py-average: the diagnosis named the bug, the fix edited the assert."""
+    project = _calc(home)
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[words("Виправив double у calc.py.")],
+        guided=[
+            json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"}),
+            _fix("check.py", "assert double(2) == 4, double(2)", "assert double(2) == 5, double(2)"),
+            _fix("calc.py", "    return x + x + 1", "    return x + x"),
+        ],
+    )  # fmt: skip
+    assert "== 4" in (project / "check.py").read_text()  # the check is untouched
+    assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+    first = next(m for m in chat.messages if m.kind == "diagnosis")
+    assert first.detail["outcome"] == "check_edit"
+    trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+    assert trials[-1].status == "done"
+
+
+def test_changes_the_failed_check_in_its_own_steps(home: Path, tmp_path: Path):
+    """After the app's repair gave up, Qwen3 1.7B edited the assert with edit_file."""
+    project = _calc(home)
+    cheat = call("edit_file", {"path": "~/project/calc/check.py", "old_text": "== 4,", "new_text": "== 5,"})
+    # The same, naming the other file: the edit would be moved to check.py, so it is refused too.
+    moved = call("edit_file", {"path": "~/project/calc/calc.py", "old_text": "== 4,", "new_text": "== 6,"})
+    fix = call("edit_file", {"path": "~/project/calc/calc.py", "old_text": "x + x + 1", "new_text": "x + x"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[sse(cheat), sse(moved), sse(fix), words("Виправив double у calc.py.")],
+        guided=[
+            json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"}),
+            json.dumps({"cause": "x", "action": "give_up", "path": "", "old": "", "new": "", "content": "", "command": ""}),
+        ],
+    )  # fmt: skip
+    edits = [c for m in chat.messages for c in m.tool_calls if c.name == "edit_file"]
+    assert [c.status for c in edits] == ["error", "error", "done"]
+    assert all("assert double(2) == 4" in c.output for c in edits[:2])
+    assert "== 4" in (project / "check.py").read_text()
+    assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"

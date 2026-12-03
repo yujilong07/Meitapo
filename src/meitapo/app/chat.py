@@ -79,6 +79,11 @@ STUCK_FAILURE = "\nThe last failed step gave: {output}"
 # A repeated call is not run again; the model gets the earlier result back, so it cannot
 # take the refusal itself for a result ("already done above" read as "it worked").
 REPEATED = "Not run again: this exact call was already made above, and it gave:\n{earlier}"
+# An edit that would change the check that failed: refused, with the facts.
+CHECK_EDIT = (
+    "Not changed: this edit changes the check that failed (`{line}`). Changing a check makes it pass "
+    "without fixing anything. The check is right; fix the code it calls so it gives what the check expects."
+)
 EARLIER_CHARS = 600  # of the earlier result repeated back
 # Why the app ends the attempts: the code is data for the UI, the text is for the model.
 STUCK_REASONS = {
@@ -121,6 +126,7 @@ HANDOFF_REASONS = {
     "out_of_rounds": "it ran out of attempts",
     "no_fix": "the model proposed no fix that could be applied",
     "no_change": "the proposed fix would not change anything",
+    "check_edit": "the proposed fix changed the check that failed instead of the code it checks",
 }
 NUDGE = (
     "[Meitapo] Note from the app: in this chat you can use tools on the user's files and run commands. "
@@ -493,6 +499,7 @@ class ChatService:
         pushed: dict[str, int] = {}  # PUSHES used so far
         last_failed = False  # the model's last tool call failed
         repro: tuple[Path, str] | None = None  # a repair's folder and the command that shows the problem
+        checks: dict[str, list[str]] = {}  # check lines the repair's failure points at (never to change)
         try:
             if self._policy is not None and self._wants_build(chat, request):
                 try:
@@ -519,6 +526,7 @@ class ChatService:
                             await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
                             return
                         handoffs += 1  # the app could not fix it: the model debugs it with the tools
+                        checks = await asyncio.to_thread(guided.failed_checks, result.output, folder)
                         self._handoff(chat, result)
                         answer = self._next_answer(chat)
             for step in range(MAX_STEPS):
@@ -639,6 +647,11 @@ class ChatService:
                             stuck = stuck or "repeat"
                         continue
                     acted = True
+                    line = self._breaks_check(chat, call, repro, checks)
+                    if line is not None:
+                        self._finish(chat, answer, call, "error", CHECK_EDIT.format(line=line))
+                        failures, last_failed, last_error = failures + 1, True, CHECK_EDIT.format(line=line)
+                        continue
                     await self._run_one(chat, answer, call)
                     done[key] = _clip(call.output, EARLIER_CHARS)
                     worked = worked or (call.command is not None and call.command.status == "done") or (
@@ -672,6 +685,28 @@ class ChatService:
             chat.updated = _now()
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
+
+    def _breaks_check(
+        self, chat: Chat, call: ToolCall, repro: tuple[Path, str] | None, checks: dict[str, list[str]]
+    ) -> str | None:
+        """The failed check line a write or edit of the model's would change, or None."""
+        policy = self._policy_for(chat.id)
+        if not checks or repro is None or policy is None or call.name not in ("write_file", "edit_file"):
+            return None
+        try:
+            located = policy.locate(_call_path(call))
+        except PathError:
+            return None
+        content = _edited_content(located, call)
+        if content is None and call.name == "edit_file":
+            # The edit tool makes it in the one file that has the text (see Toolbox.owner_of).
+            old, new = _edit_texts(call)
+            owner = Toolbox(policy, self.changes, chat.id).owner_of(located, old)
+            current = _read_text(owner) if owner is not None else None
+            if owner is None or current is None:
+                return None
+            located, content = owner, current.replace(old, new, 1)
+        return None if content is None else _changed_check(located, repro[0], content, checks)
 
     def _wants_build(self, chat: Chat, request: str) -> bool:
         """A request to create a new project. The words say so, and the disk does not say
@@ -1077,6 +1112,7 @@ class ChatService:
         setups: set[str] = set()  # manifest contents the setup ran with
         installs: set[str] = set()
         tried: list[str] = []  # the model's earlier attempts and how they ended, for the next diagnosis
+        refused = 0  # fixes refused (no change, or a changed check): the first gets another round
         for round_ in range(guided.FIX_ROUNDS + 1):
             failed: ToolCall | None = None
             outcome: trial.TrialResult | None = None
@@ -1177,14 +1213,26 @@ class ChatService:
             if content is not None:
                 path = _inside(folder, remedy.path)
                 try:
-                    current = _read_text(policy.locate(path))
+                    located = policy.locate(path)
+                    current = _read_text(located)
                 except PathError:
-                    current = None
-                if content == current:
-                    # Small models "fix" a file by writing it out unchanged; that is no fix.
-                    note.detail |= {"outcome": "no_change"}
+                    located, current = None, None
+                line = _changed_check(located, root, content, guided.failed_checks(output, root))
+                # Refused: a fix that "passes" by changing the check, and a file written out
+                # unchanged (small models do both). The first refusal gets another round,
+                # told why (the same failure is not a repeat then); the second ends it.
+                refusal = "check_edit" if line is not None else "no_change" if content == current else ""
+                if refusal:
+                    note.detail |= {"outcome": refusal}
                     self._publish_message(chat, note)
-                    return CheckResult(answer, "no_change", command, output)
+                    refused += 1
+                    if refused > 1 or round_ == guided.FIX_ROUNDS - 1:
+                        return CheckResult(answer, refusal, command, output)
+                    why = f"it changed the check that failed (`{line}`); the check is right" if line else "it changed nothing"
+                    tried.append(f"{attempt}: refused, {why}")
+                    seen.discard(signature)
+                    answer = self._next_answer(chat)
+                    continue
             answer = self._next_answer(chat)
             if content is not None:
                 call = await self._tool(chat, answer, "write_file", path=path, content=content)
@@ -1586,6 +1634,46 @@ def _normalized(arguments: str) -> str:
         return json.dumps(json.loads(arguments or "{}"), sort_keys=True, ensure_ascii=False)
     except ValueError:
         return arguments.strip()
+
+
+def _changed_check(located: Path | None, root: Path, content: str, checks: dict[str, list[str]]) -> str | None:
+    """The failed check line that new content for a file drops, or None."""
+    if located is None or not checks:
+        return None
+    try:
+        relative = located.resolve().relative_to(root.resolve()).as_posix()
+    except (ValueError, OSError):
+        return None
+    return guided.changed_check(relative, content, checks)
+
+
+def _edit_texts(call: ToolCall) -> tuple[str, str]:
+    """An edit_file call's old_text and new_text."""
+    try:
+        args = json.loads(call.arguments or "{}")
+    except ValueError:
+        return "", ""
+    if not isinstance(args, dict):
+        return "", ""
+    return str(args.get("old_text") or ""), str(args.get("new_text") or "")
+
+
+def _edited_content(located: Path, call: ToolCall) -> str | None:
+    """What write_file or edit_file would leave in the file, or None (not a file edit,
+    or an edit the tool itself will refuse)."""
+    try:
+        args = json.loads(call.arguments or "{}")
+    except ValueError:
+        return None
+    if not isinstance(args, dict):
+        return None
+    if call.name == "write_file":
+        return str(args.get("content") or "")
+    if call.name == "edit_file":
+        current = _read_text(located)
+        old, new = str(args.get("old_text") or ""), str(args.get("new_text") or "")
+        return guided.apply_edit(current, old, new) if current is not None and old else None
+    return None
 
 
 def _call_path(call: ToolCall) -> str:

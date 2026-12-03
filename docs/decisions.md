@@ -264,3 +264,14 @@ The rules, kept as tokens in `frontend/src/app.css`:
 Light follows the system setting with the same rules (the accent darkens where it is
 text). The first step restyles the screens that exist; the board, the drawer and the
 settings screen come with tasks in the core.
+
+## 20. An edit is made in the one file that has its text (2026-12-03)
+
+`edit_file` with an `old_text` that is not in the named file, but is exactly once in one
+other project file, edits that file and says so ("old_text is not in X; it is in Y, so
+that file was changed"). Before, the tool only said where the text was; Qwen3 1.7B read
+that, then sent the same wrong path again until the attempts ran out (py-average). The
+text being in one file only is what the model meant; the user still approves the
+change, and the card shows the real path. When the text is in several files, nothing is
+changed and the model is told all of them. The rule that a failed check is never changed
+to pass (agent-loop.md) applies to the moved edit too.

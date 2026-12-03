@@ -52,8 +52,15 @@ questions are answered in words, as the model would answer them on its own.
   the command that shows the problem (`guided.repro_command`), the app runs it and
   debugs it (`_guided_check`); the free loop only takes over what that cannot fix.
 - **Code changed inside a project** is checked before the final words (`_verify`).
-- **A check the app cannot fix** (same failure again, a no-op fix, out of rounds) is
-  handed back to the model's tool loop with the failure (`HANDOFF`, `MAX_HANDOFFS`).
+- **A check the app cannot fix** (same failure again, a second refused fix, out of
+  rounds) is handed back to the model's tool loop with the failure (`HANDOFF`,
+  `MAX_HANDOFFS`).
+- **The check that failed is never changed to pass.** The lines a failure points at
+  that check a result (`assert…`, `expect(…)`; `guided.failed_checks`) are kept: a fix
+  that changes one is refused, in the app's repair (the first refused or no-op fix gets
+  one more round, told why) and in the model's own steps after a handoff (`CHECK_EDIT`).
+- **A failure that changed is progress**, even when nothing says "Error" (a compiler in
+  another language): the failure is compared by its error line, else its last line.
 
 ## Checking generated projects
 
@@ -63,7 +70,8 @@ The same way in every language, never per framework:
   missing-dependency patterns, start command.
 - `agent/trial.py` starts the program as its user would, in a temporary copy, and uses
   it from the outside (pages, links, forms, OpenAPI).
-- Exact fixes first (a missing package, a wrong import); then a diagnosis (`think_fix`)
+- Exact fixes first (a missing package, a wrong import; a name the project has as a
+  module at any depth is a wrong import, never a package to download); then a diagnosis (`think_fix`)
   with exact facts from `agent/facts.py` and the list of what was already tried; then
   one action; then run again.
 - Framework-specific code is a last resort, only as an optional accelerator on top of

@@ -112,8 +112,14 @@ def test_reading_in_a_trusted_folder(home: Path, tmp_path: Path):
 def test_a_missed_edit_says_where_the_text_really_is(home: Path, tmp_path: Path):
     (home / "project" / "src" / "app.h").write_text("int hello(void);\n")
     box = toolbox(home, tmp_path, ("project", "auto"))
-    wrong = box.run("edit_file", '{"path": "~/project/src/app.h", "old_text": "def hello():", "new_text": "x"}')
-    assert wrong.failed and "That text is in ~/project/src/app.py (line 1)" in wrong.output  # the file mixed up
+    # The text is in one other project file: the file mixed up, so the edit is made there.
+    moved = box.run("edit_file", '{"path": "~/project/src/app.h", "old_text": "def hello():", "new_text": "def hi():"}')
+    assert not moved.failed and (home / "project" / "src" / "app.py").read_text().startswith("def hi():")
+    assert moved.output.startswith("old_text is not in ~/project/src/app.h; it is in ~/project/src/app.py")
+    # In two files: which one is meant is not known, so the model is told both.
+    (home / "project" / "src" / "b.py").write_text("x = 'hi'\nreturn 'hi'\n")
+    wrong = box.run("edit_file", '{"path": "~/project/src/app.h", "old_text": "return \'hi\'", "new_text": "x"}')
+    assert wrong.failed and "That text is in ~/project/src/app.py (line 2), ~/project/src/b.py (line 2)" in wrong.output
     short = box.run("edit_file", '{"path": "~/project/notes.txt", "old_text": "buy eggs", "new_text": "x"}')
     assert short.output.endswith("as it is now:\nbuy milk\ncall mom\n")  # a short file is shown whole
 
@@ -593,6 +599,21 @@ def test_junk_lines_and_fake_requirements_are_cleaned():
     )
 
 
+def test_a_build_that_moves_on_to_the_next_error_is_progress():
+    """Seen on c-wordfreq with Gemma 4: a localized make says "Помилка", not "Error"; every
+    failure looked the same, so fixing main.c (the next error was in counter.c) ended the repair."""
+    from meitapo.agent.trial import TrialResult
+
+    def failed(output: str) -> TrialResult:
+        return TrialResult(ok=False, problems=["The program stopped with exit code 2."], output=output)
+
+    first = failed("main.c:16:13: помилка: Неявне оголошення функції «isalpha»\nmake: *** [Makefile:7: main.o] Помилка 1")
+    then = failed("counter.c:17:34: помилка: Неявне оголошення функції «strdup»\nmake: *** [Makefile:7: counter.o] Помилка 1")
+    again = failed("counter.c:18:34: помилка: Неявне оголошення функції «strdup»\nmake: *** [Makefile:7: counter.o] Помилка 1")
+    assert first.signature() != then.signature()
+    assert then.signature() == again.signature()  # the same error, moved by a line: no progress
+
+
 def test_allow_everything_for_the_rest_of_the_task(home: Path, tmp_path: Path):
     server = Scripted(
         sse(
@@ -639,6 +660,20 @@ def test_a_wrong_import_of_project_code_is_fixed_exactly(tmp_path: Path):
     assert fix.content == "import os\nfrom models.review import db, Review as R\n\nx = 1\n"
     assert "- models/review.py (import as models.review): db, Review" in outline(tmp_path)
 
+    # A module of the project's own, imported by its bare name from inside a package
+    # (py-import: Qwen3 1.7B never found it, and the app tried `pip install models`).
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / "__init__.py").write_text("")
+    (tmp_path / "shop" / "goods.py").write_text("class Item:\n    pass\n")
+    (tmp_path / "shop" / "cart.py").write_text("from goods import Item\n\nx = Item()\n")
+    nested = (
+        f'  File "{tmp_path}/main.py", line 1, in <module>\n    from shop.cart import x\n'
+        f'  File "{tmp_path}/shop/cart.py", line 1, in <module>\n    from goods import Item\n'
+        "ModuleNotFoundError: No module named 'goods'\n"
+    )
+    fix = fix_import(nested, tmp_path)
+    assert fix is not None and fix.path == "shop/cart.py" and fix.content.startswith("from shop.goods import Item\n")
+
     # A missing third-party package is not ours to rewrite.
     assert fix_import(output.replace("cannot import name 'db' from 'models' (unknown location)", "No module named 'flask'"), tmp_path) is None
     # A name nobody defines: left to the model.
@@ -684,6 +719,9 @@ def test_toolchains_are_detected_and_filled_in(tmp_path: Path):
     assert missing_package(python, "ModuleNotFoundError: No module named 'flask_sqlalchemy'", tmp_path) == "Flask-SQLAlchemy"
     (tmp_path / "models").mkdir()
     assert missing_package(python, "No module named 'models.reviews'", tmp_path) is None  # our own code
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "shop" / "goods.py").write_text("")
+    assert missing_package(python, "No module named 'goods'", tmp_path) is None  # ours, inside a package
     node = detect(["index.js"])
     assert missing_package(node, "Error: Cannot find module 'express'", tmp_path) == "express"
     assert missing_package(node, "Cannot find module '@scope/pkg/lib/x'", tmp_path) == "@scope/pkg"
