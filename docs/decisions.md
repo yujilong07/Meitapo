@@ -73,3 +73,18 @@ never sent to the interface) and Wikipedia's API (open, no key, but an encyclope
 not news). The results name their source, so the model and the user know what they
 read. Rejected: a self-hosted SearXNG (setup for the user, and it lives on the local
 network, which Meitapo never opens).
+
+## 10. Every device and every model, measured, not one test machine (2026-12-03)
+
+Modules 3–4 were tuned on the owner's 2017 CPU laptop with Qwen3 1.7B and measured on
+coding tasks only. On an RTX 4060 laptop with gpt-oss 20B, plain answers came out cut,
+blank or weak: no sampling settings were sent (every model ran on llama.cpp's generic
+defaults), a reply cut at the context limit was shown as finished, and gpt-oss answered
+nothing in the separate words step. None of it showed on the one test machine. So:
+- Core changes are checked on several model sizes, from the smallest a weak machine
+  gets to the largest a strong one gets (one strong machine can run them all), and
+  evals cover plain answers and web questions, not only code.
+- Settings come from the model (GGUF header, its repo) or the machine (the plan,
+  measurements). Limits that depend on speed come from the plan, not constants.
+- Hardware-dependent decisions are tested on the fixture profiles, like the planner.
+Rejected: tuning for the stronger machine instead (the same mistake, the other way).

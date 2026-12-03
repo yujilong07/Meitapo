@@ -42,6 +42,13 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
   around a bot check; use sources that allow programs (Brave's API, Wikipedia) and say
   which one answered.
 - **Per-framework fixes pile up and never cover the next case.** Fix the general path.
+- **The agent core was tuned on one machine and one model** (a 2017 CPU laptop, Qwen3
+  1.7B, coding tasks only). On a stronger machine plain answers came out cut, blank or
+  weak, from defects nobody had measured. Users run anything from weak laptops to
+  multi-GPU boxes: check every core change on several model sizes (at least the smallest
+  and the largest a plan can pick) and measure plain answers, not only coding tasks.
+  Settings come from the model or the machine (headers, the plan, measurements), never
+  from constants tuned on one of them.
 
 ## Conventions
 - Python ≥ 3.11, src layout, pydantic v2 models (`frozen=True, extra="forbid"`) for data.
