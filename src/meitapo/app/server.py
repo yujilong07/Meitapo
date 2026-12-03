@@ -27,6 +27,7 @@ from meitapo.review.service import ReviewService
 from meitapo.review.source import Mode, SourceError, Target
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
+from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.planner import SpeedPreference
 from meitapo.settings import Appearance, Settings, load_settings, save_settings
@@ -86,6 +87,30 @@ class DecisionRequest(BaseModel):
     decision: Literal["approve", "reject", "always"]
 
 
+class ProjectRequest(BaseModel):
+    folder: str
+    name: str = ""
+
+
+class ProjectPatch(BaseModel):
+    name: str
+
+
+class FeatureRequest(BaseModel):
+    title: str
+    details: str = ""
+
+
+class FeaturePatch(BaseModel):
+    title: str | None = None
+    details: str | None = None
+    done: bool | None = None
+
+
+class StartRequest(BaseModel):
+    thinking: bool | None = None  # None: use the saved setting
+
+
 def new_token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -125,6 +150,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "runtime": ctx.runtime.state.model_dump(mode="json"),
             "chats": ctx.chats.list(),
             "tasks": ctx.chats.tasks.views(),
+            "projects": ctx.chats.project_views(),
             "reviews": ctx.reviews.list() if ctx.reviews else [],
             "settings": settings.view(),
         }
@@ -249,6 +275,70 @@ def create_app(ctx: AppContext) -> FastAPI:
     def stop(chat_id: str) -> dict:
         ctx.chats.stop(chat_id)
         return {"ok": True}
+
+    # -- projects -------------------------------------------------------------------
+
+    @app.post("/api/projects")
+    def create_project(req: ProjectRequest) -> dict:
+        try:
+            return ctx.chats.new_project(req.folder, req.name).model_dump(mode="json")
+        except ProjectError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.patch("/api/projects/{project_id}")
+    def rename_project(project_id: str, req: ProjectPatch) -> dict:
+        try:
+            ctx.chats.rename_project(project_id, req.name)
+        except ProjectError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True}
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: str) -> dict:
+        try:
+            ctx.chats.delete_project(project_id)
+        except ProjectError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/projects/{project_id}/chats")
+    def create_project_chat(project_id: str) -> dict:
+        try:
+            ctx.chats.projects.get(project_id)
+        except ProjectError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return ctx.chats.create(project=project_id).model_dump(mode="json")
+
+    @app.post("/api/projects/{project_id}/features")
+    def create_feature(project_id: str, req: FeatureRequest) -> dict:
+        try:
+            return ctx.chats.new_feature(project_id, req.title, req.details).model_dump(mode="json")
+        except ProjectError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.patch("/api/features/{feature_id}")
+    def update_feature(feature_id: str, req: FeaturePatch) -> dict:
+        try:
+            ctx.chats.update_feature(feature_id, req.title, req.details, req.done)
+        except ProjectError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True}
+
+    @app.delete("/api/features/{feature_id}")
+    def delete_feature(feature_id: str) -> dict:
+        try:
+            ctx.chats.delete_feature(feature_id)
+        except ProjectError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/features/{feature_id}/start")
+    def start_feature(feature_id: str, req: StartRequest) -> dict:
+        thinking = req.thinking if req.thinking is not None else load_settings(ctx.settings_path).thinking
+        try:
+            return ctx.chats.start_feature(feature_id, thinking=thinking).view()
+        except (ProjectError, ChatError) as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     # -- code review ----------------------------------------------------------------
 

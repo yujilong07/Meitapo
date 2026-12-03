@@ -51,6 +51,8 @@ from meitapo.agent.tools import (
 )
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
+from meitapo.app import projects as _projects
+from meitapo.app.projects import ProjectError, ProjectStore
 from meitapo.app.tasks import Step, Task, TaskStore
 from meitapo.paths import data_dir
 
@@ -233,9 +235,14 @@ class Chat(BaseModel):
     messages: list[Message] = []
     created: float = Field(default_factory=_now)
     updated: float = Field(default_factory=_now)
+    project: str = ""  # the project it belongs to (app/projects.py), "" for a chat of its own
+    feature: str = ""  # the feature of that project it is the chat of, if any
 
     def summary(self) -> dict:
-        return {"id": self.id, "title": self.title, "updated": self.updated, "messages": len(self.messages)}
+        return {
+            "id": self.id, "title": self.title, "updated": self.updated, "messages": len(self.messages),
+            "project": self.project, "feature": self.feature,
+        }  # fmt: skip
 
 
 class ChatError(RuntimeError):
@@ -254,7 +261,9 @@ class _TooManyCalls(Exception):
     """The step being streamed went past MAX_STEP_CALLS calls (cut; the calls before run)."""
 
 
-def history(chat: Chat, policy: Policy | None, language: str | None = None, about: str = "") -> list[dict]:
+def history(
+    chat: Chat, policy: Policy | None, language: str | None = None, about: str = "", scope: str = ""
+) -> list[dict]:
     """The conversation in OpenAI format. Pure function of the stored chat
     (the system prompt names only the home folder, never grants that change
     mid-chat), so the same chat always produces the same prefix and hits the cache.
@@ -263,7 +272,7 @@ def history(chat: Chat, policy: Policy | None, language: str | None = None, abou
     costs time at every step, and a small model takes an old failed attempt's steps and
     errors for the current state. The current task, from the user's last message, is
     sent in full."""
-    out: list[dict] = [{"role": "system", "content": system_prompt(policy, language, about)}] if policy else []
+    out: list[dict] = [{"role": "system", "content": system_prompt(policy, language, about, scope)}] if policy else []
     starts = [i for i, m in enumerate(chat.messages) if m.role == "user"]
     current = starts[-1] if starts else 0
     for begin, end in zip(starts, starts[1:]):
@@ -354,6 +363,7 @@ class ChatService:
         search_key: Callable[[], str] = lambda: "",
         about: Callable[[], str] = lambda: "",
         tasks: TaskStore | None = None,
+        projects: ProjectStore | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -378,6 +388,8 @@ class ChatService:
         # Every request is a task; one runs at a time, the rest wait in order (app/tasks.py).
         self.tasks = tasks or TaskStore(self.root.parent / "tasks.json")
         self._running: Task | None = None
+        # Projects and their features group chats (app/projects.py).
+        self.projects = projects or ProjectStore(self.root.parent / "projects.json")
         self._load()
 
     # -- storage --------------------------------------------------------------
@@ -421,8 +433,10 @@ class ChatService:
 
     # -- commands -------------------------------------------------------------
 
-    def create(self) -> Chat:
-        chat = Chat()
+    def create(self, project: str = "", feature: str = "") -> Chat:
+        return self._register(Chat(project=project, feature=feature))
+
+    def _register(self, chat: Chat) -> Chat:
         self._chats[chat.id] = chat
         self._save(chat)
         self.bus.publish("chats", chats=self.list())
@@ -432,9 +446,16 @@ class ChatService:
         self.stop(chat_id)
         self.tasks.forget_chat(chat_id)
         self._publish_tasks()
-        self._chats.pop(chat_id, None)
+        chat = self._chats.pop(chat_id, None)
         (self.root / f"{chat_id}.json").unlink(missing_ok=True)
         self.bus.publish("chats", chats=self.list())
+        if chat is not None and chat.feature:
+            # A feature is its chat: without it there is nothing left of the feature.
+            try:
+                self.projects.remove_feature(chat.feature)
+            except ProjectError:
+                pass
+            self._publish_projects()
 
     def send(self, chat_id: str, text: str, *, thinking: bool = False) -> Task:
         """Add the request as a task: it starts at once when nothing else runs, else it
@@ -552,6 +573,113 @@ class ChatService:
     def _publish_tasks(self) -> None:
         self.bus.publish("tasks", tasks=self.tasks.views())
 
+    # -- projects (app/projects.py) -------------------------------------------
+
+    def project_views(self) -> list[dict]:
+        out = []
+        for project in self.projects.projects:
+            folder = Path(project.path)
+            out.append(project.model_dump(mode="json") | {
+                "folder": self._shown(folder), "exists": folder.is_dir(), "git": (folder / ".git").exists(),
+            })  # fmt: skip
+        return out
+
+    def _publish_projects(self) -> None:
+        self.bus.publish("projects", projects=self.project_views())
+
+    def new_project(self, folder: str, name: str = "") -> _projects.Project:
+        """A project for a folder the model may use (never secrets or Meitapo's own data;
+        not the whole home folder or disk). The folder may not exist yet: a new project
+        is built into it."""
+        if not folder.strip():
+            raise ProjectError("name the project's folder")
+        try:
+            real = self._policy().locate(folder) if self._policy else Path(folder).expanduser().resolve()
+        except PathError as exc:
+            raise ProjectError(str(exc)) from None
+        home = (self._policy().home if self._policy else Path.home()).resolve()
+        if real in (home, Path(real.anchor)):
+            raise ProjectError("a project is one folder, not the whole home folder or disk")
+        if real.exists() and not real.is_dir():
+            raise ProjectError(f"{folder} is a file, not a folder")
+        project = self.projects.add(name, real)
+        self._publish_projects()
+        return project
+
+    def rename_project(self, project_id: str, name: str) -> None:
+        self.projects.rename(project_id, name)
+        self._publish_projects()
+
+    def delete_project(self, project_id: str) -> None:
+        """Forget the project, its features and its chats; its folder stays as it is."""
+        self.projects.remove(project_id)
+        for chat in [c for c in self._chats.values() if c.project == project_id]:
+            self.delete(chat.id)
+        self._publish_projects()
+
+    def new_feature(self, project_id: str, title: str, details: str = "") -> _projects.Feature:
+        """A feature and its chat, named after it. Nothing runs until it is started."""
+        chat = Chat(project=project_id)
+        feature = self.projects.add_feature(project_id, title, details, chat.id)
+        chat.feature, chat.title = feature.id, feature.title
+        self._register(chat)
+        self._publish_projects()
+        return feature
+
+    def update_feature(
+        self, feature_id: str, title: str | None = None, details: str | None = None, done: bool | None = None
+    ) -> None:
+        feature = self.projects.update_feature(feature_id, title, details, done)
+        chat = self._chats.get(feature.chat_id)
+        if chat is not None and chat.title != feature.title:
+            chat.title = feature.title
+            self._save(chat)
+            self.bus.publish("chats", chats=self.list())
+        self._publish_projects()
+
+    def delete_feature(self, feature_id: str) -> None:
+        _, feature = self.projects.find_feature(feature_id)
+        if feature.chat_id in self._chats:
+            self.delete(feature.chat_id)  # takes the feature with it
+        else:
+            self.projects.remove_feature(feature_id)
+            self._publish_projects()
+
+    def start_feature(self, feature_id: str, *, thinking: bool = False) -> Task:
+        """Send the feature's description as the first request of its chat."""
+        _, feature = self.projects.find_feature(feature_id)
+        request = f"{feature.title}\n\n{feature.details}" if feature.details else feature.title
+        return self.send(feature.chat_id, request, thinking=thinking)
+
+    def _project_of(self, chat: Chat) -> tuple[_projects.Project, _projects.Feature | None] | None:
+        if not chat.project:
+            return None
+        try:
+            project = self.projects.get(chat.project)
+        except ProjectError:
+            return None  # the project was removed
+        return project, project.feature(chat.feature) if chat.feature else None
+
+    def _shown(self, path: Path) -> str:
+        return self._policy().show(path) if self._policy else str(path)
+
+    def _scope(self, chat: Chat) -> str:
+        """What the model is told about the chat's project (fixed for the chat)."""
+        found = self._project_of(chat)
+        if found is None:
+            return ""
+        project, feature = found
+        return _projects.scope(project, feature, self._shown(Path(project.path)))
+
+    def _placed(self, chat: Chat, request: str) -> str:
+        """The request as the app reads it: in a project's chat, a request that names no
+        path is about the project's folder, so the app opens it first, checks it after a
+        change and builds into it, as if the user had named it."""
+        found = self._project_of(chat)
+        if found is None or guided.named_paths(request):
+            return request
+        return f"{request}\n(In {self._shown(Path(found[0].path))}.)"
+
     def decide(self, chat_id: str, call_id: str, decision: Decision) -> None:
         """The user's answer to a request: folder access, a file change, a command."""
         future = self._approvals.get(call_id)
@@ -584,6 +712,7 @@ class ChatService:
         precise question: never a silent stop."""
         nudged = False  # reminded once about a repeated answer
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
+        request = self._placed(chat, request)
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
         repeats = 0
@@ -997,7 +1126,7 @@ class ChatService:
         has a whole sentence of an earlier one (`_copied`). Either is cut (`repeat`)."""
         policy = self._policy_for(chat.id)
         payload: dict = {
-            "messages": history(chat, policy, self._language, self._about()),
+            "messages": history(chat, policy, self._language, self._about(), self._scope(chat)),
             "stream": True,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": thinking},

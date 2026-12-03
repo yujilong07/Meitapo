@@ -1,5 +1,6 @@
 <script lang="ts">
   import Cpu from "@lucide/svelte/icons/cpu";
+  import FolderGit2 from "@lucide/svelte/icons/folder-git-2";
   import MessageSquare from "@lucide/svelte/icons/message-square";
   import ScanSearch from "@lucide/svelte/icons/scan-search";
   import LayoutGrid from "@lucide/svelte/icons/layout-grid";
@@ -8,13 +9,27 @@
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import { ago } from "../lib/format";
   import { phaseText, t, tf, tx } from "../lib/i18n";
-  import { app, deleteChat, deleteReview, newChat, notify, openChat, openReview, wanting } from "../lib/store.svelte";
+  import {
+    app,
+    backlog,
+    deleteChat,
+    deleteReview,
+    featureState,
+    newChat,
+    notify,
+    openChat,
+    openProject,
+    openProjectChat,
+    openReview,
+    wanting,
+  } from "../lib/store.svelte";
   import StatusDot from "./StatusDot.svelte";
 
   let { onChangeModel, onSettings }: { onChangeModel: () => void; onSettings: () => void } = $props();
 
   const model = $derived(app.runtime?.model);
   const waiting = $derived(wanting(app.tasks).length);
+  const ownChats = $derived(app.chats.filter((chat) => !chat.project)); // a project's chats live in it
   const choice = $derived(app.runtime?.choices.find((c) => c.id === app.settings?.main_model?.id));
 
   function run(action: () => Promise<void>) {
@@ -29,6 +44,9 @@
   </div>
 
   <div class="tabs" role="tablist">
+    <button role="tab" aria-selected={app.mode === "projects"} class:on={app.mode === "projects"} onclick={() => (app.mode = "projects")}>
+      <FolderGit2 size={14} /> {t("nav.projects")}
+    </button>
     <button role="tab" aria-selected={app.mode === "chats"} class:on={app.mode === "chats"} onclick={() => (app.mode = "chats")}>
       <MessageSquare size={14} /> {t("nav.chats")}
     </button>
@@ -41,7 +59,44 @@
     </button>
   </div>
 
-  {#if app.mode === "reviews"}
+  {#if app.mode === "projects"}
+    <button class="new-chat" onclick={() => openProject(null)}>
+      <Plus size={17} />
+      {t("project.new")}
+    </button>
+    <nav>
+      {#each app.projects as project (project.id)}
+        {@const open = app.project === project.id}
+        <div class="item" class:active={open && app.projectView !== "chat"}>
+          <button class="open" onclick={() => openProject(project.id)}>
+            <span class="title">{project.name}</span>
+            <span class="time">{project.folder}</span>
+          </button>
+        </div>
+        {#if open}
+          {#each backlog(project) as feature (feature.id)}
+            <div class="item sub" class:active={app.projectView === "chat" && app.current?.id === feature.chat_id}>
+              <button class="open" onclick={() => run(() => openProjectChat(feature.chat_id))}>
+                <span class="title"><i class="sq is-{featureState(feature)}"></i>{feature.title}</span>
+              </button>
+            </div>
+          {/each}
+          {#each app.chats.filter((c) => c.project === project.id && !c.feature) as chat (chat.id)}
+            <div class="item sub" class:active={app.projectView === "chat" && app.current?.id === chat.id}>
+              <button class="open" onclick={() => run(() => openProjectChat(chat.id))}>
+                <span class="title"><i class="sq is-chat"></i>{chat.title || t("chat.untitled")}</span>
+              </button>
+              <button class="icon-btn delete" title={t("chat.delete")} onclick={() => run(() => deleteChat(chat.id))}>
+                <Trash2 size={14} />
+              </button>
+            </div>
+          {/each}
+        {/if}
+      {:else}
+        <p class="empty">{t("project.empty")}</p>
+      {/each}
+    </nav>
+  {:else if app.mode === "reviews"}
     <button class="new-chat" onclick={() => (app.review = null)}>
       <Plus size={17} />
       {t("review.new")}
@@ -70,7 +125,7 @@
   </button>
 
   <nav>
-    {#each app.chats as chat (chat.id)}
+    {#each ownChats as chat (chat.id)}
       <div class="item" class:active={app.current?.id === chat.id}>
         <button class="open" onclick={() => run(() => openChat(chat.id).then(() => void (app.mode = "chats")))}>
           <span class="title">{chat.title || t("chat.untitled")}</span>
@@ -127,7 +182,7 @@
 
   .tabs {
     display: grid;
-    grid-template-columns: repeat(3, auto);
+    grid-template-columns: repeat(2, 1fr);
     border-bottom: 1px solid var(--rule);
   }
 
@@ -148,8 +203,12 @@
       box-shadow var(--t) var(--ease);
   }
 
-  .tabs button + button {
+  .tabs button:nth-child(even) {
     border-left: 1px solid var(--rule);
+  }
+
+  .tabs button:nth-child(n + 3) {
+    border-top: 1px solid var(--rule);
   }
 
   .tabs button:hover {
@@ -255,6 +314,53 @@
   .item:hover .delete,
   .delete:focus-visible {
     opacity: 1;
+  }
+
+  .item.sub .open {
+    padding-left: 30px;
+  }
+
+  .item.sub .title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12.5px;
+    color: var(--dim);
+  }
+
+  .item.sub.active .title {
+    color: var(--bright);
+  }
+
+  .sq {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--rule-2);
+  }
+
+  .sq.is-running,
+  .sq.is-checking,
+  .sq.is-queued {
+    border-color: var(--acid);
+  }
+
+  .sq.is-wants {
+    background: var(--acid);
+    border-color: var(--acid);
+  }
+
+  .sq.is-work {
+    border-color: var(--dim);
+  }
+
+  .sq.is-done {
+    background: var(--dim);
+    border-color: var(--dim);
+  }
+
+  .sq.is-chat {
+    border-radius: 50%;
   }
 
   .empty {

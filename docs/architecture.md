@@ -13,7 +13,8 @@ the internet except model downloads and, when the user approves it, web search.
  app/server.py ──► app/runtime.py ──► engines/ (install llama.cpp, start llama-server)
    │                     ▲                         ▲
    │                     └── planner/ ◄── hardware/ + catalog/ + models/ + calibration.py
-   ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py)
+   ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py,
+   │                  projects and their features in app/projects.py)
    │       ├── agent/tools.py      the model's tools (files, commands, web)
    │       ├── agent/workspace.py  where the model may read and write; when to ask
    │       ├── agent/changes.py    proposed edits as diffs: approve, apply, undo
@@ -47,7 +48,7 @@ the internet except model downloads and, when the user approves it, web search.
 ## Where state lives
 
 `~/.local/share/meitapo` (or `$MEITAPO_HOME`): `settings.json` (main model, speed,
-reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.json` (every request and its stage), `changes/` (diffs with before/after for undo),
+reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.json` (every request and its stage), `projects.json` (projects, their folders and features), `changes/` (diffs with before/after for undo),
 `calibration.json` (measured speeds, tuned engine flags), `models/`, `engines/`,
 `logs/`, `eval/<model>-<quant>/<round>/` (results.jsonl and transcripts).
 The model can never reach this folder (see `agent/workspace.py`).
@@ -77,6 +78,13 @@ can tell when a restart is due (`POST /api/runtime/restart`, refused while a tas
 4. Events (`EventBus`) stream every change of a message to the UI's WebSocket.
 5. The chat is saved after every step; a finished task is later sent to the model
    compacted.
+
+A chat can belong to a project (`Chat.project`), as a chat about the whole project or as
+the chat of one of its features (`Chat.feature`). Such a chat tells the model the project's
+folder (and the feature) in the system prompt, the same text at every request, and the
+app reads a request that names no path as being about that folder (`_placed`): it opens
+the folder first, checks it after changes and builds into it. The project's board is the
+board of all tasks, filtered to its chats.
 
 See also: [agent-loop.md](agent-loop.md) (how a task runs), [testing.md](testing.md)
 (how failures are found), [decisions.md](decisions.md) (why things are the way they are).

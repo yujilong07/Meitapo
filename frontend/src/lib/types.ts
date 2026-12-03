@@ -162,6 +162,8 @@ export interface Chat {
   messages: Message[];
   created: number;
   updated: number;
+  project: string;
+  feature: string;
 }
 
 export type TaskStage = "queued" | "running" | "checking" | "waiting" | "done" | "stopped";
@@ -191,6 +193,30 @@ export interface ChatSummary {
   title: string;
   updated: number;
   messages: number;
+  project: string; // the project it belongs to, "" for a chat of its own
+  feature: string; // the feature it is the chat of, if any
+}
+
+/** A piece of work in a project, with its own chat. */
+export interface Feature {
+  id: string;
+  title: string;
+  details: string;
+  chat_id: string;
+  done: boolean;
+  created: number;
+}
+
+/** A folder (often a git repository) the user works on; its chats and features. */
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  folder: string; // as shown: ~/projects/shop
+  exists: boolean; // false until something is built into it
+  git: boolean;
+  features: Feature[];
+  created: number;
 }
 
 export type Speed = "fast" | "balanced" | "quality";
@@ -259,6 +285,7 @@ export type AppEvent =
   | { type: "reviews"; reviews: ReviewSummary[] }
   | { type: "runtime"; state: RuntimeState }
   | { type: "chats"; chats: ChatSummary[] }
+  | { type: "projects"; projects: Project[] }
   | { type: "tasks"; tasks: Task[] }
   | { type: "chat"; chat: Chat }
   | { type: "delta"; chat_id: string; message_id: string; content: string; reasoning: string }

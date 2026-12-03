@@ -99,5 +99,6 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    approved); context help (✅ finished tasks
    compacted, ✅ search in files)
 6. Guard (before actions) and review loop (after tasks)
-7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine
+7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine;
+   ✅ tasks on a board, ✅ projects with features (then GitHub and Jira)
 8. Images (understanding and generation) and offline voice

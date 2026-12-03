@@ -2,7 +2,9 @@
   import { tick } from "svelte";
   import { t } from "../lib/i18n";
   import X from "@lucide/svelte/icons/x";
-  import { app, cancelTask, notify, send } from "../lib/store.svelte";
+  import Play from "@lucide/svelte/icons/play";
+  import { tf } from "../lib/i18n";
+  import { app, cancelTask, notify, placeOf, send, startFeature } from "../lib/store.svelte";
   import Composer from "./Composer.svelte";
   import MessageItem from "./MessageItem.svelte";
 
@@ -14,6 +16,7 @@
   const queued = $derived(app.tasks.filter((t) => t.chat_id === app.current?.id && t.stage === "queued"));
   const ready = $derived(app.runtime?.phase === "ready");
   const suggestions = [t("chat.suggest.1"), t("chat.suggest.2"), t("chat.suggest.3")];
+  const place = $derived(app.current ? placeOf(app.current.id) : {}); // a project's chat starts from it
 
   // Follow the answer while it streams, unless the user scrolled up to read.
   $effect(() => {
@@ -43,7 +46,22 @@
 
 <section>
   <div class="scroll" bind:this={scroller} onscroll={onScroll}>
-    {#if messages.length === 0 && queued.length === 0}
+    {#if messages.length === 0 && queued.length === 0 && place.project}
+      {@const project = place.project}
+      <div class="welcome">
+        <span class="cap">{project.name} · {project.folder}</span>
+        <h1>{place.feature ? place.feature.title : t("project.chat.new")}</h1>
+        <p>{tf(place.feature ? "feature.welcome.text" : "project.welcome.text", { folder: project.folder })}</p>
+        {#if place.feature}
+          {@const feature = place.feature}
+          {#if feature.details}<blockquote class="details">{feature.details}</blockquote>{/if}
+          <button class="btn primary start" disabled={!ready}
+            onclick={() => startFeature(feature).catch((error) => notify(error.message ?? String(error)))}>
+            <Play size={14} /> {t("feature.start")}
+          </button>
+        {/if}
+      </div>
+    {:else if messages.length === 0 && queued.length === 0}
       <div class="welcome">
         <span class="cap">MEITAPO · {t("app.tagline")}</span>
         <h1>{t("chat.welcome.title")}</h1>
@@ -153,6 +171,14 @@
   .welcome p {
     margin: 0 0 30px;
     color: var(--dim);
+  }
+
+  .details {
+    margin: 0 0 22px;
+    padding: 10px 14px;
+    border-left: 2px solid var(--rule-2);
+    color: var(--text);
+    white-space: pre-wrap;
   }
 
   .suggestions {

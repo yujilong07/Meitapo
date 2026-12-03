@@ -3,9 +3,14 @@
   import X from "@lucide/svelte/icons/x";
   import { ago } from "../lib/format";
   import { t, tf, toolText, tx } from "../lib/i18n";
-  import { app, cancelTask, newChat, notify, openTask, stop, wanting } from "../lib/store.svelte";
+  import { app, cancelTask, newChat, notify, openProjectChat, openTask, placeOf, stop, wanting } from "../lib/store.svelte";
   import type { Task } from "../lib/types";
   import MessageItem from "./MessageItem.svelte";
+
+  // `only`: the tasks this board shows (a project's); its cards open here, not on the
+  // board of all tasks. `onNew`: what "new task" opens.
+  let { only, onNew }: { only?: (task: Task) => boolean; onNew?: () => void } = $props();
+  const tasks = $derived(only ? app.tasks.filter(only) : app.tasks);
 
   // The pipeline's stages as columns. A task waiting for the user stays in the column of
   // the stage it waits in; the reviewer column stays empty until that stage exists.
@@ -20,12 +25,24 @@
 
   const byColumn = $derived.by(() => {
     const out: Record<Column, Task[]> = { queued: [], running: [], checking: [], supervisor: [], done: [] };
-    for (const task of app.tasks) out[column(task)].push(task);
+    for (const task of tasks) out[column(task)].push(task);
     out.done.reverse(); // the newest finished first
     return out;
   });
-  const wants = $derived(new Set(wanting(app.tasks).map((task) => task.id)));
-  const selected = $derived(app.tasks.find((task) => task.id === app.task) ?? null);
+  const wants = $derived(new Set(wanting(app.tasks).filter((task) => tasks.includes(task)).map((task) => task.id)));
+  const selected = $derived(tasks.find((task) => task.id === app.task) ?? null);
+
+  /** Where a task came from: its feature, or its project, else a chat of its own. */
+  function origin(task: Task): string {
+    const { project, feature } = placeOf(task.chat_id);
+    if (feature) return only ? feature.title : `${project?.name} · ${feature.title}`;
+    return project && !only ? project.name : t("board.from.chat");
+  }
+
+  function openChatOf(task: Task) {
+    if (placeOf(task.chat_id).project) run(() => openProjectChat(task.chat_id));
+    else app.mode = "chats";
+  }
 
   // Four marks on each card: execution, check, review, done.
   type Mark = "" | "on" | "done" | "bad" | "skip";
@@ -72,7 +89,7 @@
   }
 
   function open(task: Task) {
-    run(() => openTask(task.id));
+    run(() => openTask(task.id, only !== undefined));
   }
 
   function close() {
@@ -80,6 +97,7 @@
   }
 
   function newTask() {
+    if (onNew) return onNew();
     run(async () => {
       await newChat();
       app.mode = "chats";
@@ -104,10 +122,10 @@
 <div class="board-view">
   <div class="top">
     <span class="cap">{t("board.title")}</span>
-    <span class="count">{app.tasks.length}</span>
+    <span class="count">{tasks.length}</span>
     <span class="spacer"></span>
     {#if wants.size}
-      {@const first = app.tasks.find((task) => wants.has(task.id))}
+      {@const first = tasks.find((task) => wants.has(task.id))}
       <button class="call cut" onclick={() => first && open(first)}>{tf("board.wants", { n: String(wants.size) })}</button>
     {/if}
     <button class="btn small" onclick={newTask}><Plus size={14} /> {t("board.new")}</button>
@@ -127,7 +145,7 @@
           {#each tasks as task (task.id)}
             {@const s = status(task)}
             <button class="card" class:sel={task.id === app.task} class:wanting={wants.has(task.id)} onclick={() => open(task)}>
-              <span class="id"><span>#{task.number}</span><span>{t("board.from.chat")} · {ago(task.finished ?? task.started ?? task.created)}</span></span>
+              <span class="id"><span>#{task.number}</span><span class="from">{origin(task)} · {ago(task.finished ?? task.started ?? task.created)}</span></span>
               <span class="ti">{task.title}</span>
               {#if task.step && task.stage !== "done" && task.stage !== "stopped"}
                 <span class="now">{toolText(task.step.tool).toLowerCase()} {task.step.subject}</span>
@@ -150,7 +168,7 @@
     <aside class="drawer" aria-label={selected.title}>
       <div class="head">
         <button class="icon-btn x" title={t("board.drawer.close")} onclick={close}><X size={16} /></button>
-        <div class="cap">#{selected.number} · {t("board.from.chat")} · {ago(selected.created)}</div>
+        <div class="cap">#{selected.number} · {origin(selected)} · {ago(selected.created)}</div>
         <h2>{headline(selected)}</h2>
         {#if s.text}<div class="st {s.kind}">{s.text}</div>{/if}
         <div class="acts">
@@ -160,7 +178,7 @@
             <button class="btn small" onclick={() => run(stop)}>{t("board.drawer.stop")}</button>
           {/if}
           {#if selected.message_id}
-            <button class="lnk" onclick={() => (app.mode = "chats")}>{t("board.drawer.chat")}</button>
+            <button class="lnk" onclick={() => openChatOf(selected)}>{t("board.drawer.chat")}</button>
           {/if}
         </div>
       </div>
@@ -396,6 +414,13 @@
     gap: 8px;
     color: var(--faint);
     font-size: 11px;
+  }
+
+  .from {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .ti {

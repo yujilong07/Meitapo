@@ -69,9 +69,10 @@ def run_task(
     home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str | dict] = (),
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
-    earlier: Iterable[Message] = (), about: str = "",
+    earlier: Iterable[Message] = (), about: str = "", chat: Callable[[ChatService], Chat] | None = None,
 ) -> tuple[Chat, Model]:  # fmt: skip
-    """`earlier`: messages already in the chat; `about`: what the app says about the model."""
+    """`earlier`: messages already in the chat; `about`: what the app says about the model;
+    `chat`: makes the chat to send in (a project's), else a new chat of its own."""
     model = Model(steps, guided)
     policy = Policy(
         home=home,
@@ -88,11 +89,11 @@ def run_task(
     )  # fmt: skip
 
     async def scenario() -> Chat:
-        chat = service.create()
-        chat.messages += list(earlier)
-        service.send(chat.id, request)
-        await asyncio.wait_for(service.wait(chat.id), 20)
-        return chat
+        target = chat(service) if chat else service.create()
+        target.messages += list(earlier)
+        service.send(target.id, request)
+        await asyncio.wait_for(service.wait(target.id), 20)
+        return target
 
     return asyncio.run(scenario()), model
 

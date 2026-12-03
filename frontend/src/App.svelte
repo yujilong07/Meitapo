@@ -2,7 +2,9 @@
   import { onMount } from "svelte";
   import Board from "./components/Board.svelte";
   import ChatView from "./components/ChatView.svelte";
+  import NewProject from "./components/NewProject.svelte";
   import NewReview from "./components/NewReview.svelte";
+  import ProjectView from "./components/ProjectView.svelte";
   import ReviewView from "./components/ReviewView.svelte";
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
@@ -12,7 +14,8 @@
   import { app, start } from "./lib/store.svelte";
 
   let pickingModel = $state(false);
-  let before: "chats" | "board" | "reviews" = "chats"; // where "back" from the settings returns
+  let before: "projects" | "chats" | "board" | "reviews" = "chats"; // where "back" from the settings returns
+  const project = $derived(app.projects.find((p) => p.id === app.project) ?? null);
   const openSettings = () => {
     if (app.mode !== "settings") before = app.mode;
     app.mode = "settings";
@@ -40,7 +43,13 @@
     {:else}
       <Sidebar onChangeModel={() => (pickingModel = true)} onSettings={openSettings} />
       <main class:scroll={app.mode === "reviews"}>
-        {#if app.mode === "reviews"}
+        {#if app.mode === "projects"}
+          {#if project}
+            {#key project.id}<ProjectView {project} />{/key}
+          {:else}
+            <div class="scrolling"><NewProject /></div>
+          {/if}
+        {:else if app.mode === "reviews"}
           {#if app.review}<ReviewView />{:else}<NewReview />{/if}
         {:else if app.mode === "board"}
           <Board />
@@ -73,8 +82,13 @@
     min-height: 0;
   }
 
-  main.scroll {
+  main.scroll,
+  .scrolling {
     overflow-y: auto;
+  }
+
+  .scrolling {
+    height: 100%;
   }
 
   .splash {

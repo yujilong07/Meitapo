@@ -141,10 +141,11 @@ def system_language() -> str | None:
     return None
 
 
-def system_prompt(policy: Policy, language: str | None = None, about: str = "") -> str:
+def system_prompt(policy: Policy, language: str | None = None, about: str = "", scope: str = "") -> str:
     """Short and action-oriented: small models echo rule-like sentences
     instead of following them (measured with Qwen3 1.7B). `about`: facts about the
-    running model (which one, where, how fast), which only the app knows."""
+    running model (which one, where, how fast), which only the app knows. `scope`: the
+    project (and feature) the chat is about, fixed for the chat."""
     # Nothing that changes during a chat (like granted folders) goes in here: the prompt
     # is the start of every request, and the prompt cache keys on it. `about` changes
     # only with the model, and a new model server starts with an empty cache anyway.
@@ -154,7 +155,8 @@ def system_prompt(policy: Policy, language: str | None = None, about: str = "") 
         + (f"{about}\n" if about else "")
         +
         f"The user's home folder is {policy.home} (also written ~).\n"
-        "To act, call a tool. Use the tools on files and folders directly, with full paths: "
+        + (f"{scope}\n" if scope else "")
+        + "To act, call a tool. Use the tools on files and folders directly, with full paths: "
         "to change a file, call read_file, then edit_file; to run something, run_command; to look "
         "something up on the internet, web_search, then read_page. To fix a "
         "failing test or command, run it, read the error, and fix the code it tests, not the test. "

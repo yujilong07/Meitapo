@@ -374,3 +374,29 @@ be unstarted, so the model cannot claim it runs.
 
 Rejected: a cloud model for the hard parts (Meitapo stays local: it is the point of it); raising
 every budget to a large constant (a slow CPU would wait for answers it never needed).
+
+## 26. Projects group the work; a feature is a chat (2026-12-03)
+
+A project is a folder (often a git repository) the user works on; Meitapo keeps its
+name, folder and features in `projects.json`. A feature is one piece of work in it and
+owns exactly one chat: its requests, its tasks on the board and what the model did stay
+together, and it maps one to one onto an issue when GitHub and Jira come. A project also
+has chats about the project as a whole. Chats of a project are shown in it, not in the
+list of chats, which is what made work hard to find among chats.
+
+The model is told the project's folder and the feature (title and description) once,
+in the system prompt: fixed for the chat, so the prompt cache holds. The app reads a
+request in a project's chat that names no path as if it named the project's folder, so
+the general path does the rest (open the folder first, check after a change, build a new
+project into it); nothing per-project in the agent loop. The user's words are stored as
+written. "Start" sends the feature's description as its first request; a feature is
+"done" when the user says so (the app cannot know that a feature is complete).
+
+A project may name a folder that does not exist yet (the first feature builds into it).
+Its folder follows the model's access rules (never secrets or Meitapo's own data, never
+the whole home folder or disk); being a project grants no access: writes and commands
+are still approved. Removing a project forgets it, its features and its chats; the folder
+is never touched.
+
+Rejected: features as tasks (a feature takes several requests, each a task); a
+per-project system of its own (permissions, models): one model and one queue serve all.
