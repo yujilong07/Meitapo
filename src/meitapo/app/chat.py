@@ -332,7 +332,6 @@ class ChatService:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._approvals: dict[str, asyncio.Future[Decision]] = {}  # tool call id -> user's decision
         self._auto_approve: set[str] = set()  # chats where the user allowed everything for this task
-        self._markup_only: set[str] = set()  # answers whose words were only a tool call written as text
         # Decides requests without a person: only for unattended evaluation runs (meitapo
         # eval), which confine it to their own folder. The app never sets it.
         self._auto_decide = auto_decide
@@ -565,11 +564,12 @@ class ChatService:
                         answer = self._next_answer(chat)
                     if result is not None or not answer.content.strip():
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
-                    markup_only = answer.id in self._markup_only
-                    self._markup_only.discard(answer.id)
-                    if markup_only and pushed.get("words_only", 0) < PUSH_LIMITS["words_only"]:
-                        # Its words were a tool call written as text: nothing to show. Once
-                        # more, in words (a blank is worse than one more short answer).
+                    said_nothing = answer.status == "done" and not answer.content.strip() and not answer.tool_calls
+                    if said_nothing and pushed.get("words_only", 0) < PUSH_LIMITS["words_only"]:
+                        # No words to show: only a tool call written as text (cut by
+                        # `_clean`), or a call in the model's own format that the server
+                        # dropped (gpt-oss calls `answer` again). Once more, in words
+                        # (a blank is worse than one more short answer).
                         pushed["words_only"] = 1
                         self._add_note(chat, answer, Message(
                             role="note", kind="push", detail={"reason": "words_only"},
@@ -873,10 +873,7 @@ class ChatService:
         finally:
             flush(force=True)
             if "think>" in answer.content or "<tool_call>" in answer.content:
-                said = answer.content
-                answer.content = _clean(said)
-                if "<tool_call>" in said and not answer.content and not answer.tool_calls:
-                    self._markup_only.add(answer.id)  # it wrote only a tool call, as text
+                answer.content = _clean(answer.content)
             self._save(chat)
             self._publish_message(chat, answer)
 

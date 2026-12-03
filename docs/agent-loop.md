@@ -17,8 +17,11 @@ and the model fills in one small, well-shaped piece at a time.
 - **A repeated call is not run again**: the model gets the earlier result back
   (`REPEATED`), never a bare "already done". The first repeat lets the task go on (a
   model often looks at results again to pick another one); `MAX_REPEATS` ends it.
-- **Last words that are only a tool call written as text** (tools are closed by then)
-  get one more chance in words (`words_only`), instead of a blank.
+- **Last words that are empty** get one more chance in words (`words_only`), instead of
+  a blank. Tools are closed by then, but models still try to call one: Qwen writes the
+  call as text (cut by `_clean`), gpt-oss calls `answer` again in its own format and the
+  server drops it, leaving only reasoning. The check is on the empty words, not on any
+  one model's markup.
 - **Pushes** (`PUSHES`, `PUSH_LIMITS`): the model is sent back to work, a bounded
   number of times, when it asks before looking at what the request names, asks right
   after a failed step, calls a repair done without changing or running anything, or

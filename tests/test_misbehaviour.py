@@ -19,7 +19,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     leaks <think> tags                             cut from the answer
     sends broken JSON arguments                    the error goes back; the task goes on
     calls a tool that does not exist               the error goes back; the task goes on
-    ends saying nothing                            marked, so the UI never shows a blank
+    ends saying nothing                            asked once more in words; then marked, so the
+                                                   UI never shows a blank
+    ends with only reasoning (gpt-oss calls        asked once more in words
+    `answer` again in its own format)
     re-runs a check after a fix (not a misdeed)    allowed: the files changed in between
     never runs the failing command in a repair     the app runs it and leads the debugging
     "edits" with new text equal to the old         refused: nothing would change
@@ -180,8 +183,25 @@ def test_calls_a_tool_that_does_not_exist(home: Path, tmp_path: Path):
 
 
 def test_ends_saying_nothing(home: Path, tmp_path: Path):
-    chat, _ = run_task(home, tmp_path, "що в проекті?", [sse(call("answer", {})), words("")])
+    steps = [sse(call("answer", {})), words(""), words("")]
+    chat, model = run_task(home, tmp_path, "що в проекті?", steps)
+    assert kinds(chat, "push") == ["words_only"]  # one more chance, then the UI says so
+    assert len(model.stepped) == 3
     assert chat.messages[-1].kind == "no_answer"
+
+
+def test_ends_with_only_reasoning_in_its_last_words(home: Path, tmp_path: Path):
+    # gpt-oss: in the words step it calls `answer` again in its own format; the server
+    # drops the call (tool_choice none), so only the reasoning arrives.
+    steps = [
+        sse(call("answer", {})),
+        sse({"reasoning_content": "We need to respond in Ukrainian. Just answer."}),
+        words("Привіт! Я можу читати файли, виконувати команди і шукати в інтернеті."),
+    ]
+    chat, model = run_task(home, tmp_path, "вітаю, на що ти здатна", steps)
+    assert kinds(chat, "push") == ["words_only"]
+    assert [r["tool_choice"] for r in model.stepped[1:]] == ["none", "none"]
+    assert chat.messages[-1].content.startswith("Привіт!") and chat.messages[-1].kind != "no_answer"
 
 
 def test_re_running_a_check_after_a_fix_is_not_a_repeat(home: Path, tmp_path: Path):
