@@ -4,8 +4,8 @@
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
   import X from "@lucide/svelte/icons/x";
   import { onMount, tick } from "svelte";
-  import { ACCENTS, DEFAULT_LOOK, SIZES, look, setLook } from "../lib/appearance.svelte";
-  import type { Accent, Density, Language, Theme } from "../lib/appearance.svelte";
+  import { ACCENTS, DEFAULT_LOOK, SIZES, look, setLook as saveLook } from "../lib/appearance.svelte";
+  import type { Accent, Appearance, Density, Language, Theme } from "../lib/appearance.svelte";
   import { memory } from "../lib/format";
   import { t, tx } from "../lib/i18n";
   import {
@@ -112,10 +112,17 @@
     if (key.trim()) run(() => setSearchKey(key).then(() => (key = "")));
   }
 
+  // Applied at once; kept by the core (a failure to keep it is said, not hidden).
+  function setLook<K extends keyof Appearance>(key: K, value: Appearance[K]): void {
+    saveLook(key, value).catch((error) => notify((error as Error).message ?? String(error)));
+  }
+
   function setLanguage(language: Language) {
     if (language === look.language) return;
-    setLook("language", language);
-    location.reload(); // every text is picked once, at start
+    // Every text is picked once, at start: reload once the core has kept the choice.
+    saveLook("language", language)
+      .then(() => location.reload())
+      .catch((error) => notify((error as Error).message ?? String(error)));
   }
 
   function keydown(event: KeyboardEvent) {

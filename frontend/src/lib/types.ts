@@ -1,5 +1,7 @@
 // Mirrors of the Python models the core sends (meitapo/app/*.py, planner).
 
+import type { Appearance } from "./appearance.svelte";
+
 export type Phase = "detecting" | "needs_setup" | "installing" | "loading" | "measuring" | "ready" | "error" | "stopped";
 
 export interface Assignment {
@@ -194,6 +196,7 @@ export interface Settings {
   search_key_set: boolean; // the key itself is never sent to the interface
   workspaces: Workspace[];
   speed: Speed;
+  appearance: Appearance;
   main_model: { id: string; quant: string } | null;
 }
 

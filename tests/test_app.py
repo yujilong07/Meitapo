@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import json
 import signal
 import time
@@ -407,7 +408,7 @@ def _app(tmp_path: Path):
     deps, _ = _deps(tmp_path)
     static = tmp_path / "static"
     static.mkdir()
-    (static / "index.html").write_text("<!doctype html><title>Meitapo</title>")
+    (static / "index.html").write_text("<!doctype html><html><head><title>Meitapo</title></head></html>")
     ctx = AppContext(
         bus=bus,
         runtime=ModelRuntime(bus, deps),
@@ -474,6 +475,30 @@ def test_chats_and_settings_over_the_api(tmp_path: Path):
     assert load_settings(tmp_path / "settings.json").search_key == "brave-key"
     assert load_settings(tmp_path / "settings.json").speed is SpeedPreference.QUALITY
     assert (tmp_path / "settings.json").stat().st_mode & 0o077 == 0  # the key: readable by the user only
+
+
+def test_the_appearance_is_kept_by_the_core_and_served_with_the_page(tmp_path: Path):
+    """The window runs in private mode on a new port each launch: it can keep nothing itself."""
+    app, _ = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+
+    def served(page: str) -> dict:
+        return json.loads(html.unescape(page.split('<meta name="meitapo-appearance" content="')[1].split('"')[0]))
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert served(client.get("/").text)["theme"] == "system"
+        look = {"theme": "dark", "accent": "cyan", "density": "compact", "size": 15, "language": "en"}
+        shown = client.patch("/api/settings", headers=headers, json={"appearance": look}).json()
+        assert shown["appearance"] == look
+        page = client.get("/")
+        assert page.headers["Cache-Control"] == "no-store" and "script-src 'self'" in page.headers["Content-Security-Policy"]
+        assert served(page.text) == look
+        assert client.get("/index.html").text == page.text
+        for bad in ({"size": 40}, {"theme": "neon"}):
+            assert client.patch("/api/settings", headers=headers, json={"appearance": look | bad}).status_code == 422
+    assert load_settings(tmp_path / "settings.json").appearance.accent == "cyan"
+    (tmp_path / "settings.json").write_text('{"speed": "fast"}')  # saved by a version without it
+    assert load_settings(tmp_path / "settings.json").appearance.theme == "system"
 
 
 def test_the_model_is_never_restarted_under_a_task(tmp_path: Path):

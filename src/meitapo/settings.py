@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meitapo.agent.workspace import Workspace
 from meitapo.paths import data_dir
@@ -19,6 +20,20 @@ class ModelRef(BaseModel):
     quant: str
 
 
+class Appearance(BaseModel):
+    """How the interface looks. Kept here, not in the window: the window runs in private
+    mode on a new port each launch, so it keeps nothing itself. The page is served with it
+    (server.py), so it applies before the first paint."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    theme: Literal["system", "dark", "light"] = "system"
+    accent: Literal["acid", "cyan", "magenta", "amber", "white"] = "acid"
+    density: Literal["normal", "compact"] = "normal"
+    size: int = Field(default=13, ge=12, le=15)  # the interface text size in px; all scales with it
+    language: Literal["system", "uk", "en"] = "system"
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="ignore")  # tolerate settings from newer versions
 
@@ -27,6 +42,7 @@ class Settings(BaseModel):
     thinking: bool = False  # let reasoning models think before answering (slower)
     workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
     search_key: str = ""  # a Brave Search API key; empty: search without an account
+    appearance: Appearance = Appearance()
 
     def view(self) -> dict:
         """What the interface is sent: everything but the key (only whether one is set)."""

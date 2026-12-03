@@ -320,8 +320,12 @@ refused while a task is queued or running: it would cut the answer off. Rejected
 restarting on every change (a misclick would cost a reload of the model, minutes on a
 weak machine).
 
-Appearance (theme, accent, density, size, language) is kept by the window in
-`localStorage`, not in `settings.json`: the core never needs it, and it must apply before
-the first paint. The light theme now draws the accent in a deep shade of the chosen
+Appearance (theme, accent, density, size, language) is kept by the core in
+`settings.json`, like everything else. It was first kept by the window in `localStorage`,
+which broke every appearance setting in the real window: pywebview's private mode turns
+web storage off, and the port is new on every launch, so the window can keep nothing of
+its own (a browser tab hid this). The core serves the page with the saved appearance in
+a `<meta>` tag, read before the first paint (an inline script would break the content
+policy). The light theme now draws the accent in a deep shade of the chosen
 colour (the bright acid was invisible on white), with white text on its fills. Size
 scales the whole interface (`zoom`), text and room together, so nothing is cramped.

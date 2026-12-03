@@ -46,12 +46,14 @@ the internet except model downloads and, when the user approves it, web search.
 ## Where state lives
 
 `~/.local/share/meitapo` (or `$MEITAPO_HOME`): `settings.json` (main model, speed,
-reasoning, trusted folders, search key), `chats/<id>.json`, `tasks.json` (every request and its stage), `changes/` (diffs with before/after for undo),
+reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.json` (every request and its stage), `changes/` (diffs with before/after for undo),
 `calibration.json` (measured speeds, tuned engine flags), `models/`, `engines/`,
 `logs/`, `eval/<model>-<quant>/<round>/` (results.jsonl and transcripts).
 The model can never reach this folder (see `agent/workspace.py`).
-How the interface looks (theme, accent, density, size, language) is kept by the window
-itself (`localStorage`, `frontend/src/lib/appearance.svelte.ts`): the core never needs it.
+How the interface looks (theme, accent, density, size, language) is in `settings.json`
+too: the window runs in private mode on a new port each launch and keeps nothing itself.
+The page is served with it in a `<meta>` tag (`server.py`), applied before the first paint
+(`frontend/src/lib/appearance.svelte.ts`).
 A setting that changes the plan (speed) is saved at once and applies when the model
 restarts; `runtime.speed` says what the running model was planned for, so the interface
 can tell when a restart is due (`POST /api/runtime/restart`, refused while a task runs).

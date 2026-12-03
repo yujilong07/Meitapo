@@ -1,5 +1,9 @@
-// How the interface looks: kept on this computer (localStorage), never sent to the core.
-// Applied as attributes on <html>, which app.css turns into colours and sizes.
+// How the interface looks. Saved by the core in settings.json, never by the window: the
+// native window runs in private mode on a new port each launch, so it has no storage of
+// its own. The core serves the page with the saved appearance in a meta tag, read here
+// before the first paint; changes go back to the core.
+
+import { api } from "./api";
 
 export type Theme = "system" | "dark" | "light";
 export type Accent = "acid" | "cyan" | "magenta" | "amber" | "white";
@@ -18,18 +22,17 @@ export const ACCENTS: Accent[] = ["acid", "cyan", "magenta", "amber", "white"];
 export const SIZES = [12, 13, 14, 15];
 export const BASE_SIZE = 13; // the size the interface is drawn for
 
-const KEY = "meitapo.appearance";
 export const DEFAULT_LOOK: Appearance = { theme: "system", accent: "acid", density: "normal", size: BASE_SIZE, language: "system" };
 
 function pick<T>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
 }
 
-/** The saved appearance; anything missing or unknown (an older or damaged entry) is the default. */
-export function loadAppearance(): Appearance {
+/** The appearance the page was served with; anything missing or unknown is the default. */
+function loadAppearance(): Appearance {
   let saved: Record<string, unknown> = {};
   try {
-    saved = JSON.parse(localStorage.getItem(KEY) ?? "{}") ?? {};
+    saved = JSON.parse(document.querySelector<HTMLMetaElement>('meta[name="meitapo-appearance"]')?.content ?? "{}") ?? {};
   } catch {
     saved = {};
   }
@@ -58,13 +61,13 @@ export function applyAppearance(): void {
 // "As the system" follows the system when it switches between light and dark.
 systemLight.addEventListener("change", applyAppearance);
 
-/** Change one setting: applied at once and kept for the next launch. */
-export function setLook<K extends keyof Appearance>(key: K, value: Appearance[K]): void {
+/** Change one setting: applied at once, then kept by the core for the next launch. */
+export async function setLook<K extends keyof Appearance>(key: K, value: Appearance[K]): Promise<void> {
   look[key] = value;
-  localStorage.setItem(KEY, JSON.stringify(look));
   applyAppearance();
+  await api("/settings", { method: "PATCH", body: JSON.stringify({ appearance: { ...look } }) });
 }
 
 export function savedLanguage(): Language {
-  return loadAppearance().language;
+  return look.language;
 }

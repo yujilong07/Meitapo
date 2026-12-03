@@ -9,6 +9,7 @@ no website can drive Meitapo — which matters once the agent can edit files.
 from __future__ import annotations
 
 import asyncio
+import html
 import secrets
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -28,7 +29,7 @@ from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.planner import SpeedPreference
-from meitapo.settings import Settings, load_settings, save_settings
+from meitapo.settings import Appearance, Settings, load_settings, save_settings
 
 TOKEN_HEADER = "X-Meitapo-Token"
 CSP = (
@@ -63,6 +64,7 @@ class ChooseRequest(BaseModel):
 class SettingsPatch(BaseModel):
     thinking: bool | None = None
     speed: SpeedPreference | None = None  # applies when the model restarts (/api/runtime/restart)
+    appearance: Appearance | None = None
     search_key: str | None = None  # "" removes the key
 
 
@@ -130,7 +132,8 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.patch("/api/settings")
     def patch_settings(patch: SettingsPatch) -> dict:
         settings: Settings = load_settings(ctx.settings_path)
-        update = patch.model_dump(exclude_none=True)
+        # The fields themselves, not a dump: a nested model (appearance) stays a model.
+        update = {name: value for name, value in patch if value is not None}
         if "search_key" in update:
             update["search_key"] = update["search_key"].strip()
         settings = settings.model_copy(update=update)
@@ -321,6 +324,17 @@ def create_app(ctx: AppContext) -> FastAPI:
     # -- the interface itself ------------------------------------------------------
 
     if (ctx.static_dir / "index.html").exists():
+
+        @app.get("/")
+        @app.get("/index.html")
+        def page() -> HTMLResponse:
+            """The page, carrying the saved appearance so it applies before the first paint
+            (an inline script would break the content policy; a meta tag does not)."""
+            look = html.escape(load_settings(ctx.settings_path).appearance.model_dump_json(), quote=True)
+            text = (ctx.static_dir / "index.html").read_text()
+            text = text.replace("<head>", f'<head>\n    <meta name="meitapo-appearance" content="{look}" />', 1)
+            return HTMLResponse(text, headers={"Cache-Control": "no-store"})
+
         app.mount("/", StaticFiles(directory=ctx.static_dir, html=True), name="ui")
     else:
 
