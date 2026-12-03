@@ -47,6 +47,25 @@ export interface RuntimeState {
   model: Assignment | null;
   error: string | null;
   error_code: string | null;
+  cuda_offer: { download_bytes: number; current: BuildSpeed | null } | null;
+  build_trial: BuildTrial | null;
+}
+
+export interface BuildSpeed {
+  variant: string;
+  decode_tps: number;
+  prefill_tps: number;
+  step_seconds: number;
+}
+
+export interface BuildTrial {
+  tried: string;
+  tag: string;
+  kept: boolean;
+  speeds: BuildSpeed[];
+  missing: string[];
+  model_id: string | null;
+  at: string;
 }
 
 export interface Stats {

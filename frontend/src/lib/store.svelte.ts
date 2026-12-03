@@ -140,6 +140,10 @@ export async function chooseModel(id: string, quant: string): Promise<void> {
   await post("/runtime/choose", { id, quant });
 }
 
+export async function tryCuda(): Promise<void> {
+  await post("/runtime/try-cuda");
+}
+
 export async function retry(): Promise<void> {
   await post("/runtime/retry");
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Gauge from "@lucide/svelte/icons/gauge";
+  import Zap from "@lucide/svelte/icons/zap";
   import Layers from "@lucide/svelte/icons/layers";
   import { memory, speed, tokens } from "../lib/format";
   import { phaseText, t } from "../lib/i18n";
@@ -44,6 +45,13 @@
       <span class="badge">{lastStats?.decode_tps ? t("status.measured") : t("status.estimated")}</span>
     </span>
     <span class="grow"></span>
+    {#if runtime?.cuda_offer}
+      <button class="offer" onclick={onChangeModel} title={t("status.cuda.offer.title")}>
+        <Zap size={13} />
+        {t("status.cuda.offer")}
+      </button>
+      <span class="sep"></span>
+    {/if}
     <span class="item faint">RAM {memory(model.cpu_bytes)}{model.gpu_bytes ? ` · VRAM ${memory(model.gpu_bytes)}` : ""}</span>
   {/if}
 </footer>
@@ -118,5 +126,18 @@
     font-size: 10.5px;
     background: var(--surface-2);
     color: var(--faint);
+  }
+
+  .offer {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
   }
 </style>

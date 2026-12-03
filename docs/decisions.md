@@ -166,3 +166,23 @@ Rejected: measuring every placement and build on every machine (minutes on a wea
 laptop for answers the estimate already gives: an RTX 4090 against laptop RAM), and
 a separate benchmark model (another download). Comparing builds (CUDA against Vulkan)
 uses the same measurement once a second build can run here (offered with numbers).
+
+## 15. CUDA is offered, tried and kept only if it measures faster (2026-12-03)
+
+Without the CUDA toolkit an NVIDIA GPU runs through Vulkan (decision 13). CUDA may be
+faster, but on Linux its build and NVIDIA's redistributable runtime (published by
+llama.cpp next to each build: `cudart-llama-bNNNN-bin-ubuntu-cuda-X-ARCH.tar.gz`) are
+~700 MB, and on some cards Vulkan is as fast. So (`engines/trial.py`):
+- The app offers it (setup screen and status bar) when an NVIDIA GPU with its driver
+  runs another build and the CUDA runtime is not installed, with the download size and
+  the speed measured now. Offline or no build found: no offer.
+- On "try", the CUDA build and its runtime are unpacked into their own folder (the
+  runtime's libraries next to llama-server: the build finds them through `$ORIGIN`,
+  no system change, no admin rights). The current build keeps running until then.
+- Both builds run the user's main model and are measured the same way; the faster one
+  per typical agent step (tuning.py) stays, the other download is deleted, and the
+  numbers are shown. A CUDA build that still sees no GPU is deleted and says which
+  library it could not load.
+- The result is kept (`engines/llama.cpp/trial.json`): the offer is made once.
+Rejected: downloading CUDA without asking (700 MB, often for nothing), and guessing the
+gain from GPU tables (decision 10: measure, do not tune on one machine).

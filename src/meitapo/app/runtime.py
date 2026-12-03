@@ -33,11 +33,22 @@ from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import compute_overhead_bytes, kv_bytes_per_token, weight_bytes
 from meitapo.download import ProgressFn
 from meitapo.engines.bench import Speeds, bench_result, measure
-from meitapo.engines.devices import confirmed_profile, device_args
-from meitapo.engines.llamacpp import EngineInstall, install_best, installed_engine
+from meitapo.engines.devices import confirmed_profile, device_args, missing_libraries
+from meitapo.engines.llamacpp import (
+    EngineInstall,
+    Variant,
+    cuda_trial_size,
+    install,
+    install_best,
+    installed_engine,
+    remove,
+    set_current,
+    system_libraries,
+)
+from meitapo.engines.trial import BuildSpeed, BuildTrial, CudaOffer, TrialStore, can_try_cuda, current_speed, fastest
 from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, killed_for_memory, server_command
 from meitapo.hardware import HardwareProfile, detect
-from meitapo.hardware.types import GiB, Note
+from meitapo.hardware.types import Backend, GiB, Note
 from meitapo.models.hub import find_quant, list_quants
 from meitapo.models.store import ModelStore, with_installed
 from meitapo.paths import data_dir
@@ -117,6 +128,9 @@ class RuntimeState(BaseModel):
     # A known error the interface words itself (see i18n "runtime.error.*"); `error` is
     # the English text and details.
     error_code: str | None = None
+    # The NVIDIA GPU runs without CUDA: trying the CUDA build is offered (engines/trial.py).
+    cuda_offer: CudaOffer | None = None
+    build_trial: BuildTrial | None = None  # how the last try went
 
 
 class RuntimeBusy(RuntimeError):
@@ -151,6 +165,16 @@ class RuntimeDeps:
         lambda command, port, log: LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log)
     )
     measure: Callable[[str, bool], Speeds] = _measure  # a running server's speed: base URL, on a GPU
+    libraries: Callable[[str], frozenset[str]] = system_libraries
+    trial_size: Callable[[httpx.Client, HardwareProfile], int | None] = cuda_trial_size
+    install_trial: Callable[[httpx.Client, HardwareProfile, ProgressFn], EngineInstall] = (
+        lambda client, profile, progress: install(
+            client, profile, Variant.CUDA, progress=progress, with_runtime=True, make_current=False
+        )
+    )
+    set_current: Callable[[EngineInstall], None] = set_current
+    remove_engine: Callable[[EngineInstall], None] = remove
+    trials: TrialStore = field(default_factory=TrialStore)
     settings_path: Path | None = None
     logs_dir: Path = field(default_factory=lambda: data_dir() / "logs")
 
@@ -180,6 +204,11 @@ class ModelRuntime:
     def choose(self, model_id: str, quant: str) -> None:
         """Use this model from now on: download what is missing, then launch it."""
         self._spawn(self._install_and_launch, ModelRef(id=model_id, quant=quant))
+
+    def try_cuda(self) -> None:
+        """Download the CUDA build with its runtime, measure it against the running
+        build on the main model, keep the faster one."""
+        self._spawn(self._try_cuda)
 
     def stop(self) -> None:
         server, self._server = self._server, None
@@ -230,10 +259,12 @@ class ModelRuntime:
         if wanted is None or (wanted.id, wanted.quant) not in installed:
             recommended = next((c for c in choices if c.recommended), None)
             wanted = ModelRef(id=recommended.id, quant=recommended.quant) if recommended else None
+        self._set(build_trial=self.deps.trials.load())
         if engine is not None and wanted is not None and (wanted.id, wanted.quant) in installed:
-            self._launch(wanted)
+            self._launch(wanted)  # measured on a first run: the offer can show it
         else:
             self._set(phase=Phase.NEEDS_SETUP, step="Waiting for the user to choose a model")
+        self._offer_cuda(engine, wanted.id if wanted else None)
 
     def _install_and_launch(self, ref: ModelRef) -> None:
         if self._hardware is None:
@@ -262,6 +293,7 @@ class ModelRuntime:
         settings = load_settings(self.deps.settings_path)
         save_settings(settings.model_copy(update={"main_model": ref}), self.deps.settings_path)
         self._launch(ref)
+        self._offer_cuda(self.deps.find_engine(), ref.id)
 
     def _launch(self, ref: ModelRef) -> None:
         profile = self._profile
@@ -299,6 +331,85 @@ class ModelRuntime:
             self._set(calibrated=True, choices=self._choices(profile))
         if self._server is server:
             self._set(phase=Phase.READY, step="Ready", model=assignment)
+
+    def _offer_cuda(self, engine: EngineInstall | None, model_id: str | None) -> None:
+        """Offer the CUDA build when the NVIDIA GPU runs without it and it was never
+        tried here. Its size is asked in the background (offline: no offer)."""
+        hardware, profile = self._hardware, self._profile
+        assert hardware is not None and profile is not None
+        if self.deps.trials.load() is not None or not can_try_cuda(hardware, engine, self.deps.libraries(hardware.os)):
+            return
+        assert engine is not None
+
+        def ask() -> None:
+            with self.deps.http_client() as client:
+                size = self.deps.trial_size(client, hardware)
+            if size:
+                current = current_speed(self._calibration(profile), engine.variant, model_id)
+                self._set(cuda_offer=CudaOffer(download_bytes=size, current=current))
+
+        threading.Thread(target=ask, name="meitapo-cuda-offer", daemon=True).start()
+
+    def _try_cuda(self) -> None:
+        settings = load_settings(self.deps.settings_path)
+        ref = settings.main_model
+        if ref is None or self.deps.store.find(ref.id, ref.quant) is None:
+            raise RuntimeError("Choose and install a model first: the builds are compared on it.")
+        if self._hardware is None:
+            self._hardware = self.deps.detect()
+        hardware = self._hardware
+        current = self.deps.find_engine()
+        if current is None:
+            raise RuntimeError("llama.cpp is not installed")
+        self._set(phase=Phase.INSTALLING, step="Downloading CUDA", cuda_offer=None, error=None, error_code=None, model=None)
+        old, self._server = self._server, None
+        if old:
+            old.stop()
+        with self.deps.http_client() as client:
+            trial = self.deps.install_trial(client, hardware, self._progress("CUDA"))
+        speeds: list[BuildSpeed] = []
+        if trial.sees_its_gpu:
+            for engine in (current, trial):
+                measured = self._measure_build(engine, ref)
+                if measured is not None:
+                    speeds.append(measured)
+        kept = any(s.variant is trial.variant for s in speeds) and fastest(tuple(speeds)).variant is trial.variant
+        if kept:
+            self.deps.set_current(trial)
+        else:
+            self.deps.remove_engine(trial)
+        missing = () if trial.sees_its_gpu else missing_libraries(trial.root, Backend.CUDA)
+        record = BuildTrial(
+            tried=trial.variant, tag=trial.tag, kept=kept, speeds=tuple(speeds), missing=missing, model_id=ref.id
+        )
+        self.deps.trials.save(record)
+        self._set(build_trial=record)
+        engine = self._usable_engine()
+        assert self._profile is not None
+        self._set(engine_installed=engine is not None, hardware=_summary(self._profile), choices=self._choices(self._profile))
+        self._launch(ref)
+
+    def _measure_build(self, engine: EngineInstall, ref: ModelRef) -> BuildSpeed | None:
+        """Run the model on this build and measure it (None: it did not run)."""
+        assert self._hardware is not None
+        profile = confirmed_profile(self._hardware, engine.devices)
+        catalog = self._catalog()
+        installed = self.deps.store.find(ref.id, ref.quant)
+        assert installed is not None
+        prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
+        try:
+            a = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
+        except NoFeasiblePlan:
+            return None
+        self._set(phase=Phase.MEASURING, step=f"Measuring the {engine.variant} build")
+        launch = _Launcher(self, profile, engine, installed.path, catalog.get(ref.id))
+        server = launch.start(a)
+        try:
+            speeds = launch.measure(server, a)
+        finally:
+            self._server = None  # an intended stop
+            server.stop()
+        return BuildSpeed.of(engine.variant, speeds) if speeds else None
 
     def _watch(self, server: LlamaServer) -> None:
         """Report a crash of the model process. Killed because memory ran out, it is
@@ -467,16 +578,16 @@ class _Launcher:
         server.stop()
         return self.start(a)
 
-    def measure(self, server: LlamaServer, a: Assignment) -> bool:
+    def measure(self, server: LlamaServer, a: Assignment) -> Speeds | None:
         """Measure the running server and keep the result. A failed measurement only
         means the plan keeps its estimates; a server that died says why (watcher)."""
         try:
             speeds = self.runtime.deps.measure(server.base_url, a.gpu_layers > 0)
         except (httpx.HTTPError, KeyError, ValueError):
-            return False
+            return None
         result = bench_result(self.spec, a, speeds, threads=self.profile.cpu.physical_cores)
         self.runtime.deps.calibrations.add(self.profile, result)
-        return True
+        return speeds
 
 
 def _summary(profile: HardwareProfile) -> HardwareSummary:

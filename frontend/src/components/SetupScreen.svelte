@@ -8,8 +8,9 @@
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import X from "@lucide/svelte/icons/x";
   import { bytes, memory, speed, tokens } from "../lib/format";
-  import { errorText, noteText, t } from "../lib/i18n";
-  import { app, chooseModel, notify, retry } from "../lib/store.svelte";
+  import { errorText, noteText, t, tf } from "../lib/i18n";
+  import { app, chooseModel, notify, retry, tryCuda } from "../lib/store.svelte";
+  import type { BuildSpeed } from "../lib/types";
 
   let { dismissible, onClose }: { dismissible: boolean; onClose: () => void } = $props();
 
@@ -50,6 +51,31 @@
     }
     lastSample = { done: p.done, at: now };
   });
+
+  const buildName = (variant: string) => ({ cuda: "CUDA", vulkan: "Vulkan", cpu: "CPU", rocm: "ROCm" })[variant] ?? variant;
+  const speedText = (s: BuildSpeed) =>
+    tf("setup.cuda.speed", {
+      build: buildName(s.variant),
+      decode: speed(s.decode_tps),
+      prefill: speed(s.prefill_tps),
+      step: s.step_seconds.toFixed(1),
+    });
+  const trial = $derived(runtime.build_trial);
+  const trialText = $derived.by(() => {
+    if (!trial) return "";
+    if (!trial.speeds.length) return tf("setup.cuda.no_gpu", { missing: trial.missing.join(", ") || "?" });
+    return tf(trial.kept ? "setup.cuda.kept" : "setup.cuda.removed", {
+      speeds: trial.speeds.map(speedText).join("; "),
+    });
+  });
+
+  async function startCuda() {
+    try {
+      await tryCuda();
+    } catch (error) {
+      notify((error as Error).message ?? String(error));
+    }
+  }
 
   async function start() {
     if (!selected) return;
@@ -117,6 +143,22 @@
         {#each runtime.engine_notes as note (note.code + note.message)}
           <div class="engine-note"><dt></dt><dd title={note.message}>{noteText(note)}</dd></div>
         {/each}
+        {#if runtime.cuda_offer}
+          {@const offer = runtime.cuda_offer}
+          <div class="engine-note">
+            <dt></dt>
+            <dd>
+              {tf("setup.cuda.offer", { size: bytes(offer.download_bytes) })}
+              {#if offer.current}{tf("setup.cuda.now", { speed: speedText(offer.current) })}{/if}
+              <button class="btn ghost cuda" onclick={startCuda}>
+                <Download size={15} />
+                {tf("setup.cuda.try", { size: bytes(offer.download_bytes) })}
+              </button>
+            </dd>
+          </div>
+        {:else if trial}
+          <div class="engine-note"><dt></dt><dd>{trialText}</dd></div>
+        {/if}
         <div><dt><HardDrive size={15} /> {t("setup.disk")}</dt><dd>{bytes(runtime.disk_free_bytes)}</dd></div>
       </dl>
 
@@ -243,6 +285,11 @@
 
   dd {
     margin: 0;
+  }
+
+  .cuda {
+    display: flex;
+    margin-top: 8px;
   }
 
   h3 {

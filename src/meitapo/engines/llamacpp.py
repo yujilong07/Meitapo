@@ -224,25 +224,37 @@ def select_asset(
 
 
 def cudart_asset(asset_names: list[str], cuda_asset: str) -> str | None:
-    """Windows CUDA builds ship the CUDA runtime as a separate archive."""
-    match = re.search(r"-win-cuda-([\d.]+)-(\w+)\.zip$", cuda_asset)
-    if not match:
+    """The CUDA runtime archive published next to a CUDA build (NVIDIA's redistributable
+    libcudart and cuBLAS), for that CUDA version; None if there is none."""
+    if match := re.search(r"-win-cuda-([\d.]+)-(\w+)\.zip$", cuda_asset):
+        wanted = f"cudart-llama-bin-win-cuda-{match.group(1)}-{match.group(2)}.zip"
+    elif match := re.match(r"^llama-(b\d+)-bin-ubuntu-cuda-([\d.]+)-(\w+)\.tar\.gz$", cuda_asset):
+        wanted = f"cudart-llama-{match.group(1)}-bin-ubuntu-cuda-{match.group(2)}-{match.group(3)}.tar.gz"
+    else:
         return None
-    wanted = f"cudart-llama-bin-win-cuda-{match.group(1)}-{match.group(2)}.zip"
     return wanted if wanted in asset_names else None
 
 
 @dataclass(frozen=True)
 class Build:
     tag: str
-    assets: tuple[RemoteFile, ...]  # the archive, plus the CUDA runtime on Windows
+    assets: tuple[RemoteFile, ...]  # the archive, plus the CUDA runtime on Windows (or when asked)
     urls: tuple[str, ...]
+
+    @property
+    def size(self) -> int:
+        return sum(a.size for a in self.assets)
 
 
 def find_build(
-    client: httpx.Client, profile: HardwareProfile, variant: Variant, cuda_majors: frozenset[int] = frozenset()
+    client: httpx.Client,
+    profile: HardwareProfile,
+    variant: Variant,
+    cuda_majors: frozenset[int] = frozenset(),
+    with_runtime: bool = False,
 ) -> Build:
-    """Newest build release that has an archive for this machine and variant."""
+    """Newest build release that has an archive for this machine and variant. CUDA
+    builds come with their runtime on Windows always, elsewhere when `with_runtime`."""
     cuda_gpus = [g.compute_capability for g in profile.gpus if Backend.CUDA in g.backends and g.compute_capability]
     min_cc = min(cuda_gpus) if cuda_gpus else None
     for page in range(1, RELEASE_PAGES + 1):
@@ -256,8 +268,11 @@ def find_build(
             if chosen is None:
                 continue
             names = [chosen]
-            if extra := cudart_asset(list(by_name), chosen):
-                names.append(extra)
+            runtime = cudart_asset(list(by_name), chosen) if variant is Variant.CUDA else None
+            if with_runtime and runtime is None:
+                continue  # this release has no runtime for its CUDA build
+            if runtime and (with_runtime or profile.os == "windows"):
+                names.append(runtime)
             assets = tuple(
                 RemoteFile(path=n, size=by_name[n]["size"], sha256=_sha256(by_name[n].get("digest"))) for n in names
             )
@@ -281,11 +296,16 @@ def install(
     root: Path | None = None,
     progress: ProgressFn | None = None,
     cuda_majors: frozenset[int] = frozenset(),
+    with_runtime: bool = False,
+    make_current: bool = True,
 ) -> EngineInstall:
+    """Download and unpack a build (once), ask it what it can use, and make it the one
+    that runs unless `make_current` is False (a build being tried). `with_runtime`: a
+    CUDA build with NVIDIA's runtime next to it, where llama.cpp looks first ($ORIGIN)."""
     root = root or engines_dir()
     variant = variant or choose_variant(profile)
-    build = find_build(client, profile, variant, cuda_majors)
-    target = root / f"{build.tag}-{variant}"
+    build = find_build(client, profile, variant, cuda_majors, with_runtime)
+    target = root / (f"{build.tag}-{variant}" + ("-runtime" if with_runtime else ""))
     if not (target / "manifest.json").exists():
         staging = root / f".staging-{build.tag}-{variant}"
         shutil.rmtree(staging, ignore_errors=True)
@@ -302,8 +322,33 @@ def install(
         (target / "manifest.json").write_text(fresh.model_dump_json(indent=2))
     installed = _with_devices(EngineInstall.model_validate_json((target / "manifest.json").read_text()))
     (target / "manifest.json").write_text(installed.model_dump_json(indent=2))
-    (root / "current.json").write_text(installed.model_dump_json(indent=2))
+    if make_current:
+        set_current(installed, root)
     return installed
+
+
+def set_current(engine: EngineInstall, root: Path | None = None) -> None:
+    """Make this installed build the one that runs."""
+    ((root or engines_dir()) / "current.json").write_text(engine.model_dump_json(indent=2))
+
+
+def remove(engine: EngineInstall, root: Path | None = None) -> None:
+    """Delete a build Meitapo installed (never the current one, never outside its folder)."""
+    root = (root or engines_dir()).resolve()
+    folder = engine.root.resolve()
+    current = installed_engine(root)
+    if folder.parent != root or (current is not None and current.root.resolve() == folder):
+        raise EngineError(f"not removing {folder}: not a build Meitapo can remove")
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def cuda_trial_size(client: httpx.Client, profile: HardwareProfile) -> int | None:
+    """Bytes to download to try the CUDA build with its runtime; None if there is none
+    (or no answer: never raises)."""
+    try:
+        return find_build(client, profile, Variant.CUDA, with_runtime=True).size
+    except (EngineError, httpx.HTTPError, KeyError, ValueError):
+        return None
 
 
 def install_best(
@@ -380,9 +425,10 @@ def _extract(archive: Path, dest: Path) -> None:
 
 
 def _flatten_around_server(staging: Path) -> str:
-    """Archives wrap files in a folder (llama-b12902/) or not; the CUDA runtime
-    archive never does. Move everything next to llama-server at the top level,
-    where its shared libraries are expected. Returns the server's file name."""
+    """Archives wrap files in a folder (llama-b12902/) or not, and the CUDA runtime
+    archive may use its own. Move everything next to llama-server at the top level,
+    and the runtime's libraries too: llama.cpp looks for them there ($ORIGIN).
+    Returns the server's file name."""
     for name in ("llama-server", "llama-server.exe"):
         found = sorted(staging.rglob(name))
         if found:
@@ -395,7 +441,16 @@ def _flatten_around_server(staging: Path) -> str:
         for item in list(folder.iterdir()):
             item.rename(staging / item.name)
         folder.rmdir()
+    for library in sorted(staging.rglob("*")):
+        top = staging / library.name
+        moving = library.parent != staging and _is_library(library.name) and not top.exists()
+        if moving and (library.is_file() or library.is_symlink()):
+            library.rename(top)
     return server.name
+
+
+def _is_library(name: str) -> bool:
+    return name.endswith(".dll") or ".so" in name or name.endswith(".dylib")
 
 
 def _make_executable(path: Path) -> None:

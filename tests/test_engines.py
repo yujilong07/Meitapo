@@ -208,6 +208,71 @@ def test_install_extracts_flattens_and_records(tmp_path: Path):
     assert installed_engine(tmp_path) == engine
 
 
+def _tar(entries: list[tuple[str, bytes | str]]) -> bytes:
+    """A .tar.gz; a str body is a symlink to that name."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, body in entries:
+            info = tarfile.TarInfo(name)
+            if isinstance(body, str):
+                info.type, info.linkname = tarfile.SYMTYPE, body
+                tar.addfile(info)
+            else:
+                info.size = len(body)
+                tar.addfile(info, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+CUDA_BUILD = _tar([("llama-b2/llama-server", b"#!/bin/sh\n"), ("llama-b2/libggml-cuda.so", b"lib")])
+# NVIDIA's runtime, in a folder of its own.
+CUDA_RUNTIME = _tar([
+    ("cudart/libcudart.so.13.0.96", b"rt"), ("cudart/libcudart.so.13", "libcudart.so.13.0.96"),
+    ("cudart/libcublas.so.13", b"blas"), ("cudart/LICENSE.txt", b"nvidia"),
+])  # fmt: skip
+
+
+def _cuda_releases(request: httpx.Request) -> httpx.Response:
+    files = {
+        "llama-b2-bin-ubuntu-cuda-13.5-x64.tar.gz": CUDA_BUILD,
+        "cudart-llama-b2-bin-ubuntu-cuda-13.5-x64.tar.gz": CUDA_RUNTIME,
+    }
+    if request.url.host == "api.github.com":
+        assets = [{"name": n, "size": len(b), "browser_download_url": f"https://github.com/dl/{n}"} for n, b in files.items()]
+        return httpx.Response(200, json=[{"tag_name": "b2", "assets": assets}] if request.url.params["page"] == "1" else [])
+    return httpx.Response(200, content=files[request.url.path.rsplit("/", 1)[-1]])
+
+
+def test_the_linux_cuda_runtime_is_found_next_to_its_build():
+    names = ["llama-b9-bin-ubuntu-cuda-13.5-x64.tar.gz", "cudart-llama-b9-bin-ubuntu-cuda-13.5-x64.tar.gz"]
+    assert cudart_asset(names, names[0]) == names[1]
+    assert cudart_asset(names[:1], names[0]) is None
+
+
+def test_a_cuda_build_is_tried_with_its_runtime_without_replacing_the_current_one(tmp_path: Path):
+    laptop = load_profile("laptop_rtx4060_intel_16gb")
+    folder = tmp_path / "b1-vulkan"
+    current = llamacpp.EngineInstall(tag="b1", variant=Variant.VULKAN, root=folder, server=folder / "llama-server")
+    current.root.mkdir()
+    current.server.write_text("")
+    llamacpp.set_current(current, tmp_path)
+    with httpx.Client(transport=httpx.MockTransport(_cuda_releases)) as client:
+        assert llamacpp.cuda_trial_size(client, laptop) == len(CUDA_BUILD) + len(CUDA_RUNTIME)
+        without = find_build(client, laptop, Variant.CUDA)  # Linux: the runtime only when asked
+        assert [a.filename for a in without.assets] == ["llama-b2-bin-ubuntu-cuda-13.5-x64.tar.gz"]
+        trial = install(client, laptop, Variant.CUDA, root=tmp_path, with_runtime=True, make_current=False)
+    assert trial.root == tmp_path / "b2-cuda-runtime"
+    assert (trial.root / "libcudart.so.13").is_symlink() and (trial.root / "libcudart.so.13").read_bytes() == b"rt"
+    assert (trial.root / "libcublas.so.13").exists() and (trial.root / "libggml-cuda.so").exists()
+    assert installed_engine(tmp_path) == current  # still the one that runs
+
+    with pytest.raises(llamacpp.EngineError):
+        llamacpp.remove(current, tmp_path)  # never the running build
+    llamacpp.set_current(trial, tmp_path)
+    assert installed_engine(tmp_path).root == trial.root
+    llamacpp.remove(current, tmp_path)
+    assert not current.root.exists() and trial.root.exists()
+
+
 def test_installed_engine_falls_back_to_path(tmp_path: Path, monkeypatch):
     fake = tmp_path / "bin" / "llama-server"
     fake.parent.mkdir()

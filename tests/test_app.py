@@ -21,6 +21,7 @@ from meitapo.app.runtime import ModelRuntime, Phase, RuntimeBusy, RuntimeDeps
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.calibration import CalibrationStore
 from meitapo.engines.llamacpp import EngineInstall, Variant
+from meitapo.engines.trial import TrialStore
 from meitapo.catalog import Catalog
 from meitapo.models.store import ModelStore, with_installed
 from meitapo.planner import plan
@@ -204,6 +205,9 @@ def _deps(tmp_path: Path, *, engine: bool = True) -> tuple[RuntimeDeps, list[Fak
         http_client=lambda: httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
         make_server=make_server,
         measure=_not_measured,
+        libraries=lambda os_name: frozenset(),
+        trial_size=lambda client, profile: None,
+        trials=TrialStore(tmp_path / "trial.json"),
         settings_path=tmp_path / "settings.json",
         logs_dir=tmp_path / "logs",
     )
@@ -569,3 +573,145 @@ def test_a_model_that_dies_while_measured_is_reported(tmp_path: Path, monkeypatc
     runtime.start()
     assert runtime.wait_idle(10)
     assert runtime.state.phase is Phase.ERROR and runtime.state.error_code == "model.out_of_memory"
+
+
+# --- trying the CUDA build -------------------------------------------------------------------
+
+VULKAN_DEVICES = (
+    "Available devices:\n  Vulkan0: Intel(R) Graphics (ADL GT2) (11775 MiB, 4751 MiB free)\n"
+    "  Vulkan1: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7793 MiB free)\n"
+)
+CUDA_DEVICES = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7900 MiB free)\n"
+
+
+def _cuda_laptop(tmp_path: Path, *, cuda_tps: float, vulkan_tps: float, cuda_sees_gpu: bool = True):
+    """An RTX laptop running the Vulkan build; the CUDA build can be tried."""
+    from meitapo.engines.devices import parse_devices
+
+    deps, servers = _deps(tmp_path)
+    deps.detect = lambda: load_profile("laptop_rtx4060_intel_16gb")
+
+    def engine(variant: Variant, listing: str) -> EngineInstall:
+        root = tmp_path / str(variant)
+        return EngineInstall(tag="b9", variant=variant, root=root, server=root / "llama-server", devices=parse_devices(listing))
+
+    vulkan = engine(Variant.VULKAN, VULKAN_DEVICES)
+    cuda = engine(Variant.CUDA, CUDA_DEVICES if cuda_sees_gpu else "Available devices:\n  (none)\n")
+    world = {"current": vulkan, "removed": [], "downloads": 0}
+    deps.find_engine = lambda: world["current"]
+    deps.trial_size = lambda client, profile: 677_000_000
+
+    def install_trial(client, profile, progress):
+        world["downloads"] += 1
+        return cuda
+
+    deps.install_trial = install_trial
+    deps.set_current = lambda e: world.update(current=e)
+    deps.remove_engine = lambda e: world["removed"].append(e.variant)
+
+    def measure(base_url: str, on_gpu: bool):
+        command = next(s.command for s in servers if s.base_url == base_url)
+        return _speeds(cuda_tps if command[0] == str(cuda.server) else vulkan_tps)
+
+    deps.measure = measure
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    return deps, servers, world
+
+
+def _wait_for(predicate, seconds: float = 3) -> None:
+    deadline = time.monotonic() + seconds
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+def test_an_nvidia_gpu_without_cuda_is_offered_the_cuda_build_with_its_size(tmp_path: Path):
+    deps, _, _ = _cuda_laptop(tmp_path, cuda_tps=200, vulkan_tps=100)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    _wait_for(lambda: runtime.state.cuda_offer is not None)
+    offer = runtime.state.cuda_offer
+    assert offer.download_bytes == 677_000_000
+    assert offer.current.variant is Variant.VULKAN and offer.current.decode_tps == 90  # measured on the first run
+    runtime.stop()
+
+
+@pytest.mark.parametrize("why", ["cuda installed", "already tried", "no nvidia"])
+def test_no_cuda_offer_when_it_would_change_nothing(tmp_path: Path, why: str):
+    from meitapo.engines.trial import BuildTrial
+
+    deps, _, _ = _cuda_laptop(tmp_path, cuda_tps=200, vulkan_tps=100)
+    if why == "cuda installed":
+        deps.libraries = lambda os_name: frozenset({"libcudart.so.13", "libcublas.so.13"})
+    elif why == "already tried":
+        deps.trials.save(BuildTrial(tried=Variant.CUDA, tag="b9", kept=False))
+    else:
+        deps.detect = lambda: load_profile("laptop_i7_mx150_nouveau")
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    time.sleep(0.1)
+    assert runtime.state.cuda_offer is None
+    runtime.stop()
+
+
+def test_a_faster_cuda_build_is_kept_and_runs(tmp_path: Path):
+    deps, servers, world = _cuda_laptop(tmp_path, cuda_tps=200, vulkan_tps=100)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    runtime.try_cuda()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    trial = runtime.state.build_trial
+    assert trial.kept and [s.variant for s in trial.speeds] == [Variant.VULKAN, Variant.CUDA]
+    assert trial.speeds[1].step_seconds < trial.speeds[0].step_seconds  # the numbers the user sees
+    assert world["current"].variant is Variant.CUDA and world["removed"] == []
+    assert servers[-1].command[0].endswith("/cuda/llama-server") and runtime.state.model.backend.value == "cuda"
+    assert deps.trials.load() == trial and runtime.state.cuda_offer is None  # offered once
+    runtime.stop()
+
+
+def test_a_cuda_build_that_is_not_faster_is_removed(tmp_path: Path):
+    deps, servers, world = _cuda_laptop(tmp_path, cuda_tps=90, vulkan_tps=100)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    runtime.try_cuda()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY, runtime.state.error
+    assert not runtime.state.build_trial.kept and world["removed"] == [Variant.CUDA]  # 700 MB freed
+    assert world["current"].variant is Variant.VULKAN and servers[-1].command[0].endswith("/vulkan/llama-server")
+    runtime.stop()
+
+
+def test_a_cuda_build_that_sees_no_gpu_is_removed_and_says_why(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(runtime_module, "missing_libraries", lambda root, backend: ("libcublasLt.so.13",))
+    deps, servers, world = _cuda_laptop(tmp_path, cuda_tps=200, vulkan_tps=100, cuda_sees_gpu=False)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    runtime.try_cuda()
+    assert runtime.wait_idle(10)
+    trial = runtime.state.build_trial
+    assert not trial.kept and trial.speeds == () and trial.missing == ("libcublasLt.so.13",)
+    assert world["removed"] == [Variant.CUDA] and runtime.state.phase is Phase.READY
+    runtime.stop()
+
+
+def test_trying_cuda_needs_a_model_to_measure(tmp_path: Path):
+    deps, _, _ = _cuda_laptop(tmp_path, cuda_tps=200, vulkan_tps=100)
+    save_settings(Settings(), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.try_cuda()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.ERROR and "model first" in runtime.state.error
+
+
+def test_trying_cuda_over_the_api_needs_the_token(tmp_path: Path):
+    app, ctx = _app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.post("/api/runtime/try-cuda").status_code == 403
+        assert client.post("/api/runtime/try-cuda", headers={TOKEN_HEADER: "secret"}).json() == {"ok": True}
+    assert ctx.runtime.wait_idle(10)
+    assert ctx.runtime.state.phase is Phase.ERROR  # no model chosen yet: nothing to compare on

@@ -159,6 +159,14 @@ def create_app(ctx: AppContext) -> FastAPI:
             raise HTTPException(409, str(exc)) from exc
         return {"ok": True}
 
+    @app.post("/api/runtime/try-cuda")
+    def try_cuda() -> dict:
+        try:
+            ctx.runtime.try_cuda()
+        except RuntimeBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
     @app.post("/api/runtime/retry")
     def retry() -> dict:
         try:
