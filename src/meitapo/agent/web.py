@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import os
 import re
 import socket
 from collections.abc import Callable
@@ -406,6 +407,27 @@ def check_url(url: str, resolve: Callable[[str], list[str]] | None = None) -> st
     return url
 
 
+def _check_peer(response: httpx.Response, host: str) -> None:
+    """The address the connection really reached is not on this computer or the local
+    network. check_url resolved the name, and httpx resolves it again to connect: a name
+    that answers a public address first and 127.0.0.1 then (DNS rebinding) would pass the
+    check and reach a local service. Nothing it answers is read. (Through a proxy the peer
+    is the proxy, which resolves the name itself: not checked here.)"""
+    stream = response.extensions.get("network_stream")
+    if stream is None or _proxied():
+        return  # not a network connection (a test's transport), or the proxy's
+    peer = stream.get_extra_info("server_addr")
+    if not peer:
+        return
+    ip = ipaddress.ip_address(str(peer[0]).split("%")[0])
+    if not ip.is_global or ip.is_multicast:
+        raise WebError(f"{host} is on this computer or the local network; Meitapo does not open those")
+
+
+def _proxied() -> bool:
+    return any(os.environ.get(name) for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"))
+
+
 def read_page(
     client: httpx.Client, url: str, start: int = 0, resolve: Callable[[str], list[str]] | None = None
 ) -> str:
@@ -414,6 +436,7 @@ def read_page(
     for _ in range(MAX_REDIRECTS + 1):
         try:
             with client.stream("GET", address, headers={"User-Agent": USER_AGENT}) as response:
+                _check_peer(response, urlparse(address).hostname or "")
                 if response.is_redirect and "location" in response.headers:
                     address = check_url(urljoin(address, response.headers["location"]), resolve)
                     continue

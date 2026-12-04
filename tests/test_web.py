@@ -226,3 +226,34 @@ def test_an_evaluation_never_goes_online(tmp_path: Path):
     decide = confined(tmp_path, "~/.cache/meitapo-eval/x")
     search = ToolCall(id="1", name="web_search", arguments="{}", web=WebView(kind="search", target="x"))
     assert decide(search) == "reject"
+
+
+class _Peer:
+    """A connection's stream as httpcore gives it: the address it really reached."""
+
+    def __init__(self, address: str) -> None:
+        self.address = address
+
+    def get_extra_info(self, name: str):  # type: ignore[no-untyped-def]
+        return (self.address, 443) if name == "server_addr" else None
+
+
+def test_a_name_that_answers_a_local_address_when_connecting_is_never_read(monkeypatch):
+    """DNS rebinding: the check sees a public address, the connection reaches 127.0.0.1."""
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    public = lambda host: ["93.184.216.34"]  # noqa: E731
+
+    def handler(peer: str):  # type: ignore[no-untyped-def]
+        return lambda request: httpx.Response(
+            200, headers={"content-type": "text/plain"}, text="secret admin page",
+            extensions={"network_stream": _Peer(peer)},
+        )  # fmt: skip
+
+    with pytest.raises(web.WebError, match="local network"):
+        web.read_page(_client(handler("127.0.0.1")), "https://rebind.example.com/", resolve=public)
+    assert "hello" in web.read_page(
+        _client(lambda r: httpx.Response(200, headers={"content-type": "text/plain"}, text="hello",
+                                         extensions={"network_stream": _Peer("93.184.216.34")})),
+        "https://example.org/", resolve=public,
+    )  # fmt: skip

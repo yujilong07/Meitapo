@@ -32,7 +32,7 @@ from meitapo.app.events import EventBus
 from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.planner import SpeedPreference
-from meitapo.settings import Appearance, Settings, load_settings, save_settings
+from meitapo.settings import Appearance, Settings, load_settings, update_settings
 
 TOKEN_HEADER = "X-Meitapo-Token"
 CSP = (
@@ -143,6 +143,9 @@ def create_app(ctx: AppContext) -> FastAPI:
             request.headers.get(TOKEN_HEADER, ""), ctx.token
         ):
             return JSONResponse({"detail": "bad token"}, status_code=403)
+        origin = request.headers.get("origin")
+        if request.url.path.startswith("/api/") and origin is not None and origin not in allowed_origins:
+            return JSONResponse({"detail": "bad origin"}, status_code=403)  # as the WebSocket checks it
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -171,14 +174,12 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.patch("/api/settings")
     def patch_settings(patch: SettingsPatch) -> dict:
-        settings: Settings = load_settings(ctx.settings_path)
         # The fields themselves, not a dump: a nested model (appearance) stays a model.
         update = {name: value for name, value in patch if value is not None}
         for name in ("search_key", "instructions"):
             if name in update:
                 update[name] = update[name].strip()
-        settings = settings.model_copy(update=update)
-        save_settings(settings, ctx.settings_path)
+        settings: Settings = update_settings(lambda current: current.model_copy(update=update), ctx.settings_path)
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
 
@@ -200,8 +201,9 @@ def create_app(ctx: AppContext) -> FastAPI:
             if path.resolve() == Path.home().resolve() or path.resolve() == Path("/"):
                 raise HTTPException(400, "share a specific folder, not the whole home folder or disk")
             checked.append(Workspace(path=str(path.resolve()), access=ws.access))
-        settings = load_settings(ctx.settings_path).model_copy(update={"workspaces": tuple(checked)})
-        save_settings(settings, ctx.settings_path)
+        settings = update_settings(
+            lambda current: current.model_copy(update={"workspaces": tuple(checked)}), ctx.settings_path
+        )
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
 

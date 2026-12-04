@@ -57,7 +57,7 @@ from meitapo.catalog.spec import ModelSpec
 from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, SpeedPreference, assign, plan
 from meitapo.planner.measuring import cpu_alternative, pool_measured, pools, should_measure, worth_checking_cpu
 from meitapo.planner.planner import free_for_models, raised_reserve
-from meitapo.settings import ModelRef, load_settings, save_settings
+from meitapo.settings import ModelRef, load_settings, update_settings
 
 WATCH_INTERVAL = 2.0
 PROGRESS_INTERVAL = 0.25
@@ -356,8 +356,7 @@ class ModelRuntime:
                     raise RuntimeError(f"{spec.gguf_repo} has no {ref.quant}")
                 store.pull(client, remote, identity=spec, progress=self._progress(spec.name))
             self._set(choices=self._choices(profile))
-        settings = load_settings(self.deps.settings_path)
-        save_settings(settings.model_copy(update={"main_model": ref}), self.deps.settings_path)
+        update_settings(lambda settings: settings.model_copy(update={"main_model": ref}), self.deps.settings_path)
         self._launch(ref)
         self._offer_cuda(self.deps.find_engine(), ref.id)
 

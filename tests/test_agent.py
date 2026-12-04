@@ -839,3 +839,20 @@ def test_facts_cover_any_language(tmp_path: Path):
     found = definitions("ReferenceError: pool is not defined\n    at app.js:3", tmp_path)
     assert "- pool: defined in db.js line 1" in found
     assert "- nothing: not defined in the project" in definitions("NameError: name 'nothing' is not defined", tmp_path)
+
+
+def test_searches_never_reach_secrets_or_meitapos_data_inside_the_folder(home: Path, tmp_path: Path):
+    """Only the searched folder went through the policy: walking ~/.local/share entered
+    meitapo/ (settings with the search key) and keyrings/, and a symlink in a project read
+    the file it points to (a private key)."""
+    (home / ".local" / "share" / "meitapo" / "settings.json").write_text('{"search_key": "BSA-secret"}')
+    (home / ".local" / "share" / "keyrings").mkdir()
+    (home / ".local" / "share" / "keyrings" / "login.txt").write_text("search_key=hunter2")
+    (home / ".local" / "share" / "notes.txt").write_text("search_key is set in the settings")
+    (home / "project" / "key.txt").symlink_to(home / ".ssh" / "id_ed25519")
+    box = Toolbox(policy(home, ("project", "read"), once=(home / ".local" / "share",)), ChangeLog(tmp_path / "c"), "c1")
+    found = box.run("search_files", '{"text": "search_key", "path": "~/.local/share"}').output
+    assert found == "~/.local/share/notes.txt:1: search_key is set in the settings"
+    assert box.run("search_files", '{"text": "PRIVATE", "path": "~/project"}').output == "no matches"
+    assert "key.txt" not in box.run("find_files", '{"pattern": "*.txt", "path": "~/project"}').output
+    assert "settings.json" not in box.run("find_files", '{"pattern": "*.json", "path": "~/.local/share"}').output

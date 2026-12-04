@@ -877,3 +877,33 @@ def test_the_model_is_told_what_it_is_where_it_runs_and_why(tmp_path: Path, monk
     assert "estimated" in about  # not measured in this test: never claimed to be
     assert "does not fit" in about and runtime.state.substitute.wanted_name in about
     runtime.stop()
+
+
+def test_api_refuses_other_origins(tmp_path: Path):
+    """CLAUDE.md: Host and Origin checks on the local API; only the WebSocket checked Origin."""
+    app, _ = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/api/state", headers=headers | {"Origin": "http://evil.example"}).status_code == 403
+        assert client.get("/api/state", headers=headers | {"Origin": ORIGIN}).status_code == 200
+        assert client.get("/api/state", headers=headers).status_code == 200  # same-origin GETs send none
+
+
+def test_settings_are_created_private_and_updated_as_one_step(tmp_path: Path):
+    import stat
+    import threading
+
+    from meitapo.settings import load_settings, save_settings, update_settings
+
+    path = tmp_path / "settings.json"
+    save_settings(load_settings(path).model_copy(update={"search_key": "k"}), path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    threads = [
+        threading.Thread(target=update_settings, args=(lambda s, n=n: s.model_copy(update={"instructions": s.instructions + str(n)}), path))
+        for n in range(20)
+    ]  # fmt: skip
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(load_settings(path).instructions) == sorted("".join(str(n) for n in range(20)))  # none lost

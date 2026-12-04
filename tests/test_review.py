@@ -207,3 +207,32 @@ def test_a_stale_fix_is_refused(repo: Path, tmp_path: Path):
 def test_nothing_to_review(repo: Path, tmp_path: Path):
     with pytest.raises(SourceError, match="no changes"):
         service(repo, tmp_path, []).start("~/proj", Target())
+
+
+def test_a_base_that_looks_like_an_option_is_refused(repo: Path, tmp_path: Path):
+    """`--output=FILE` as the base made `git show` write that file."""
+    target = tmp_path / "written.txt"
+    for mode in ("commit", "branch"):
+        with pytest.raises(SourceError, match="not a branch or commit"):
+            diff_text(repo, Target(mode=mode, base=f"--output={target}"))
+    assert not target.exists()
+
+
+def test_a_fix_goes_through_the_policy_like_any_write(repo: Path, tmp_path: Path):
+    """The fix's file was the repo path joined by hand: a symlink was written through, and
+    the secret and private checks were skipped; a file that is not UTF-8 gave a 500."""
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    svc = service(repo, tmp_path, [])
+    review = run_review(svc, "~/proj")
+    finding = review.files[0].findings[0]
+    secret = repo.parent / ".ssh" / "calc.py"
+    secret.parent.mkdir()
+    secret.write_text("def add(a, b):\n    return a - b\n")
+    (repo / "calc.py").unlink()
+    (repo / "calc.py").symlink_to(secret)
+    with pytest.raises(SourceError, match="private credentials"):
+        svc.propose_fix(review.id, finding.id)
+    (repo / "calc.py").unlink()
+    (repo / "calc.py").write_bytes(b"def add(a, b):\n    return a - b  # \xff\n")
+    with pytest.raises(SourceError):
+        svc.propose_fix(review.id, finding.id)

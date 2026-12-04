@@ -94,10 +94,22 @@ class Policy:
         real = candidate.resolve()
         if self._secret(real):
             raise PathError(f"{path} holds private credentials; it is never accessible")
-        for private in self.private:
-            if real == private or real.is_relative_to(private):
-                raise PathError(f"{path} belongs to Meitapo itself")
+        if self._private(real):
+            raise PathError(f"{path} belongs to Meitapo itself")
         return real
+
+    def reachable(self, path: Path) -> bool:
+        """`path` (resolved: a symlink counts as what it points to) is neither secret nor
+        Meitapo's own. Every file a search or a walk opens is checked, not only the folder
+        it starts from: ~/.local/share holds meitapo/ and keyrings/."""
+        try:
+            real = path.resolve()
+        except (OSError, RuntimeError):
+            return False
+        return not self._secret(real) and not self._private(real)
+
+    def _private(self, real: Path) -> bool:
+        return any(real == private or real.is_relative_to(private) for private in self.private)
 
     def check_read(self, real: Path) -> AccessNeeded | None:
         if self._trusted(real) is not None or any(_inside(real, g) for g in self.granted_once):

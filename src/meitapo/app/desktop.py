@@ -27,7 +27,7 @@ from meitapo.agent.tools import system_language
 from meitapo.review.service import ReviewService
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.paths import data_dir
-from meitapo.settings import load_settings, save_settings
+from meitapo.settings import Settings, load_settings, update_settings
 
 STATIC_DIR = Path(__file__).parent / "static"
 # Present only in a source checkout: <repo>/frontend
@@ -119,11 +119,12 @@ def _policy() -> Policy:
 
 def _trust(bus: EventBus, folder: Path) -> None:
     """The user allowed a folder "always": remember it as trusted."""
-    settings = load_settings()
-    if any(Path(ws.path).resolve() == folder for ws in settings.workspaces):
-        return
-    settings = settings.model_copy(update={"workspaces": (*settings.workspaces, Workspace(path=str(folder)))})
-    save_settings(settings)
+    def add(settings: Settings) -> Settings:
+        if any(Path(ws.path).resolve() == folder for ws in settings.workspaces):
+            return settings
+        return settings.model_copy(update={"workspaces": (*settings.workspaces, Workspace(path=str(folder)))})
+
+    settings = update_settings(add)
     bus.publish("settings", settings=settings.view())
 
 

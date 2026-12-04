@@ -304,11 +304,13 @@ class ReviewService:
         if not finding.old_code.strip():
             raise SourceError("this finding has no fix to apply")
         policy = self._policy()
-        target = Path(review.repo_path) / file.path
         try:
+            # Through the policy, as every write: a symlink is what it points to, and
+            # secrets and Meitapo's own data are never written.
+            target = policy.locate(str(Path(review.repo_path) / file.path))
             policy.check_write(target)
             current = target.read_text(encoding="utf-8")
-        except (PathError, OSError) as exc:
+        except (PathError, OSError, ValueError) as exc:  # ValueError: not UTF-8 text
             raise SourceError(str(exc)) from exc
         count = current.count(finding.old_code)
         if count != 1:

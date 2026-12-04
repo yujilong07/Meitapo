@@ -283,9 +283,11 @@ class Toolbox:
         name_only = "/" not in pattern.replace("**/", "")
         found: list[str] = []
         for folder, dirs, files in os.walk(root):
-            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+            dirs[:] = self._walked(folder, dirs)
             for file in sorted(files):
                 full = Path(folder) / file
+                if not self.policy.reachable(full):
+                    continue
                 relative = full.relative_to(root).as_posix()
                 if fnmatch.fnmatch(file if name_only else relative, pattern.replace("**/", "") if name_only else pattern):
                     found.append(self.policy.show(full))
@@ -304,9 +306,11 @@ class Toolbox:
         # A file is searched itself (os.walk of a file finds nothing: "no matches" would be false).
         walk = [(str(root.parent), [], [root.name])] if root.is_file() else os.walk(root)
         for folder, dirs, files in walk:
-            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+            dirs[:] = self._walked(folder, dirs)
             for file in sorted(files):
                 full = Path(folder) / file
+                if not self.policy.reachable(full):
+                    continue
                 try:
                     content = _text(full)
                 except ValueError:
@@ -317,6 +321,14 @@ class Toolbox:
                         if len(matches) >= MATCH_LIMIT:
                             return ToolResult("\n".join(matches) + f"\n[stopped at {MATCH_LIMIT} matches]")
         return ToolResult("\n".join(matches) or "no matches")
+
+    def _walked(self, folder: str, dirs: list[str]) -> list[str]:
+        """The subfolders a walk goes into: not skipped ones, hidden ones, or ones that
+        are secret or Meitapo's own."""
+        return sorted(
+            d for d in dirs
+            if d not in SKIP_DIRS and not d.startswith(".") and self.policy.reachable(Path(folder) / d)
+        )  # fmt: skip
 
     # -- writing and commands (need the user) -----------------------------------------
 
@@ -332,7 +344,7 @@ class Toolbox:
             return []
         found = []
         for path in facts.code_files(target.parent)[:100]:
-            if path == target or self.policy.check_read(path) is not None:
+            if path == target or not self.policy.reachable(path) or self.policy.check_read(path) is not None:
                 continue
             try:
                 text = _text(path)
@@ -349,7 +361,7 @@ class Toolbox:
         needle = old_text.strip()
         places = []
         for path in facts.code_files(target.parent)[:100]:
-            if path == target or self.policy.check_read(path) is not None:
+            if path == target or not self.policy.reachable(path) or self.policy.check_read(path) is not None:
                 continue
             try:
                 text = _text(path)

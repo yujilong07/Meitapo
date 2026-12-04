@@ -56,6 +56,9 @@ def default_base(repo: Path) -> str:
 
 def diff_text(repo: Path, target: Target) -> str:
     """The unified diff for the target, new untracked files included for 'working'."""
+    if target.base and target.base.strip().startswith("-"):
+        # git would read it as an option (`--output=FILE` writes a file).
+        raise SourceError(f"{target.base} is not a branch or commit")
     common = ("--no-color", "--no-ext-diff", "-M", "--unified=3")
     if target.mode == "commit":
         return _git(repo, "show", "--format=", *common, target.base or "HEAD")

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -64,10 +66,29 @@ def load_settings(path: Path | None = None) -> Settings:
         return Settings()
 
 
+# Settings are changed from the server's loop, its worker threads and the runtime's thread:
+# a load, a change and a save in two of them at once lost one of the changes (a folder
+# trusted "always" while the runtime saved the model it downloaded).
+_LOCK = threading.RLock()
+
+
 def save_settings(settings: Settings, path: Path | None = None) -> None:
     path = path or settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(settings.model_dump_json(indent=2))
-    os.chmod(tmp, 0o600)  # it may hold an API key: readable by the user only
-    tmp.replace(path)
+    with _LOCK:
+        # Created readable by the user only: it may hold an API key (a chmod after the
+        # write left it readable by others for a moment).
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(settings.model_dump_json(indent=2))
+        os.chmod(tmp, 0o600)  # a tmp file left by an older version keeps its mode on open
+        tmp.replace(path)
+
+
+def update_settings(change: Callable[[Settings], Settings], path: Path | None = None) -> Settings:
+    """Load, change and save the settings as one step; returns what was saved."""
+    with _LOCK:
+        settings = change(load_settings(path))
+        save_settings(settings, path)
+        return settings
