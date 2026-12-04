@@ -20,7 +20,7 @@ from meitapo.planner import (
     assign,
     plan,
 )
-from meitapo.planner.planner import SPEED_FLOOR_TPS, raised_reserve, ram_reserve
+from meitapo.planner.planner import AGENT_CONTEXT_COST, SPEED_FLOOR_TPS, raised_reserve, ram_reserve
 
 
 def _loaded(result: RuntimePlan) -> list[Assignment]:
@@ -72,8 +72,11 @@ def test_unusable_gpu_means_cpu_only(catalog: Catalog):
 
 
 def test_proprietary_driver_puts_the_small_gpu_to_work(catalog: Catalog):
-    with_nouveau = plan(load_profile("laptop_i7_mx150_nouveau"), catalog)
-    with_nvidia = plan(load_profile("laptop_i7_mx150_nvidia"), catalog)
+    # Compared at the same context: with the GPU the plan may also buy a longer one with
+    # some speed (agent_context), which the CPU-only plan cannot afford.
+    same = Preferences(agent_context=Preferences().preferred_context)
+    with_nouveau = plan(load_profile("laptop_i7_mx150_nouveau"), catalog, same)
+    with_nvidia = plan(load_profile("laptop_i7_mx150_nvidia"), catalog, same)
     assert with_nvidia.gpu_budget_bytes > 0
     assert any(a.gpu_layers > 0 for a in _loaded(with_nvidia))
     assert with_nvidia.main.est_decode_tps >= with_nouveau.main.est_decode_tps
@@ -154,24 +157,45 @@ def test_guard_is_never_a_second_copy_of_the_main_model(catalog: Catalog):
 
 def test_spare_ram_never_grows_the_context(catalog: Catalog):
     # Seen: a context grown into all free RAM got the model killed when the browser grew.
+    # The context agent work needs is paid for within the share set aside for models;
+    # leftover RAM never pays for more.
     big_cpu_box = HardwareProfile(
         os="linux",
         cpu=CpuInfo(name="test", arch="x86_64", physical_cores=16, logical_cores=32),
         memory=MemoryInfo(total_bytes=256 * GiB, available_bytes=240 * GiB),
     )
-    assert plan(big_cpu_box, catalog).main.context == Preferences().preferred_context
+    assert plan(big_cpu_box, catalog).main.context == Preferences().agent_context
     mac = plan(load_profile("macbook_m3_max_64gb"), catalog)  # unified: the GPU's memory is RAM
-    assert mac.main.context == Preferences().preferred_context
+    assert mac.main.context == Preferences().agent_context
 
 
 def test_spare_gpu_memory_grows_the_context(catalog: Catalog):
-    small = Catalog([catalog.get("qwen3-4b")])
+    small = Catalog([catalog.get("gpt-oss-20b")])  # it takes up to 128K
     result = plan(load_profile("workstation_rtx4090_64gb"), small)
     assert result.main.placement == Placement.GPU
     assert result.main.context == Preferences().max_context
     assert result.main.cpu_bytes == plan(
         load_profile("workstation_rtx4090_64gb"), small, Preferences(max_context=Preferences().preferred_context)
     ).main.cpu_bytes  # the longer context costs no RAM
+
+
+def test_agent_work_gets_a_longer_context_when_it_costs_little_speed():
+    # Gemma 4 12B on an 8 GB laptop GPU (DeskFlow): 16K left ~5K for the work. 32K moves
+    # one layer to the CPU, ~10% slower: worth it. 64K would cost more: not taken.
+    gemma = ModelSpec(
+        id="g", name="G", family="gemma", params_b=11.9, layers=48, kv_heads=1, head_dim=512, context_max=262144,
+        quants=("Q4_0",), file_size_gb={"Q4_0": 6.98}, swa_layers=40, swa_window=1024, swa_kv_heads=8,
+        swa_head_dim=256, roles=("main",),
+    )  # fmt: skip
+    laptop = load_profile("laptop_rtx4060_intel_16gb")  # recorded with a model loaded: its GPU is free here
+    laptop = laptop.model_copy(update={"gpus": tuple(
+        g.model_copy(update={"vram_free_bytes": g.vram_bytes}) for g in laptop.gpus
+    )})  # fmt: skip
+    narrow = assign(laptop, Catalog([gemma]), "g", "Q4_0", Preferences(agent_context=16_384), None)
+    wide = assign(laptop, Catalog([gemma]), "g", "Q4_0", Preferences(), None)
+    assert narrow.context == 16_384 and wide.context == 32_768
+    assert wide.est_decode_tps >= narrow.est_decode_tps * AGENT_CONTEXT_COST
+    assert wide.cpu_bytes + wide.gpu_bytes <= narrow.cpu_bytes + narrow.gpu_bytes + 1 * GiB
 
 
 @pytest.mark.parametrize(

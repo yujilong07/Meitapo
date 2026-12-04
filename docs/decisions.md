@@ -525,3 +525,22 @@ And a write cut at the end of the context ran as "unterminated string" and was s
 with broken arguments, which llama-server refuses with HTTP 500: now a cut call is not
 run, its result says why, the chat is shortened, and history never sends arguments that
 are not JSON. Last words judged to announce work (`goes_on`) are sent back as that fact.
+
+## 33. Agent work gets a 32K context when it costs little speed (2026-12-04)
+
+At 16K a whole-project spec (DeskFlow, Gemma 4 12B on an 8 GB laptop GPU) left about 5K
+for the work: the chat had to be shortened every few steps, and a file written whole ran
+out of room. The 16K was a constant preference, never weighed against what a longer one
+costs. Gemma 4 keeps a full cache on 8 of 48 layers with one KV head, so 32K costs one
+layer moved to the CPU: ~7-10% generation speed (estimated).
+
+The plan now grows the main context to `agent_context` (32K) when that costs at most 15%
+of generation speed (`AGENT_CONTEXT_COST`), within the memory already set aside for
+models. Decision 11 stands: leftover RAM never pays for more; past 32K (up to 64K, the
+new maximum) only spare GPU memory grows it, at 95% of the speed or better. Strong
+machines keep the strongest model they ran before at its context; CPU-only laptops whose
+share of RAM has no room for 32K stay at 16K.
+
+Rejected: raising the preferred context in the score (a gentle factor let a 32K option
+win even at half the speed); a setting first (the plan should get it right; a setting can
+come when someone needs another trade).

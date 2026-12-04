@@ -12,8 +12,10 @@ Decisions, in order:
    otherwise the main model judges risky actions, or only rules do.
 3. Reviewer: a model of another family loaded alongside, if one fits and is
    strong enough; otherwise the main model with a fresh context.
-4. GPU memory that is left grows the main model's context, up to the maximum. RAM is
-   shared with the user's other programs, so it never pays for a longer context.
+4. The main model's context grows to what agent work needs (`agent_context`) when that
+   costs little speed, within the memory already set aside for models; past that, only
+   GPU memory that is left grows it, up to the maximum. RAM is shared with the user's
+   other programs, so leftover RAM never pays for a longer context.
 """
 
 from __future__ import annotations
@@ -75,6 +77,11 @@ SPEED_FLOOR_TPS = 2.0
 # Speed keeps earning a small bonus up to this multiple of the target, so a
 # slightly better quant never wins by pushing layers off the GPU.
 SPEED_COMFORT_MULTIPLIER = 3.0
+# The agent context is worth this much generation speed (32K for 16K on an 8 GB GPU with
+# Gemma 4 12B: one layer moves to the CPU, ~10% slower).
+AGENT_CONTEXT_COST = 0.85
+# Past the agent context, leftover GPU memory grows it only at this speed or better.
+FREE_GROWTH_COST = 0.95
 
 GUARD_CONTEXT = 4_096
 GUARD_WORKING_CONTEXT = 1_024  # the guard reads one proposed action, not the whole task
@@ -94,7 +101,11 @@ class Preferences(_Frozen):
     speed: SpeedPreference = SpeedPreference.BALANCED
     preferred_context: int = 16_384
     min_context: int = 8_192  # system prompt + tool schemas alone take ~2K tokens
-    max_context: int = 32_768
+    # What a task over a project needs: a spec, the files it reads and writes, its steps.
+    # At 16K a whole-project spec (DeskFlow) left ~5K for the work and the history had to
+    # be shortened every few steps. Taken when it costs at most AGENT_CONTEXT_COST of speed.
+    agent_context: int = 32_768
+    max_context: int = 65_536
     ram_reserve_bytes: int | None = None  # RAM kept for everything else; None: `ram_reserve`
     gpu_reserve_bytes: int = 512 * MiB  # per GPU, for the desktop and driver
 
@@ -172,7 +183,7 @@ def plan(
     role_notes: list[Note] = []
     guard_mode, guard = _plan_guard(catalog, budget, main, role_notes)
     reviewer_mode, reviewer = _plan_reviewer(catalog, budget, prefs, main, role_notes)
-    main_final = _grow_context(main, budget, prefs.max_context)
+    main_final = _grow_context(main.model, main.assignment, budget, prefs, taken=True)
 
     notes.append(
         Note(
@@ -226,7 +237,7 @@ def assign(
     best = _best(options, 0.0)
     if best is None:
         raise NoFeasiblePlan(f"{model_id} {quant} does not fit in {_gib(budget.ram)} of free RAM")
-    return best.assignment
+    return _grow_context(model, best.assignment, budget, prefs, taken=False)
 
 
 # --------------------------------------------------------------------------
@@ -563,23 +574,33 @@ def _alternatives(
     return found
 
 
-def _grow_context(main: _Candidate, budget: _Budget, max_context: int) -> Assignment:
-    """Spend GPU memory left after the guard and reviewer on a longer main context, as
-    long as that does not push layers off the GPU and slow generation. Never RAM: the
-    user's programs share it, and filling it got the model killed when they grew. (On
-    unified memory the GPU's memory is that same RAM.)"""
-    current = main.assignment
-    if budget.unified:
-        return current
+def _grow_context(
+    model: ModelSpec, current: Assignment, budget: _Budget, prefs: Preferences, *, taken: bool
+) -> Assignment:
+    """A longer context for the main model, the longest that is worth it:
+    - up to `agent_context`, what agent work needs, at up to AGENT_CONTEXT_COST of speed,
+      within the memory set aside for models (`budget`: its RAM part is the fixed share,
+      never the rest; decision 11);
+    - past it, only GPU memory left after the guard and reviewer, with no layer moved to
+      the CPU and FREE_GROWTH_COST of speed at worst. Never leftover RAM: the user's
+      programs share it, and filling it got the model killed when they grew (on unified
+      memory the GPU's memory is that same RAM).
+    `taken`: `budget` already holds `current` (the plan's), else it is all free."""
     trial = replace(budget)
-    trial.release(current)
-    for context in _context_ladder(main.model, max_context, current.context * 2):
-        bigger = _fit(main.model, current.quant, context, current.kv_cache_type, trial)
-        if bigger is not None and bigger.cpu_bytes <= current.cpu_bytes and (
-            bigger.est_decode_tps >= current.est_decode_tps * 0.95
-        ):
-            budget.release(current)
-            budget.take(bigger)
+    if taken:
+        trial.release(current)
+    for context in _context_ladder(model, prefs.max_context, current.context * 2):
+        bigger = _fit(model, current.quant, context, current.kv_cache_type, trial)
+        if bigger is None:
+            continue
+        needed = context <= prefs.agent_context and bigger.est_decode_tps >= current.est_decode_tps * AGENT_CONTEXT_COST
+        free = not budget.unified and bigger.cpu_bytes <= current.cpu_bytes and (
+            bigger.est_decode_tps >= current.est_decode_tps * FREE_GROWTH_COST
+        )
+        if needed or free:
+            if taken:
+                budget.release(current)
+                budget.take(bigger)
             return bigger
     return current
 
