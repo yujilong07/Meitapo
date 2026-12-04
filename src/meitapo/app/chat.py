@@ -22,6 +22,7 @@ One user message can take several model calls:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -169,6 +170,16 @@ PUSH_LIMITS = {
 PUSH = "[Meitapo] Note from the app: {reason}."
 REVIEW_REQUESTS = 8  # the user's requests the reviewer reads: the chat's first and the latest
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
+# A file that exists is written whole only when its content is in front of the model: read
+# in this task (or written by it), unchanged since. As Claude Code requires a read before a
+# write. Gemma 4 12B rewrote DeskFlow's files 53 times and read one: each rewrite invented
+# new names, broke the files that used the old ones, and those were rewritten in turn.
+UNREAD = (
+    "Not written: {path} already exists ({lines} lines) and its content now is not in front of you: it was not "
+    "read in this task, or it changed since. It defines: {names}. Read it with read_file first; then change what "
+    "is needed (edit_file for a part), keeping the names other files use."
+)
+OUTLINE_CHARS = 4000  # of the project's map shown at a task's start
 COMPACT_STEPS = 12  # steps listed for a finished task in the history
 MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
 HANDOFF = (
@@ -503,6 +514,9 @@ class ChatService:
         self._user_instructions = user_instructions  # the user's own instructions (settings)
         self._context = context  # the running model's context size in tokens (0: unknown)
         self._rules: dict[str, str] = {}  # chat id -> instructions read when its task started
+        # chat id -> files whose content the model has in front of it (path -> digest): read
+        # or written in this task, since its last checkpoint (see UNREAD).
+        self._seen: dict[str, dict[Path, str]] = {}
         self._supervise_on = supervise  # review the work of tasks that change code (agent/supervisor.py)
         self._granted: dict[str, set[Path]] = {}  # chat id -> folders allowed once
         self.changes = changes or ChangeLog()
@@ -815,6 +829,8 @@ class ChatService:
         if found is not None and policy is not None:
             limit = instructions.budget(self._context())
             project = instructions.read(Path(found[0].path), policy, max(limit - len(user), limit // 2))
+            if project is not None and project.kept == project.lines:  # the model is shown it whole
+                self._seen.setdefault(chat.id, {})[project.path] = _digest(_read_text(project.path) or "")
         return instructions.section(user, project)
 
     def _placed(self, chat: Chat, request: str) -> str:
@@ -870,6 +886,7 @@ class ChatService:
         nudged = False  # reminded once about a repeated answer
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
         request = self._placed(chat, request)
+        self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
         self._rules[chat.id] = self._read_rules(chat)
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
@@ -1085,7 +1102,13 @@ class ChatService:
                         self._finish(chat, answer, call, "error", CHECK_EDIT.format(line=line))
                         failures, last_failed, last_error = failures + 1, True, CHECK_EDIT.format(line=line)
                         continue
+                    unread = self._unread(chat, call)
+                    if unread is not None:
+                        self._finish(chat, answer, call, "error", unread)
+                        failures, last_failed, last_error = failures + 1, True, unread
+                        continue
                     await self._run_one(chat, answer, call)
+                    self._mark_seen(chat, call)
                     done[key] = _clip(call.output, EARLIER_CHARS)
                     worked = worked or (call.command is not None and call.command.status == "done") or (
                         call.change is not None and call.change.status == "applied"
@@ -1161,6 +1184,7 @@ class ChatService:
                 return False
             at = start
         messages.insert(at, Message(role="note", kind="checkpoint"))
+        self._seen.pop(chat.id, None)  # what was read is a line now: read again before a rewrite
         self._touch(chat)
         return True
 
@@ -1217,9 +1241,15 @@ class ChatService:
                 continue
             if path == policy.home or not (path.is_dir() or path.is_file()):
                 continue
+            if path == policy.base and self._outline(chat, answer, policy):
+                opened += 1  # the project's own folder: its map, not its top level
+                if opened == MAX_LOOKS:
+                    break
+                continue
             call = await self._tool(chat, answer, "list_dir" if path.is_dir() else "read_file", path=named)
             if call.status == "rejected":
                 break
+            self._mark_seen(chat, call)
             opened += 1
             if opened == MAX_LOOKS:
                 break
@@ -1229,6 +1259,51 @@ class ChatService:
         self._save(chat)
         self._publish_message(chat, answer)
         return True
+
+    def _outline(self, chat: Chat, answer: Message, policy: Policy) -> bool:
+        """A project's map at the start of a task in its chat: its code files and what each
+        defines, as the app's own step. The model starts from what is written, not from a
+        folder's top level (`app/`, `templates/`) and its own guess. True if shown."""
+        root = policy.base
+        if root is None or not root.is_dir() or policy.check_read(root) is not None:
+            return False
+        text = facts.outline(root)
+        if not text:
+            return False
+        call = ToolCall(id=_id(), name="project_outline", arguments=json.dumps({"path": policy.show(root)}, ensure_ascii=False))
+        answer.tool_calls.append(call)
+        self._finish(chat, answer, call, "done", _clip(text, OUTLINE_CHARS))
+        return True
+
+    def _unread(self, chat: Chat, call: ToolCall) -> str | None:
+        """Why a write of the model's may not overwrite a file (see UNREAD), or None."""
+        policy = self._policy_for(chat.id)
+        if call.name != "write_file" or policy is None:
+            return None
+        try:
+            path = policy.locate(str(json.loads(call.arguments or "{}").get("path") or ""))
+        except (PathError, ValueError, AttributeError):
+            return None  # the tool says what is wrong with it
+        text = _read_text(path) if path.is_file() else None
+        if not text or not text.strip() or self._seen.get(chat.id, {}).get(path) == _digest(text):
+            return None
+        names = facts.top_level_names(text)
+        shown = ", ".join(names[:20]) + (", …" if len(names) > 20 else "") if names else "no top-level names"
+        return UNREAD.format(path=policy.show(path), lines=len(text.splitlines()), names=shown)
+
+    def _mark_seen(self, chat: Chat, call: ToolCall) -> None:
+        """The file a finished read or write left in front of the model, as it is now."""
+        written = call.change is not None and call.change.status == "applied"
+        if call.status != "done" or not (call.name == "read_file" or written):
+            return
+        policy = self._policy_for(chat.id)
+        try:
+            path = policy.locate(str(json.loads(call.arguments or "{}").get("path") or "")) if policy else None
+        except (PathError, ValueError, AttributeError):
+            return
+        text = _read_text(path) if path is not None and path.is_file() else None
+        if text is not None:
+            self._seen.setdefault(chat.id, {})[path] = _digest(text)
 
     def _named_folder(self, chat: Chat, request: str) -> Path | None:
         """The first existing folder the request names (a named file's folder), not home."""
@@ -2221,6 +2296,10 @@ def _read_text(path: Path) -> str | None:
 def _language_code(language: str | None) -> str:
     """"Ukrainian" -> "uk" (for Wikipedia in the user's language); English otherwise."""
     return next((code for code, name in LANGUAGES.items() if name == language), "en")
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
 
 
 def _parses(arguments: str) -> bool:

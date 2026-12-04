@@ -58,7 +58,12 @@ questions are answered in words, as the model would answer them on its own.
   existing work, `_wants_build`): the guided build (`agent/guided.py`) plans the files,
   writes them one at a time, then checks the result (below).
 - **Named folders and files** are opened by the app before the model's first step
-  (`_look`, `MAX_LOOKS`).
+  (`_look`, `MAX_LOOKS`). A project's own folder is shown as its map (`project_outline`:
+  the code files and what each defines), not as its top level.
+- **A file that exists is written whole only once read** (`UNREAD`, as Claude Code
+  requires): read in this task or written by it, unchanged since; a checkpoint and a new
+  task forget what was read. The refusal names the file's lines and definitions. A
+  project's instructions shown whole in the prompt count as read.
 - **A repair in a named folder** is app-led like a build (`_repair`): the model names
   the command that shows the problem (`guided.repro_command`), the app runs it and
   debugs it (`_guided_check`); the free loop only takes over what that cannot fix.

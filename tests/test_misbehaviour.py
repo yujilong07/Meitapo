@@ -77,6 +77,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     (the app stopped a whole spec after 16 steps   no step count: the task goes on while it makes
     and waited for "continue")                     progress; a task that fills the context has its
                                                    older steps shortened to a line each
+    rewrites files whole without reading them,     a task in a project starts from its map (the
+    each time with new names, breaking the files   files and what each defines); a file that
+    that used the old ones (Gemma 4 12B, DeskFlow:  exists is written whole only after it was read
+    53 writes, 1 read)                             in the task (or written by it), unchanged since
     says it writes files and calls nothing ("(I    a finished task is sent back with its last
     am writing app/core/config.py)", Gemma 4 12B   words only, not the words between its steps
     after a history of such words)
@@ -760,8 +764,9 @@ def test_writes_code_that_cannot_run(home: Path, tmp_path: Path):
     assert "line 4: syntax error" in result and "nothing was run" in result
     fixed = "from app.db.session import get_db\n\ndef join(db):\n    return db\n"
     write = call("write_file", {"path": "~/project/app/waitlist.py", "content": fixed})
+    read = call("read_file", {"path": "~/project/app/waitlist.py"})  # a file that exists is read before a rewrite
     chat, _ = run_task(
-        home, tmp_path / "2", "Виправ.", [sse(write), sse(call("answer", {})), words("Готово.")],
+        home, tmp_path / "2", "Виправ.", [sse(read), sse(write), sse(call("answer", {})), words("Готово.")],
         guided=[json.dumps({"start": "", "kind": "library"}), json.dumps({"waits": False, "goes_on": False, "options": []})],
     )  # fmt: skip
     result = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"][0].output
@@ -898,3 +903,44 @@ def test_a_checkpoint_of_an_earlier_task_does_not_hold_off_this_ones(home: Path,
     )  # fmt: skip
     start = max(i for i, m in enumerate(chat.messages) if m.role == "user")
     assert any(m.kind == "checkpoint" for m in chat.messages[start - 1 :])  # this task was shortened at 70%
+
+
+def test_rewrites_files_whole_without_reading_them(home: Path, tmp_path: Path):
+    """DeskFlow: "continue" after "continue", Gemma 4 12B rewrote rules.py, repository.py
+    and the services whole, 53 writes and 1 read; each rewrite renamed what the others
+    imported (validate_slot -> is_within_opening_hours -> validate_granularity), so they
+    broke and were rewritten in turn."""
+    (home / "desk" / "app").mkdir(parents=True)
+    rules = "def validate_slot(start, end):\n    return start < end\n"
+    (home / "desk" / "app" / "rules.py").write_text(rules)
+    (home / "desk" / "app" / "booking.py").write_text("from app.rules import validate_slot\n")
+    renamed = "def is_within_opening_hours(start, end):\n    return start < end\n"
+    blind = call("write_file", {"path": "app/rules.py", "content": renamed})
+    read = call("read_file", {"path": "app/rules.py"})
+    kept = "def validate_slot(start, end):\n    return start < end and start.hour >= 8\n"
+    again = call("write_file", {"path": "app/rules.py", "content": kept})
+    chat, model = run_task(
+        home, tmp_path, "продовжуй",
+        [sse(blind), sse(read), sse(again), sse(call("answer", {})), words("Оновив правила.")],
+        guided=[json.dumps({"start": "", "kind": "library"}), ENDS], trusted=(("desk", "auto"),),
+        chat=_project_chat("~/desk"),
+    )  # fmt: skip
+    calls = [c for m in chat.messages for c in m.tool_calls]
+    outline = calls[0]  # the task starts from what is written, not from `app/`
+    assert outline.name == "project_outline" and "app/rules.py (import as app.rules): validate_slot" in outline.output
+    refused = next(c for c in calls if c.name == "write_file")
+    assert refused.status == "error" and refused.change is None
+    assert "~/desk/app/rules.py already exists (2 lines)" in refused.output and "It defines: validate_slot" in refused.output
+    assert (home / "desk" / "app" / "rules.py").read_text() == kept  # written once read, names kept
+
+
+def test_rewrites_a_file_it_wrote_in_the_same_task(home: Path, tmp_path: Path):
+    """Its own write is in front of it: a second version goes through without a read."""
+    first = call("write_file", {"path": "~/project/m.py", "content": "A = 1\n"})
+    second = call("write_file", {"path": "~/project/m.py", "content": "A = 2\n"})
+    chat, _ = run_task(
+        home, tmp_path, "Напиши m.py.", [sse(first), sse(second), sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps({"start": "", "kind": "library"}), ENDS],
+    )  # fmt: skip
+    assert (home / "project" / "m.py").read_text() == "A = 2\n"
+    assert all(c.status == "done" for m in chat.messages for c in m.tool_calls)

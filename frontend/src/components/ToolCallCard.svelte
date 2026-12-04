@@ -1,5 +1,6 @@
 <script lang="ts">
   import Check from "@lucide/svelte/icons/check";
+  import FolderTree from "@lucide/svelte/icons/folder-tree";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import FileSearch from "@lucide/svelte/icons/file-search";
@@ -25,6 +26,7 @@
 
   const icons = {
     list_dir: FolderOpen,
+    project_outline: FolderTree,
     read_file: FileText,
     find_files: FileSearch,
     search_files: Search,

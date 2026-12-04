@@ -126,7 +126,9 @@ def test_a_request_in_a_project_starts_from_its_folder(home: Path, tmp_path: Pat
         trusted=(("shop", "auto"),), chat=_feature_chat(home, "Огляд"),
     )  # fmt: skip
     first = [c for m in chat.messages for c in m.tool_calls][0]
-    assert first.name == "list_dir" and json.loads(first.arguments)["path"] == "~/shop"
+    # The project's map: its code files and what each defines, not its folder's top level.
+    assert first.name == "project_outline" and json.loads(first.arguments)["path"] == "~/shop"
+    assert first.output.startswith("The project's code files and the names each defines")
     assert chat.messages[0].content == "Що робить програма?"  # the user's words stay as written
 
 
@@ -213,4 +215,4 @@ def test_addresses_in_a_specification_are_not_paths_the_user_named(home: Path, t
         [sse(call("answer", {})), words("Є main.py.")], trusted=(("shop", "auto"),), chat=_feature_chat(home, "API"),
     )  # fmt: skip
     first = [c for m in chat.messages for c in m.tool_calls][0]
-    assert first.name == "list_dir" and json.loads(first.arguments)["path"] == "~/shop"
+    assert first.name == "project_outline" and json.loads(first.arguments)["path"] == "~/shop"

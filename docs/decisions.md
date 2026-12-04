@@ -544,3 +544,22 @@ share of RAM has no room for 32K stay at 16K.
 Rejected: raising the preferred context in the score (a gentle factor let a 32K option
 win even at half the speed); a setting first (the plan should get it right; a setting can
 come when someone needs another trade).
+
+## 34. Read before overwrite; a project's task starts from its map (2026-12-04)
+
+DeskFlow went in circles: over five "continue"s Gemma 4 12B wrote files 53 times and read
+one. Each rewrite of rules.py, repository.py or a service invented new names
+(validate_slot, then is_within_opening_hours, then validate_granularity), so the files
+that imported the old ones broke and were rewritten in turn. It never saw what it had
+written: each task started from the folder's top level (`app/`, `templates/`), and the
+history holds a line per earlier write, not the content.
+
+As Claude Code does, a write_file over a file that exists is refused unless the file was
+read in this task (or written by it) and has not changed since; the refusal names its
+lines and definitions and says to read it, then change what is needed. A task in a
+project's chat starts from the project's map (facts.outline: every code file and what it
+defines) instead of a bare folder listing.
+
+Rejected: refusing edit_file too (its old text must match, so it already needs the
+content); a summary of the design written by the model (it drifts the same way); a plan
+tool first (it does not stop a blind rewrite; it comes with the harness's task plan).
