@@ -53,7 +53,8 @@ class Model:
         body = json.loads(request.content)
         self.requests.append(body)
         if body.get("stream"):
-            return httpx.Response(200, content=self.steps.pop(0))
+            step = self.steps.pop(0)
+            return step if isinstance(step, httpx.Response) else httpx.Response(200, content=step)
         reply = self.guided.pop(0)
         if isinstance(reply, dict):
             return httpx.Response(200, json=reply)

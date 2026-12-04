@@ -77,6 +77,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     (the app stopped a whole spec after 16 steps   no step count: the task goes on while it makes
     and waited for "continue")                     progress; a task that fills the context has its
                                                    older steps shortened to a line each
+    says it writes files and calls nothing ("(I    a finished task is sent back with its last
+    am writing app/core/config.py)", Gemma 4 12B   words only, not the words between its steps
+    after a history of such words)
+    (the app shortened the chat at every step,     earlier tasks are shortened too, and again only
+    earlier tasks filled 10K of 16K; then the      after enough was added; a prompt the server
+    server refused a prompt too long)              refuses as too long is shortened and sent again
 """
 
 from __future__ import annotations
@@ -91,6 +97,7 @@ import pytest
 from scripted import call, cut, run_task, sse, words
 
 from meitapo.app import chat as chat_module
+from meitapo.app.chat import Message, ToolCall
 
 
 @pytest.fixture
@@ -758,3 +765,73 @@ def test_writes_code_that_cannot_run(home: Path, tmp_path: Path):
     )  # fmt: skip
     result = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"][0].output
     assert "line 1: imports app.db.session, which is not in the project (no such file)" in result
+
+
+ENDS = json.dumps({"waits": False, "goes_on": False, "options": []})
+
+
+def _earlier_task(n: int, words_between: str, last: str, request: str = "") -> list[Message]:
+    """A finished task in the chat: a request, words with a write between them, the answer."""
+    write = ToolCall(id=f"w{n}", name="write_file", arguments=json.dumps({"path": f"~/project/m{n}.py"}),
+                     status="done", output="Created")  # fmt: skip
+    return [
+        Message(role="user", content=request or f"Зроби модуль {n}."),
+        Message(role="assistant", content=words_between, tool_calls=[write]),
+        Message(role="assistant", content=last),
+    ]
+
+
+def test_says_it_writes_files_and_calls_nothing(home: Path, tmp_path: Path):
+    """DeskFlow: after a history of turns like "I am writing the services now. (Writing
+    app/core/config.py)", Gemma 4 12B answered only in such words. The words between a
+    finished task's steps are not sent back: its answer is."""
+    narrated = "Я створюю сервіси. (Виконую запис app/core/config.py) Продовжую виконання."
+    earlier = _earlier_task(1, narrated, "Модуль 1 готовий.")
+    only_words = "Я продовжую роботу: створюю сервіси бронювання."  # a task that ended in words alone
+    earlier += [Message(role="user", content="продовжуй"), Message(role="assistant", content=only_words)]
+    chat, model = run_task(
+        home, tmp_path, "Тепер модуль 2.", [sse(call("answer", {})), words("Готово.")], guided=[ENDS], earlier=earlier,
+    )  # fmt: skip
+    sent = model.stepped[0]["messages"]
+    assert not any("Виконую запис" in str(m.get("content")) for m in sent)
+    assert {"role": "assistant", "content": "Модуль 1 готовий."} in sent
+    said = sent.index({"role": "assistant", "content": only_words})
+    assert sent[said - 1]["content"] == chat_module.NO_STEPS  # the fact next to the words
+
+
+def test_earlier_tasks_that_fill_the_context_are_shortened_once(home: Path, tmp_path: Path):
+    """DeskFlow: earlier tasks took 10K of a 16K context and were never shortened; the
+    task's own steps were shortened at every step, each time reading the prompt again."""
+    spec = "Специфікація: " + "вимога. " * 400
+    earlier = _earlier_task(1, "", "Архітектура: " + "шар. " * 600, request=spec)
+    earlier += _earlier_task(2, "", "Схема: " + "таблиця. " * 600, request="Далі: " + "деталь. " * 400)
+    steps = [used(sse(call("write_file", {"path": f"~/project/n{n}.py", "content": f"N = {n}\n"})), 6000 + 100 * n)
+             for n in range(5)]  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "Пиши далі сам.", [*steps, sse(call("answer", {})), words("Готово.")], guided=[ENDS],
+        earlier=earlier, context=8192,
+    )  # fmt: skip
+    assert [m.kind for m in chat.messages].count("checkpoint") == 1  # not again at every step
+    last = model.stepped[-1]["messages"]
+    assert last[1]["content"].startswith(spec.strip())  # the chat's first request stays whole
+    second = next(m for m in last if str(m.get("content", "")).startswith("Далі:"))
+    assert len(second["content"]) < 1700  # a later one is clipped
+    assert all(len(str(m.get("content", ""))) < 1400 for m in last if m["role"] == "assistant")
+    assert len(json.dumps(last)) < 0.6 * len(json.dumps(model.stepped[0]["messages"]))
+
+
+def test_a_prompt_too_long_for_the_context_is_shortened_and_sent_again(home: Path, tmp_path: Path):
+    """DeskFlow: "request (16395 tokens) exceeds the available context size (16384
+    tokens)" ended the task with an error."""
+    earlier = _earlier_task(1, "", "Архітектура: " + "шар. " * 600)
+    refused = httpx.Response(400, json={"error": {"code": 400, "type": "exceed_context_size_error",
+                                                  "message": "request (16395 tokens) exceeds the available context size (16384 tokens)"}})  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "Пиши далі.", [refused, sse(call("answer", {})), words("Готово.")], guided=[ENDS],
+        earlier=earlier, context=8192,
+    )  # fmt: skip
+    assert all(m.status != "error" for m in chat.messages)
+    assert "checkpoint" in [m.kind for m in chat.messages]
+    first, again = model.stepped[:2]
+    assert len(json.dumps(again["messages"])) < len(json.dumps(first["messages"]))
+    assert chat.messages[-1].content == "Готово."

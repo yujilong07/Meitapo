@@ -496,3 +496,24 @@ after the review.
 Rejected: a self-review in the same chat (the model defends its own words); a pass/fail
 answer (a small model says "pass"); reviewing every answer (plain answers have their own
 checks and would pay for a review they do not need).
+
+## 32. The whole chat is shortened, and only what the model did is sent back (2026-12-04)
+
+In DeskFlow (Gemma 4 12B, 16K context) the model answered with "(Writing
+app/core/config.py)" and called nothing. Its history taught it to: a finished task was
+sent back with all the words between its steps, joined into one turn with no calls, and
+tasks that ended in words alone ("I am going on with the services") looked like work
+done. Those earlier tasks also took 10K of the 16K context and were never shortened, so
+the task's own steps were shortened at every step (the prompt read again each time), a
+big write ran out of room, and the server refused the next prompt as too long, which
+ended the task.
+
+Now a finished task is its request, its steps (all files written named) and its last
+words; a task that called nothing says so in a chat that works on files. A checkpoint
+covers the whole chat: earlier tasks behind it are clipped, except the chat's first
+request (the spec). A new checkpoint waits until a fifth of the context was added since
+the last. A prompt refused as too long is shortened and sent again.
+
+Rejected: a summary written by the model (decision 29); dropping earlier tasks entirely
+(the spec and the design are in them); a larger context alone (it delays the problem,
+and the history would still teach the model to narrate).

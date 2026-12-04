@@ -63,11 +63,21 @@ TITLE_LENGTH = 48
 # a whole project spec ended after 16 steps with "say continue".) This bound only ends a
 # loop nobody noticed; past it the model reports what is done and what is left.
 MAX_STEPS = 200
-# When a step's context passes this share of the model's context, the task's older steps
-# are shortened to one line each; the request and the latest steps stay whole. One rebuild
-# of the prompt cache, not one per step (see `history`).
+# When a step's context passes this share of the model's context, a checkpoint goes into
+# the chat: everything before it is sent short (earlier tasks clipped, the task's older
+# steps a line each); the request and the latest steps stay whole. One rebuild of the
+# prompt cache, not one per step (see `history`).
 SHORTEN_AT = 0.7
+# A new checkpoint only once this share of the context was added since the last one: when
+# what stays whole is itself large, shortening again at every step gains nothing and makes
+# the server read the whole prompt again each time (DeskFlow: a checkpoint per step).
+SHORTEN_GAIN = 0.2
 KEEP_WHOLE = 2  # latest messages of the task kept whole when it is shortened (the rest: a line each)
+# Behind a checkpoint, an earlier task's request and last words are clipped to these. The
+# chat's first request stays whole: it usually sets the work (a spec).
+EARLIER_REQUEST = 1500
+NO_STEPS = "[Meitapo] No tool was called for that request: nothing was written or run."
+EARLIER_WORDS = 1200
 SHORTENED = (
     "[Meitapo] Note from the app: the earlier steps of this task are shortened to one line each to fit your "
     "context. Files are as those steps left them: read a file again before you change it. Go on with the task."
@@ -301,11 +311,16 @@ def history(
     out: list[dict] = [{"role": "system", "content": system_prompt(policy, language, about, scope, rules)}] if policy else []
     starts = [i for i, m in enumerate(chat.messages) if m.role == "user"]
     current = starts[-1] if starts else 0
+    # Everything before the last checkpoint is sent short: earlier tasks clipped, and the
+    # current task's steps before it one line each.
+    checkpoint = max((i for i, m in enumerate(chat.messages) if m.kind == "checkpoint"), default=-1)
+    # The chat works on files (its finished tasks called tools): steps are facts worth stating.
+    works = any(m.tool_calls for m in chat.messages[:current])
     for begin, end in zip(starts, starts[1:]):
-        out += _compact(chat.messages[begin:end], language)
+        task = chat.messages[begin:end]
+        out += _compact(task, language, short=begin < checkpoint, first=begin == starts[0], works=works)
     task = chat.messages[current:]
-    # A long task is shortened at its last checkpoint: the steps before it one line each.
-    cut = max((i for i, m in enumerate(task) if m.kind == "checkpoint"), default=0)
+    cut = checkpoint - current if checkpoint > current else 0
     if cut:
         out += _shortened(task[:cut], language)
     for m in task[cut:]:
@@ -337,22 +352,55 @@ def _user_entry(m: Message, language: str | None) -> dict:
     return {"role": "user", "content": f"{m.content}\n\n{reminder}" if reminder else m.content}
 
 
-def _compact(task: list[Message], language: str | None) -> list[dict]:
+def _compact(
+    task: list[Message], language: str | None, short: bool = False, first: bool = False, works: bool = False
+) -> list[dict]:
     """A finished task, short: the request, one line of the steps taken (what, on what,
     how it ended; outputs left out: the model reads a file again if it needs it), and
-    the model's words. Depends on the task alone, so it is the same text every time."""
-    out = [_user_entry(task[0], language)]
+    the model's last words: its answer. Not the words between its steps ("I am writing
+    the services now."): sent back without the calls they came with, they read as turns
+    where saying the work was doing it, and the model goes on in that way (DeskFlow:
+    "(Writing app/core/config.py)" and no call). `short`: behind a checkpoint, the
+    request (unless it is the chat's `first`) and the words clipped. `works`: the chat
+    works on files, so a task that called nothing is said to have called nothing (its
+    words may say it wrote files). Depends on the task alone, so it is the same text
+    every time."""
+    request = task[0]
+    if short and not first:
+        request = request.model_copy(update={"content": _clip(request.content, EARLIER_REQUEST)})
+    out = [_user_entry(request, language)]
     calls = [c for m in task[1:] if m.role == "assistant" and not m.repeat for c in m.tool_calls if c.status != "running"]
     hint = next((m.content for m in reversed(task) if m.kind == "run_hint" and m.content), "")
     if calls or hint:
         steps = "; ".join(_step(c) for c in calls[:COMPACT_STEPS])
         more = f"; and {len(calls) - COMPACT_STEPS} more" if len(calls) > COMPACT_STEPS else ""
         line = f"[Meitapo] Steps taken for that request: {steps}{more}." if calls else ""
+        written = _written(calls) if more else []
+        if written:  # every file it wrote is named, so none is taken as never written
+            line += f" Files it wrote: {', '.join(written)}."
         out.append({"role": "user", "content": " ".join(part for part in (line, hint) if part)})
-    words = [m.content.strip() for m in task[1:] if m.role == "assistant" and not m.repeat and m.content.strip()]
+    elif works:
+        out.append({"role": "user", "content": NO_STEPS})
+    words = next((m.content.strip() for m in reversed(task[1:]) if m.role == "assistant" and not m.repeat
+                  and m.content.strip()), "")  # fmt: skip
     if words:
-        out.append({"role": "assistant", "content": "\n\n".join(words)})
+        out.append({"role": "assistant", "content": _clip(words, EARLIER_WORDS) if short else words})
     return out
+
+
+def _written(calls: list[ToolCall]) -> list[str]:
+    """The files the calls wrote or changed, each once, in order."""
+    paths = []
+    for c in calls:
+        if c.change is None or c.change.status != "applied":
+            continue
+        try:
+            path = json.loads(c.arguments or "{}").get("path")
+        except (ValueError, AttributeError):
+            path = None
+        if isinstance(path, str) and path not in paths:
+            paths.append(path)
+    return paths
 
 
 def _shortened(task: list[Message], language: str | None) -> list[dict]:
@@ -1041,20 +1089,36 @@ class ChatService:
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
 
-    def _shorten_if_full(self, chat: Chat) -> None:
-        """Put a checkpoint into a task whose last step filled most of the model's context:
-        the steps before it are sent one line each from now on (see `history`)."""
+    def _shorten_if_full(self, chat: Chat, force: bool = False) -> bool:
+        """Put a checkpoint into a chat whose last step filled most of the model's context:
+        what is before it is sent short from now on (see `history`). `force`: the model's
+        server refused the prompt as too long. True when a checkpoint went in."""
+        messages = chat.messages
+        end = len(messages) - (1 if messages and messages[-1].status == "streaming" else 0)  # not the answer being made
         context = self._context()
-        last = next((m for m in reversed(chat.messages) if m.role == "assistant" and m.stats), None)
-        if not context or last is None or last.stats.context_used < SHORTEN_AT * context:
-            return
-        start = max(i for i, m in enumerate(chat.messages) if m.role == "user")
-        since = max((i for i, m in enumerate(chat.messages) if m.kind == "checkpoint" and i > start), default=start)
-        at = len(chat.messages) - KEEP_WHOLE
-        if at <= since + 1:
-            return  # nothing to shorten yet: the latest steps alone fill it
-        chat.messages.insert(at, Message(role="note", kind="checkpoint"))
+        measured = [m for m in messages[:end] if m.role == "assistant" and m.stats]
+        if not force:
+            if not context or not measured or measured[-1].stats.context_used < SHORTEN_AT * context:
+                return False
+        starts = [i for i in range(end) if messages[i].role == "user"]
+        if not starts:
+            return False
+        start = starts[-1]
+        prior = max((i for i in range(end) if messages[i].kind == "checkpoint"), default=-1)
+        if not force and prior >= 0:
+            since = next((m for m in messages[prior:end] if m.role == "assistant" and m.stats), None)
+            if since is not None and measured[-1].stats.context_used - since.stats.context_used < SHORTEN_GAIN * context:
+                return False  # little added since the last one: shortening again gains nothing
+        at = end - KEEP_WHOLE
+        if at <= max(prior, start) + 1:
+            # The task's own steps are too few to shorten: shorten the earlier tasks, if
+            # some are not behind a checkpoint yet.
+            if not any(prior < i for i in starts[:-1]):
+                return False
+            at = start
+        messages.insert(at, Message(role="note", kind="checkpoint"))
         self._touch(chat)
+        return True
 
     def _breaks_check(
         self, chat: Chat, call: ToolCall, repro: tuple[Path, str] | None, checks: dict[str, list[str]]
@@ -1361,48 +1425,58 @@ class ChatService:
             if base_url is None:
                 raise ChatError("the model stopped")
             async with self._client_factory() as client:
-                async with client.stream("POST", f"{base_url}/v1/chat/completions", json=payload) as response:
-                    if response.status_code != 200:
-                        body = (await response.aread()).decode(errors="replace")[:300]
-                        raise ChatError(f"model server answered HTTP {response.status_code}: {body}")
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-                        data = line[6:].strip()
-                        if data == "[DONE]":
-                            break
-                        chunk = json.loads(data)
-                        for part_of in chunk.get("choices") or []:
-                            delta = part_of.get("delta") or {}
-                            if delta.get("content"):
-                                answer.content += delta["content"]
-                                pending_content.append(delta["content"])
-                                if watch_repeats and _probe(answer.content) in earlier:
-                                    raise _Repeat
-                                # A sentence ended in this piece (its end may be the piece's first space).
-                                ended = _SENTENCE_END.search(answer.content[-len(delta["content"]) - 1 :])
-                                if ended and copies and _copied(answer.content, said_flat):
-                                    raise _Repeat("copied")
-                                cut = _looping(answer.content) if ended else None
-                                if cut is not None:
-                                    answer.content = answer.content[:cut].rstrip()
-                                    raise _Looped
-                            if delta.get("reasoning_content"):
-                                answer.reasoning += delta["reasoning_content"]
-                                pending_reasoning.append(delta["reasoning_content"])
-                            if part_of.get("finish_reason") == "length":
-                                answer.kind, answer.detail = "cut", {"reason": "length"}
-                            for part in delta.get("tool_calls") or []:
-                                if part.get("index", 0) >= MAX_STEP_CALLS:
-                                    raise _TooManyCalls
-                                call = calls.setdefault(part.get("index", 0), ToolCall(id="", name=""))
-                                call.id = part.get("id") or call.id
-                                function = part.get("function") or {}
-                                call.name += function.get("name") or ""
-                                call.arguments += function.get("arguments") or ""
-                        if chunk.get("timings"):
-                            answer.stats = _stats(chunk["timings"])
-                        flush()
+                for attempt in range(2):
+                    async with client.stream("POST", f"{base_url}/v1/chat/completions", json=payload) as response:
+                        if response.status_code != 200:
+                            body = (await response.aread()).decode(errors="replace")[:300]
+                            if not attempt and _too_long(response.status_code, body) and self._shorten_if_full(chat, True):
+                                # The prompt outgrew the context (a big write since the last
+                                # step): shortened, sent again; never a task ended by it.
+                                payload["messages"] = history(
+                                    chat, policy, self._language, self._about(), self._scope(chat),
+                                    self._rules.get(chat.id, ""),
+                                )  # fmt: skip
+                                continue
+                            raise ChatError(f"model server answered HTTP {response.status_code}: {body}")
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data: "):
+                                continue
+                            data = line[6:].strip()
+                            if data == "[DONE]":
+                                break
+                            chunk = json.loads(data)
+                            for part_of in chunk.get("choices") or []:
+                                delta = part_of.get("delta") or {}
+                                if delta.get("content"):
+                                    answer.content += delta["content"]
+                                    pending_content.append(delta["content"])
+                                    if watch_repeats and _probe(answer.content) in earlier:
+                                        raise _Repeat
+                                    # A sentence ended in this piece (its end may be the piece's first space).
+                                    ended = _SENTENCE_END.search(answer.content[-len(delta["content"]) - 1 :])
+                                    if ended and copies and _copied(answer.content, said_flat):
+                                        raise _Repeat("copied")
+                                    cut = _looping(answer.content) if ended else None
+                                    if cut is not None:
+                                        answer.content = answer.content[:cut].rstrip()
+                                        raise _Looped
+                                if delta.get("reasoning_content"):
+                                    answer.reasoning += delta["reasoning_content"]
+                                    pending_reasoning.append(delta["reasoning_content"])
+                                if part_of.get("finish_reason") == "length":
+                                    answer.kind, answer.detail = "cut", {"reason": "length"}
+                                for part in delta.get("tool_calls") or []:
+                                    if part.get("index", 0) >= MAX_STEP_CALLS:
+                                        raise _TooManyCalls
+                                    call = calls.setdefault(part.get("index", 0), ToolCall(id="", name=""))
+                                    call.id = part.get("id") or call.id
+                                    function = part.get("function") or {}
+                                    call.name += function.get("name") or ""
+                                    call.arguments += function.get("arguments") or ""
+                            if chunk.get("timings"):
+                                answer.stats = _stats(chunk["timings"])
+                            flush()
+                    break
             if copies and _copied(answer.content + "\n", said_flat):  # its last sentence, now finished
                 raise _Repeat("copied")
             leaked = _leaked_call(answer.content) if policy and choice != "none" and not calls else None
@@ -2103,6 +2177,12 @@ def _read_text(path: Path) -> str | None:
 def _language_code(language: str | None) -> str:
     """"Ukrainian" -> "uk" (for Wikipedia in the user's language); English otherwise."""
     return next((code for code, name in LANGUAGES.items() if name == language), "en")
+
+
+def _too_long(status: int, body: str) -> bool:
+    """The model's server refused the prompt as longer than its context (llama.cpp's
+    `exceed_context_size_error`)."""
+    return status == 400 and ("exceed_context_size" in body or "exceeds the available context size" in body)
 
 
 def _clip(text: str, limit: int) -> str:

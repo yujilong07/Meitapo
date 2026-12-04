@@ -126,12 +126,19 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   Codex do; `MAX_STEPS` (200) only ends a loop nobody noticed.
 - **The current task is append-only**: never rewritten, because llama-server's prompt
   cache keys on the prefix and on a CPU re-reading costs minutes. The one exception is a
-  task that fills `SHORTEN_AT` of the context: a checkpoint note goes in, and from then on
-  the steps before it are sent one line each (`_shortened`: the request whole, every step,
-  the files written, the model's latest words). The cache is rebuilt once there, not at
-  every step.
+  chat that fills `SHORTEN_AT` of the context: a checkpoint note goes in, and from then on
+  everything before it is sent short: earlier tasks with their request and last words
+  clipped (the chat's first request stays whole), the task's own steps before it one line
+  each (`_shortened`: the request whole, every step, the files written, the model's latest
+  words). A new checkpoint only once `SHORTEN_GAIN` of the context was added since the
+  last one, so the cache is rebuilt now and then, not at every step.
+- **A prompt the server refuses as too long** (a big write since the last step) gets a
+  checkpoint and is sent again once; it never ends the task.
 - **Finished tasks are compacted** deterministically (`_compact`): the request, one line
-  of steps, the final words.
+  of steps (every file written named when steps are left out), and the last words only.
+  The words between steps are not sent back: without their calls they read as turns where
+  saying the work was doing it. In a chat that works on files, a task that called nothing
+  is said to have called nothing.
 - **Notes from the app** state facts (what failed and why), never imply a result.
 
 ## Files, commands, internet
