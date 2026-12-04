@@ -70,11 +70,12 @@ def run_task(
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
     earlier: Iterable[Message] = (), about: str = "", chat: Callable[[ChatService], Chat] | None = None,
-    instructions: str = "", context: int = 0,
+    instructions: str = "", context: int = 0, supervise: bool = False,
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
     `chat`: makes the chat to send in (a project's), else a new chat of its own;
-    `instructions`: the user's own (settings); `context`: the model's context size."""
+    `instructions`: the user's own (settings); `context`: the model's context size;
+    `supervise`: review the work (the app does; off by default, as most tests script no review)."""
     model = Model(steps, guided)
     policy = Policy(
         home=home,
@@ -88,6 +89,7 @@ def run_task(
         auto_decide=lambda call: decide,
         web_client=lambda: httpx.Client(transport=httpx.MockTransport(internet or _offline)),
         about=lambda: about, user_instructions=lambda: instructions, context=lambda: context,
+        supervise=supervise,
     )  # fmt: skip
 
     async def scenario() -> Chat:

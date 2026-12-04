@@ -9,6 +9,7 @@
   import { renderMarkdown } from "../lib/markdown";
   import { app, send } from "../lib/store.svelte";
   import type { Message } from "../lib/types";
+  import SupervisorNote from "./SupervisorNote.svelte";
   import ToolCallCard from "./ToolCallCard.svelte";
 
   let { message }: { message: Message } = $props();
@@ -112,6 +113,8 @@
     <code>cd {message.detail.folder} && {message.detail.command}</code>
     {#if message.detail.url}<span>{t("message.run_hint.open")} <code>{message.detail.url}</code></span>{/if}
   </div>
+{:else if message.role === "note" && message.kind === "supervisor"}
+  <SupervisorNote {message} />
 {:else if message.role === "note" && message.kind === "checkpoint"}
   <div class="note">{t("message.checkpoint")}</div>
 {:else if message.role === "note"}

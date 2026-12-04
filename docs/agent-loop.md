@@ -95,6 +95,25 @@ The same way in every language, never per framework:
 - Framework-specific code is a last resort, only as an optional accelerator on top of
   the general path.
 
+## The supervisor (`agent/supervisor.py`, `ChatService._supervise`)
+
+After the work and its check, before the result, a task that changed code is reviewed
+by a separate request with a fresh context: the user's requests (the chat's first and
+the latest), the project's instructions, the changed files (whole when new, a diff when
+they existed, with what `codecheck` finds), the project's file list and the model's last
+words. Not the chat: nothing of the work's reasoning reaches the judgement.
+
+- **The form, not a verdict**: requirements (done, partial, missing, wrong), each claim
+  of the last words (confirmed, wrong, unconfirmed) and findings P0-P3 with file, line
+  and fix. The app decides: an unmet requirement, a wrong claim or a P0-P2 finding blocks.
+- **What blocks goes back to the model** as a note (`kind: supervisor`) listing each item;
+  the next time the model ends, a new review looks at the result. `MAX_REVIEWS` (3) rounds,
+  then the task ends as `review_failed` (outcome `rejected`): the words say what is left.
+- **A pass or a failed review is shown, not sent**: the note has no content for the
+  model. A review that cannot be read is said ("not reviewed"), never a silent pass.
+- **Files that do not fit** the review's share of the context are named as not shown.
+- Plain answers and questions are not reviewed; a task that only read files is not either.
+
 ## What the model is sent
 
 - **System prompt**: short, action-oriented, names the reply language, and nothing that

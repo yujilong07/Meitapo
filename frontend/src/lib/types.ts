@@ -166,7 +166,7 @@ export interface Chat {
   feature: string;
 }
 
-export type TaskStage = "queued" | "running" | "checking" | "waiting" | "done" | "stopped";
+export type TaskStage = "queued" | "running" | "checking" | "reviewing" | "waiting" | "done" | "stopped";
 
 /** A request the user sent, and where it is in the pipeline (see app/tasks.py). */
 export interface Task {
@@ -180,9 +180,10 @@ export interface Task {
   stage: TaskStage;
   waiting_in: "running" | "checking" | null; // while waiting: the stage it waits in
   checked: boolean; // the app checked the work on the way
+  reviewed: boolean; // the supervisor reviewed the work on the way
   step: { tool: string; subject: string } | null; // the tool call running now
   steps: number;
-  outcome: "" | "answered" | "asked" | "reported" | "stopped" | "error" | "interrupted";
+  outcome: "" | "answered" | "asked" | "reported" | "rejected" | "stopped" | "error" | "interrupted";
   created: number;
   started: number | null;
   finished: number | null;

@@ -1,0 +1,134 @@
+"""The supervisor: a review of a task's work with a fresh context (agent/supervisor.py)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from scripted import call, run_task, sse, words
+
+from meitapo.agent import supervisor
+from meitapo.app.chat import _outcome
+from meitapo.app.tasks import Task
+
+NO_PLAN = "{}"  # the build planner gives up: the general loop does the work
+LIBRARY = json.dumps({"start": "", "kind": "library"})  # the check of the changed code
+ENDS = json.dumps({"waits": False, "goes_on": False, "options": []})  # the words end the work
+PASS = json.dumps({"requirements": [{"requirement": "occupancy stats", "status": "done", "where": "admin.py:1"}],
+                   "claims": [], "findings": []})  # fmt: skip
+STUB = "def stats(db):\n    return {'occupancy': 0.75}\n"
+REAL = "def stats(db):\n    booked = db.booked_minutes()\n    return {'occupancy': booked / db.open_minutes()}\n"
+BLOCKS = json.dumps({
+    "requirements": [{"requirement": "occupancy stats", "status": "wrong", "where": "admin.py:2"}],
+    "claims": [{"claim": "Реалізовано статистику", "label": "wrong", "evidence": "admin.py:2 returns a fixed 0.75"}],
+    "findings": [
+        {"severity": "P1", "file": "admin.py", "line": 2, "problem": "a fixed number instead of the occupancy",
+         "fix": "compute booked minutes over open minutes"},
+        {"severity": "P3", "file": "admin.py", "line": 1, "problem": "no docstring", "fix": "add one"},
+    ],
+})  # fmt: skip
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    (home / "project" / ".git").mkdir(parents=True)
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    return home
+
+
+def write(content: str) -> bytes:
+    return sse(call("write_file", {"path": "~/project/admin.py", "content": content}))
+
+
+def last_words(chat) -> str:
+    return next(m.content for m in reversed(chat.messages) if m.role == "assistant")
+
+
+def reviews(model) -> list[dict]:
+    return [r for r in model.requests if not r.get("stream") and r["messages"][0]["content"] == supervisor.SYSTEM + (
+        "\nWrite requirement, evidence, problem and fix in Ukrainian.")]  # fmt: skip
+
+
+def test_a_stub_called_done_goes_back_and_a_fresh_review_passes_the_fix(home: Path, tmp_path: Path):
+    """DeskFlow's AdminService.get_stats returned fixed numbers, and the model said R14's
+    stats were implemented. The reviewer sees only the request and the files: the stub
+    and the wrong claim go back to the model; a new review looks at the fixed file."""
+    said = "Реалізовано статистику."
+    chat, model = run_task(
+        home, tmp_path, "Напиши admin.py зі статистикою зайнятості.",
+        [write(STUB), words(said), words(said), write(REAL), words("Виправив."), words("Виправив.")],
+        guided=[NO_PLAN, ENDS, LIBRARY, ENDS, BLOCKS, ENDS, LIBRARY, ENDS, PASS], supervise=True,
+    )  # fmt: skip
+    notes = [m for m in chat.messages if m.kind == "supervisor"]
+    assert len(notes) == 2 and json.loads(notes[0].detail["review"])["blocking"] is True
+    told = notes[0].content
+    assert "[P1] admin.py:2: a fixed number instead of the occupancy Fix: compute booked minutes" in told
+    assert '"Реалізовано статистику": admin.py:2 returns a fixed 0.75' in told
+    assert "occupancy stats (wrong) at admin.py:2" in told and "no docstring" not in told  # P3: a note only
+    assert notes[1].content == "" and json.loads(notes[1].detail["review"])["blocking"] is False  # shown, not sent
+    first, second = reviews(model)
+    seen = first["messages"][1]["content"]
+    assert "Напиши admin.py зі статистикою зайнятості." in seen and "=== ~/project/admin.py (new)" in seen
+    assert "   2     return {'occupancy': 0.75}" in seen and f"last words:\n{said}" in seen
+    assert len(first["messages"]) == 2  # a fresh context: no chat, no reasoning of the work
+    assert "booked_minutes" in second["messages"][1]["content"]  # the new review sees the fix
+    assert (home / "project" / "admin.py").read_text() == REAL
+    assert last_words(chat) == "Виправив." and chat.messages[-1] is notes[1]  # the verdict under the words
+    assert all(m.kind != "stuck" for m in chat.messages)
+
+
+def test_the_review_rounds_end_with_an_honest_report(home: Path, tmp_path: Path):
+    said = "Готово."
+    steps = [write(STUB), words(said), words(said)]
+    guided = [NO_PLAN, ENDS, LIBRARY, ENDS, BLOCKS]
+    for n in range(2):  # two more rounds: the model "fixes", the review still blocks
+        steps += [write(STUB.replace("0.75", f"0.7{n}")), words(said), words(said)]
+        guided += [ENDS, LIBRARY, ENDS, BLOCKS]
+    steps += [words("Статистика все ще повертає фіксоване число.")]
+    chat, model = run_task(home, tmp_path, "Напиши admin.py зі статистикою.", steps, guided=guided, supervise=True)
+    assert len(reviews(model)) == 3  # MAX_REVIEWS
+    stuck = [m for m in chat.messages if m.kind == "stuck"]
+    assert [m.detail["reason"] for m in stuck] == ["review_failed"]
+    assert "The last review found: occupancy stats (wrong); admin.py:2: a fixed number" in stuck[0].content
+    assert last_words(chat) == "Статистика все ще повертає фіксоване число."
+    task = Task(chat_id=chat.id, request="", message_id=chat.messages[1].id)  # [0] is the system message
+    assert _outcome(chat, task) == "rejected"  # the board marks the supervisor, not the check, as failed
+
+
+def test_a_review_that_cannot_be_read_is_said_and_plain_work_is_not_reviewed(home: Path, tmp_path: Path):
+    chat, _ = run_task(
+        home, tmp_path, "Напиши admin.py.", [write(REAL), words("Готово."), words("Готово.")],
+        guided=[NO_PLAN, ENDS, LIBRARY, ENDS, "not json"], supervise=True,
+    )  # fmt: skip
+    note = next(m for m in chat.messages if m.kind == "supervisor")
+    assert note.detail["failed"] and note.content == ""  # shown: the work was not reviewed
+    assert last_words(chat) == "Готово."
+
+    (home / "project" / "notes.txt").write_text("buy milk\n")
+    read = sse(call("read_file", {"path": "~/project/notes.txt"}))
+    chat, model = run_task(
+        home, tmp_path / "2", "Що в notes.txt?", [read, words("Купити молоко.")], guided=[ENDS], supervise=True
+    )  # fmt: skip
+    assert reviews(model) == [] and all(m.kind != "supervisor" for m in chat.messages)  # no code changed
+
+
+def test_what_the_reviewer_is_shown_fits_the_context(tmp_path: Path):
+    root = tmp_path / "p"
+    root.mkdir()
+    small, big = root / "a.py", root / "b.py"
+    small.write_text("x = 1\n")
+    big.write_text("y = 2\n" * 3000)
+    (root / "c.py").write_text("z = 3\nz = 4\n")
+    changed = [
+        supervisor.Changed(small, "~/p/a.py", None),
+        supervisor.Changed(big, "~/p/b.py", None),
+        supervisor.Changed(root / "c.py", "~/p/c.py", "z = 3\n"),
+    ]
+    text, unseen = supervisor.prompt(["Зроби."], "Tests: pytest.", changed, ["a.py", "b.py"], "Готово.", root, 6000)
+    assert unseen == ["~/p/b.py"] and len(text) < 6000
+    assert "Changed but not shown (too long for this review): ~/p/b.py" in text
+    assert "=== ~/p/c.py (changed)" in text and "+z = 4" in text  # an existing file: its diff
+    assert "Project instructions:\nTests: pytest." in text
+    assert supervisor.budget(32768) > supervisor.budget(8192) == supervisor.budget(0)

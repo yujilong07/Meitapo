@@ -207,7 +207,7 @@ async def run_scenario(
     service = ChatService(
         EventBus(), lambda: base_url, root=chats, client_factory=client_factory, policy=lambda: policy,
         language=scenario.language, changes=ChangeLog(root / ".changes" / scenario.id),
-        auto_decide=confined(workdir, shown),
+        auto_decide=confined(workdir, shown), supervise=True,  # the pipeline as the app runs it
     )  # fmt: skip
     chat = service.create()
     started = time.monotonic()

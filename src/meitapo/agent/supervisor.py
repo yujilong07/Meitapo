@@ -1,0 +1,253 @@
+"""The supervisor: a review of a task's work with a fresh context, after the work and its
+check, before the result.
+
+The model that did the work judges it poorly: it has its own plan and words in front of
+it, and a small model calls a stub "implemented". Delegatus (which runs Claude Code and
+Codex) gets its quality from a separate reviewer that sees only the request and the
+change, and from a verifier of the builder's claims; a failed review goes back to the
+builder, and a new reviewer looks again. Meitapo does the same with the one local model:
+the review is a separate request, without the chat, so nothing of the work's reasoning
+leaks into the judgement.
+
+The reviewer is shown the user's requests, the project's instructions, the files the task
+changed (whole when new, as a diff when they existed) with what `codecheck` finds in them,
+the project's file list, and the model's last words. It answers in a fixed form: the
+requirements the requests set and whether the files meet each; each claim of the last
+words, confirmed or wrong; problems with file, line, severity and the fix. Requirements
+come first so a small model goes through them one by one instead of skimming.
+
+The verdict is the app's, from that form: a requirement not met, a wrong claim or a
+problem of severity P0-P2 blocks; P3 and unconfirmed claims are notes.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+from meitapo.agent import codecheck, structured
+from meitapo.agent.changes import unified_diff
+
+SHARE = 0.6  # of the model's context the review's prompt may take
+CHARS_PER_TOKEN = 3
+SMALLEST_CONTEXT = 8192
+ANSWER_TOKENS = 1600
+BLOCKING = ("P0", "P1", "P2")
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "requirements": {
+            "type": "array",
+            "maxItems": 24,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "requirement": {"type": "string"},
+                    "status": {"type": "string", "enum": ["done", "partial", "missing", "wrong"]},
+                    "where": {"type": "string"},
+                },
+                "required": ["requirement", "status", "where"],
+            },
+        },
+        "claims": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "claim": {"type": "string"},
+                    "label": {"type": "string", "enum": ["confirmed", "wrong", "unconfirmed"]},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["claim", "label", "evidence"],
+            },
+        },
+        "findings": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+                    "file": {"type": "string"},
+                    "line": {"type": "integer"},
+                    "problem": {"type": "string"},
+                    "fix": {"type": "string"},
+                },
+                "required": ["severity", "file", "line", "problem", "fix"],
+            },
+        },
+    },
+    "required": ["requirements", "claims", "findings"],
+}
+
+SYSTEM = (
+    "You review another assistant's work on a software task. You see the user's requests, the project's "
+    "instructions, the files the work changed, and the assistant's last words; nothing else. Judge only "
+    "from these files.\n"
+    "requirements: what the latest request asks for, read with the earlier requests (\"continue\" means the "
+    "next part of the earlier work; \"all of it\" means all). One short line each, in the requests' order; "
+    "status: done (the files do it), partial, missing, or wrong; where: file:line, or empty.\n"
+    "claims: each thing the last words say was done; label: confirmed (the files show it), wrong (they "
+    "show otherwise), unconfirmed (cannot be told from them); evidence: file:line or what is missing.\n"
+    "findings: defects in the changed files: code that cannot run, imports of what does not exist, stubs "
+    "or fixed values where logic is required, wrong logic, unsafe code, a rule of the instructions broken. "
+    "severity: P0 breaks everything, P1 a requirement or a crash, P2 a real bug, P3 a minor note. file "
+    "and line as shown; problem: what is wrong; fix: what to change.\n"
+    "Do not report style or wishes. An empty list is a fine answer when nothing is wrong."
+)
+
+
+@dataclass(frozen=True)
+class Changed:
+    path: Path
+    shown: str  # as the model and the user see it
+    before: str | None  # None: the task created it
+
+
+@dataclass
+class Review:
+    requirements: list[dict] = field(default_factory=list)
+    claims: list[dict] = field(default_factory=list)
+    findings: list[dict] = field(default_factory=list)
+    unseen: list[str] = field(default_factory=list)  # changed files that did not fit
+
+    @property
+    def blocking(self) -> bool:
+        return bool(self.unmet or self.wrong or self.problems)
+
+    @property
+    def unmet(self) -> list[dict]:
+        return [r for r in self.requirements if r.get("status") in ("partial", "missing", "wrong")]
+
+    @property
+    def wrong(self) -> list[dict]:
+        return [c for c in self.claims if c.get("label") == "wrong"]
+
+    @property
+    def problems(self) -> list[dict]:
+        return [f for f in self.findings if f.get("severity") in BLOCKING]
+
+    def view(self) -> dict:
+        """For the interface: the whole form, and what blocks."""
+        return {
+            "requirements": self.requirements, "claims": self.claims, "findings": self.findings,
+            "unseen": self.unseen, "blocking": self.blocking,
+        }  # fmt: skip
+
+    def note(self) -> str:
+        """What the model is told when the review blocks: each item, and what to do."""
+        lines = [
+            "[Meitapo] Note from the app: a review of this task's work found what is not done yet. The reviewer "
+            "was a separate check that saw only the requests, the project's instructions and the changed files."
+        ]
+        if self.unmet:
+            lines.append("Requirements not met:")
+            lines += [f"- {r['requirement']} ({r['status']}){_at(r.get('where'))}" for r in self.unmet]
+        if self.problems:
+            lines.append("Problems:")
+            lines += [
+                f"- [{f['severity']}] {f['file']}:{f['line']}: {f['problem']} Fix: {f['fix']}" for f in self.problems
+            ]
+        if self.wrong:
+            lines.append("Claims in your reply that the files do not show:")
+            lines += [f"- \"{c['claim']}\": {c['evidence']}" for c in self.wrong]
+        lines.append(
+            "Fix each one with the tools. If one is wrong, say why with evidence from the files. Then reply in "
+            "words with what you changed."
+        )
+        return "\n".join(lines)
+
+    def summary(self) -> str:
+        """What is left after the last round, for the note that ends the attempts."""
+        items = [f"{r['requirement']} ({r['status']})" for r in self.unmet]
+        items += [f"{f['file']}:{f['line']}: {f['problem']}" for f in self.problems]
+        items += [f"\"{c['claim']}\" is not what the files show" for c in self.wrong]
+        return "; ".join(items)
+
+
+def _at(where: str | None) -> str:
+    return f" at {where}" if where else ""
+
+
+def budget(context: int) -> int:
+    """Characters the review's prompt may take, from the model's context size."""
+    return int(max(context, SMALLEST_CONTEXT) * SHARE * CHARS_PER_TOKEN)
+
+
+def prompt(
+    requests: list[str], rules: str, changed: list[Changed], listing: list[str], words: str, top: Path, limit: int
+) -> tuple[str, list[str]]:
+    """The reviewer's user message, within `limit` characters, and the changed files that
+    did not fit (named, never silently left out)."""
+    head = ["Requests, oldest first:"]
+    head += [f"--- request {n}\n{text.strip()}" for n, text in enumerate(requests, 1)]
+    if rules:
+        head.append(f"Project instructions:\n{rules}")
+    if listing:
+        head.append("Files in the project:\n" + "\n".join(listing[:200]))
+    tail = f"The assistant's last words:\n{words.strip() or '(none)'}"
+    text = "\n\n".join(head)
+    room = limit - len(text) - len(tail) - 200
+    parts, unseen = [], []
+    for item in changed:
+        body = _body(item, top)
+        if len(body) > room:
+            unseen.append(item.shown)
+            continue
+        parts.append(body)
+        room -= len(body)
+    files = "Files the work changed:\n\n" + "\n\n".join(parts) if parts else "Files the work changed: none shown."
+    if unseen:
+        files += "\nChanged but not shown (too long for this review): " + ", ".join(unseen)
+    return f"{text}\n\n{files}\n\n{tail}", unseen
+
+
+def _body(item: Changed, top: Path) -> str:
+    try:
+        now = item.path.read_text(errors="replace")
+    except OSError:
+        return f"=== {item.shown}: deleted"
+    found = codecheck.problems(item.path, now, top)
+    facts = "".join(f"\n(read by the app: {p})" for p in found)
+    if item.before is None:
+        numbered = "\n".join(f"{n:4} {line}" for n, line in enumerate(now.splitlines(), 1))
+        return f"=== {item.shown} (new){facts}\n{numbered}"
+    return f"=== {item.shown} (changed){facts}\n{unified_diff(item.shown, item.before, now)}"
+
+
+async def review(
+    client: httpx.AsyncClient, base_url: str, message: str, unseen: list[str], language: str | None
+) -> Review:
+    """One review. Raises structured.StructuredError when no usable form came back."""
+    system = SYSTEM + (f"\nWrite requirement, evidence, problem and fix in {language}." if language else "")
+    text = await structured.ask_json(
+        client, base_url, [{"role": "system", "content": system}, {"role": "user", "content": message}],
+        ANSWER_TOKENS, SCHEMA, temperature=0.1,
+    )  # fmt: skip
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise structured.StructuredError("the review was not valid JSON") from None
+    if not isinstance(data, dict):
+        raise structured.StructuredError("the review was not a form")
+    return Review(
+        requirements=_items(data.get("requirements"), ("requirement", "status", "where")),
+        claims=_items(data.get("claims"), ("claim", "label", "evidence")),
+        findings=_items(data.get("findings"), ("severity", "file", "line", "problem", "fix")),
+        unseen=unseen,
+    )
+
+
+def _items(value: object, keys: tuple[str, ...]) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value:
+        if isinstance(item, dict) and all(k in item for k in keys[:2]):
+            out.append({k: item.get(k, "" if k != "line" else 0) for k in keys})
+    return out

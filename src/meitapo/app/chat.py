@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
-from meitapo.agent import facts, guided, instructions, toolchains, trial, web
+from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
     TOOL_SPECS,
@@ -92,6 +92,10 @@ STUCK = (
     "what the results above show; if a step failed, say that it failed and why."
 )
 STUCK_FAILURE = "\nThe last failed step gave: {output}"
+STUCK_REVIEW = "\nThe last review found: {output}"
+# A review that blocks goes back to the model; a new reviewer looks at the result. Rounds
+# per task, as Delegatus's default review budget; then the words say what is left.
+MAX_REVIEWS = 3
 # A program the check could not start: said, so "it works" is never claimed unseen.
 UNCHECKED = (
     "[Meitapo] Note from the app: the program was not started: no command to start it is known. Its "
@@ -113,6 +117,7 @@ STUCK_REASONS = {
     "step_limit": "the step limit is reached",
     "build_failed": "building the project failed",
     "check_failed": "the check still fails after your own fixes",
+    "review_failed": "the review still finds problems after the rounds of fixes it allows",
 }
 # Pushed back to work once per task (kind "push", detail reason): small models take the
 # easy way out, asking the user or declaring it done before looking at anything.
@@ -140,6 +145,7 @@ PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
 }  # fmt: skip
 PUSH = "[Meitapo] Note from the app: {reason}."
+REVIEW_REQUESTS = 8  # the user's requests the reviewer reads: the chat's first and the latest
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
 COMPACT_STEPS = 12  # steps listed for a finished task in the history
 MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
@@ -407,6 +413,7 @@ class ChatService:
         projects: ProjectStore | None = None,
         user_instructions: Callable[[], str] = lambda: "",
         context: Callable[[], int] = lambda: 0,
+        supervise: bool = False,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -419,6 +426,7 @@ class ChatService:
         self._user_instructions = user_instructions  # the user's own instructions (settings)
         self._context = context  # the running model's context size in tokens (0: unknown)
         self._rules: dict[str, str] = {}  # chat id -> instructions read when its task started
+        self._supervise_on = supervise  # review the work of tasks that change code (agent/supervisor.py)
         self._granted: dict[str, set[Path]] = {}  # chat id -> folders allowed once
         self.changes = changes or ChangeLog()
         self._chats: dict[str, Chat] = {}
@@ -606,6 +614,7 @@ class ChatService:
         before, task.stage = task.stage, stage  # type: ignore[assignment]
         task.waiting_in = before if stage == "waiting" and before in ("running", "checking") else None  # type: ignore[assignment]
         task.checked = task.checked or stage == "checking"
+        task.reviewed = task.reviewed or stage == "reviewing"
         self.tasks.save()
         self._publish_tasks()
         return before
@@ -798,6 +807,8 @@ class ChatService:
         last_failed = False  # the model's last tool call failed
         repro: tuple[Path, str] | None = None  # a repair's folder and the command that shows the problem
         checks: dict[str, list[str]] = {}  # check lines the repair's failure points at (never to change)
+        touched: dict[Path, str | None] = {}  # code files the task changed -> their content before it
+        reviews = 0  # review rounds so far
         try:
             if self._policy is not None and self._wants_build(chat, request):
                 try:
@@ -949,6 +960,26 @@ class ChatService:
                         self._publish_message(chat, answer)
                     if answer is not read:  # new last words after the check: read those
                         reply = await self._reply_of(chat, answer, request)
+                    waits = reply is not None and reply.waits
+                    if self._supervise_on and touched and not final and not waits:
+                        # The supervisor: a fresh look at the work. What blocks goes back to
+                        # the model; the next round is a new review of the result.
+                        found = await self._supervise(chat, answer, touched)
+                        reviews += 1
+                        if found is not None and found.blocking:
+                            if reviews < MAX_REVIEWS:
+                                self._add_note(chat, answer, Message(
+                                    role="note", kind="supervisor", content=found.note(),
+                                    detail={"review": json.dumps(found.view(), ensure_ascii=False), "round": str(reviews)},
+                                ))  # fmt: skip
+                                continue
+                            stuck = "review_failed"
+                            self._add_note(chat, answer, Message(
+                                role="note", kind="supervisor",
+                                detail={"review": json.dumps(found.view(), ensure_ascii=False), "round": str(reviews)},
+                            ))  # fmt: skip
+                            self._stuck(chat, stuck, failure=found.summary())
+                            continue
                     self._mark_question(chat, answer, reply)
                     return
                 for call in answer.tool_calls:
@@ -990,6 +1021,12 @@ class ChatService:
                                 changed.append(policy.locate(path))
                             except PathError:
                                 pass
+                            else:
+                                if changed[-1].suffix in facts.CODE_SUFFIXES and changed[-1] not in touched:
+                                    try:
+                                        touched[changed[-1]] = self.changes.get(call.change.id).before
+                                    except ChangeError:
+                                        touched[changed[-1]] = None  # reviewed whole, as a new file
                 if failures >= MAX_FAILURES:
                     stuck = stuck or "failures"
                 if stuck or step == MAX_STEPS - 2:
@@ -1125,7 +1162,7 @@ class ChatService:
         without it may invent a result the failed step never gave."""
         content = STUCK.format(reason=STUCK_REASONS[reason])
         if failure.strip():
-            content += STUCK_FAILURE.format(output=failure.strip())
+            content += (STUCK_REVIEW if reason == "review_failed" else STUCK_FAILURE).format(output=failure.strip())
         note = Message(role="note", kind="stuck", detail={"reason": reason}, content=content)
         if after is not None:
             self._add_note(chat, after, note)
@@ -1166,6 +1203,39 @@ class ChatService:
         if self._policy is None:
             reply = replace(reply, goes_on=False)  # no tools: words are all it has
         return reply
+
+    async def _supervise(self, chat: Chat, answer: Message, touched: dict[Path, str | None]) -> supervisor.Review | None:
+        """Review the task's work with a fresh context (agent/supervisor.py). A review that
+        passes, or could not be made, is shown and not sent to the model; one that blocks
+        is returned for the caller to hand back."""
+        policy = self._policy_for(chat.id)
+        base_url = self._base_url()
+        if policy is None or base_url is None:
+            return None
+        top = policy.base or policy.home
+        changed = [supervisor.Changed(path, policy.show(path), before) for path, before in touched.items()]
+        root = policy.base or _project_root(next(iter(touched)), policy.home)
+        asked = [m.content for m in chat.messages if m.role == "user" and m.content.strip()]
+        requests = asked[:1] + asked[1:][-(REVIEW_REQUESTS - 1) :] if len(asked) > REVIEW_REQUESTS else asked
+        message, unseen = supervisor.prompt(
+            requests, self._rules.get(chat.id, ""), changed, _listing(root) if root else [], answer.content, top,
+            supervisor.budget(self._context()),
+        )  # fmt: skip
+        before = self._stage(chat, "reviewing")
+        try:
+            async with self._client_factory() as client:
+                found = await supervisor.review(client, base_url, message, unseen, self._language)
+        except (structured.StructuredError, httpx.HTTPError) as exc:
+            # Said, never a silent pass: the result was not reviewed.
+            self._add_note(chat, answer, Message(role="note", kind="supervisor", detail={"failed": str(exc)[:200]}))
+            return None
+        finally:
+            self._stage(chat, before)
+        if not found.blocking:
+            self._add_note(chat, answer, Message(
+                role="note", kind="supervisor", detail={"review": json.dumps(found.view(), ensure_ascii=False)},
+            ))  # fmt: skip
+        return found
 
     def _mark_question(self, chat: Chat, answer: Message, reply: guided.Waiting | None) -> None:
         """Last words that wait on the user become the question, with options, so the
@@ -1835,7 +1905,10 @@ def _outcome(chat: Chat, task: Task) -> str:
         return "stopped"
     if last.kind == "question":
         return "asked"
-    if any(m.role == "note" and m.kind == "stuck" and m.detail.get("reason") == "check_failed" for m in after):
+    reasons = [m.detail.get("reason") for m in after if m.role == "note" and m.kind == "stuck"]
+    if "review_failed" in reasons[-1:]:
+        return "rejected"  # the words say what the supervisor still finds
+    if "check_failed" in reasons:
         return "reported"  # the words say a check still fails
     return "answered"
 

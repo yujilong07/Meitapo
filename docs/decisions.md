@@ -471,3 +471,28 @@ folder is checked even without a manifest.
 
 Next, from Delegatus's pipeline: a reviewer with a fresh context and findings, a fix
 round, and a verifier of the model's claims (the supervisor stage).
+
+## 31. The supervisor is a fresh-context review that can send work back (2026-12-04)
+
+The model that wrote the code judges it poorly: Gemma 4 12B called DeskFlow's stub
+`get_stats` (fixed numbers) "implemented". Delegatus gets its quality from a reviewer
+that sees only the request and the change, a fix stage, a new reviewer after it (three
+rounds), and a verifier that labels the builder's claims. Meitapo does the same with the
+one local model, as a separate request after the work and its check
+(`agent/supervisor.py`): no chat, no reasoning of the work, only the requests, the
+project's instructions, the changed files and the last words.
+
+The reviewer fills a form (requirements, claims, findings P0-P3); the verdict is the
+app's, from the form, so a model that writes "looks good" after listing a missing
+requirement does not pass it. Blocking items go back to the model as one note; a review
+that cannot be read is shown as "not reviewed". A task that ends with the supervisor
+still blocking has its own outcome (`rejected`), so the board marks the supervisor's
+stage, not the check, as the one that failed.
+
+The same model reviews: a second model in memory does not fit a weak laptop. The review
+reads its own prompt (up to 60% of the context: minutes on a weak CPU); the server's RAM
+prompt cache (`--cache-ram`) keeps the task's prefix, so the task does not read it again
+after the review.
+Rejected: a self-review in the same chat (the model defends its own words); a pass/fail
+answer (a small model says "pass"); reviewing every answer (plain answers have their own
+checks and would pay for a review they do not need).

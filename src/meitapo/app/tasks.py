@@ -4,11 +4,12 @@ One model serves every chat, so tasks run one at a time in the order they were s
 (two at once would halve the speed of both and evict the prompt cache). A task moves
 through stages the board shows as columns:
 
-    queued -> running -> checking -> running -> ... -> done | stopped
+    queued -> running -> checking -> reviewing -> running -> ... -> done | stopped
                  \\-> waiting (a request waits for the user's approval) -/
 
 `outcome` says how a finished task ended: an answer, a question to the user, an honest
-report that a check still fails, stopped by the user, an error, or interrupted (the app
+report that a check still fails, or that the supervisor still finds problems after its
+rounds (rejected), stopped by the user, an error, or interrupted (the app
 closed while it was queued or running). The tasks are kept in one JSON file, newest
 last, capped at MAX_KEPT.
 """
@@ -23,9 +24,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-Stage = Literal["queued", "running", "checking", "waiting", "done", "stopped"]
-Outcome = Literal["", "answered", "asked", "reported", "stopped", "error", "interrupted"]
-ACTIVE: frozenset[str] = frozenset({"queued", "running", "checking", "waiting"})
+Stage = Literal["queued", "running", "checking", "reviewing", "waiting", "done", "stopped"]
+Outcome = Literal["", "answered", "asked", "reported", "rejected", "stopped", "error", "interrupted"]
+ACTIVE: frozenset[str] = frozenset({"queued", "running", "checking", "reviewing", "waiting"})
 MAX_KEPT = 300  # finished tasks kept for the board; the chats keep everything else
 TITLE_LENGTH = 60
 
@@ -69,6 +70,7 @@ class Task(BaseModel):
     # While `waiting`: the stage it waits in (the board keeps the card in that column).
     waiting_in: Literal["running", "checking"] | None = None
     checked: bool = False  # the app checked the work (ran it, its tests) on the way
+    reviewed: bool = False  # the supervisor reviewed the work on the way
     step: Step | None = None  # the tool call running now
     steps: int = 0  # tool calls made so far
     outcome: Outcome = ""

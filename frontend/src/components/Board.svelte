@@ -13,13 +13,14 @@
   const tasks = $derived(only ? app.tasks.filter(only) : app.tasks);
 
   // The pipeline's stages as columns. A task waiting for the user stays in the column of
-  // the stage it waits in; the reviewer column stays empty until that stage exists.
+  // the stage it waits in; a task under review is in the supervisor's column.
   type Column = "queued" | "running" | "checking" | "supervisor" | "done";
   const COLUMNS: Column[] = ["queued", "running", "checking", "supervisor", "done"];
 
   function column(task: Task): Column {
     if (task.stage === "waiting") return task.waiting_in === "checking" ? "checking" : "running";
     if (task.stage === "stopped") return "done";
+    if (task.stage === "reviewing") return "supervisor";
     return task.stage;
   }
 
@@ -49,11 +50,11 @@
   function marks(task: Task): Mark[] {
     const at = column(task);
     const finished = at === "done";
-    const failed = ["error", "reported", "interrupted"].includes(task.outcome);
+    const failed = ["error", "reported", "rejected", "interrupted"].includes(task.outcome);
     return [
       at === "queued" ? "" : at === "running" ? "on" : "done",
       at === "checking" ? "on" : !finished ? "" : task.checked ? (task.outcome === "reported" ? "bad" : "done") : "skip",
-      finished ? "skip" : "",
+      at === "supervisor" ? "on" : !finished ? "" : task.reviewed ? (task.outcome === "rejected" ? "bad" : "done") : "skip",
       finished ? (failed ? "bad" : task.outcome === "stopped" ? "skip" : "done") : "",
     ];
   }
@@ -65,7 +66,7 @@
         ? { text: t("board.outcome.asked"), kind: "wants" }
         : { text: t("board.outcome.asked.answered"), kind: "" }; // the user wrote back since
     if (task.outcome) {
-      const bad = ["error", "reported", "interrupted"].includes(task.outcome);
+      const bad = ["error", "reported", "rejected", "interrupted"].includes(task.outcome);
       return { text: tx(`board.outcome.${task.outcome}`), kind: bad ? "bad" : "" };
     }
     if (task.steps) return { text: tf("board.step", { n: String(task.steps) }), kind: "" };
@@ -134,7 +135,7 @@
   <div class="board">
     {#each COLUMNS as col, i (col)}
       {@const tasks = byColumn[col]}
-      <section class="col" class:on={(col === "running" || col === "checking") && tasks.length > 0}>
+      <section class="col" class:on={(col === "running" || col === "checking" || col === "supervisor") && tasks.length > 0}>
         <header>
           <div class="no">0{i}</div>
           <div class="nm"><span>{tx(`board.col.${col}`)}</span><span>{tasks.length}</span></div>
@@ -156,7 +157,7 @@
               </span>
             </button>
           {:else}
-            <p class="empty">{col === "supervisor" ? t("board.col.supervisor.empty") : t("board.empty")}</p>
+            <p class="empty">{t("board.empty")}</p>
           {/each}
         </div>
       </section>
@@ -200,7 +201,9 @@
               <div>
                 <div class="n">0{k + 1} {tx(`board.col.${stage}`)}</div>
                 <div class="d">
-                  {stage === "checking" && mark === "skip" ? t("board.stage.checking.skipped") : tx(`board.stage.${stage}.d`)}
+                  {(stage === "checking" || stage === "supervisor") && mark === "skip"
+                    ? tx(`board.stage.${stage}.skipped`)
+                    : tx(`board.stage.${stage}.d`)}
                 </div>
               </div>
             </div>
