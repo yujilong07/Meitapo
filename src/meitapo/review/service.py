@@ -139,6 +139,8 @@ class ReviewService:
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=600.0)))
         self._reviews: dict[str, Review] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # Deleted while running: the cancelled review's cleanup must not write it back.
+        self._deleted: set[str] = set()
         self._load()
 
     # -- storage and queries --------------------------------------------------------
@@ -156,6 +158,8 @@ class ReviewService:
             self._reviews[review.id] = review
 
     def _save(self, review: Review) -> None:
+        if review.id in self._deleted:
+            return
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = self.root / f"{review.id}.tmp"
         tmp.write_text(review.model_dump_json())
@@ -172,6 +176,7 @@ class ReviewService:
             raise SourceError(f"no review {review_id}") from None
 
     def delete(self, review_id: str) -> None:
+        self._deleted.add(review_id)
         self.stop(review_id)
         self._reviews.pop(review_id, None)
         (self.root / f"{review_id}.json").unlink(missing_ok=True)
@@ -180,7 +185,19 @@ class ReviewService:
     # -- running ----------------------------------------------------------------------
 
     def start(self, folder: str, target: Target) -> Review:
-        """Read the diff now (fast, so errors show at once), then review in the background."""
+        """Read the diff now (so errors show at once), then review in the background. On
+        the event loop; `start_async` reads the diff in a thread instead."""
+        repo, files = self.read(folder, target)
+        return self.begin(repo, target, files)
+
+    async def start_async(self, folder: str, target: Target) -> Review:
+        """As `start`, with git run in a worker thread: one `git diff` per untracked file
+        can take seconds, and the loop serves every chat's stream meanwhile."""
+        repo, files = await asyncio.to_thread(self.read, folder, target)
+        return self.begin(repo, target, files)
+
+    def read(self, folder: str, target: Target) -> tuple[Path, list]:
+        """The repository and its changed files; no state is touched (safe in a thread)."""
         if self._base_url() is None:
             raise SourceError("the model is not ready yet")
         policy = self._policy()
@@ -191,6 +208,11 @@ class ReviewService:
         files = parse_diff(diff_text(repo, target))
         if not files:
             raise SourceError("there are no changes to review")
+        return repo, files
+
+    def begin(self, repo: Path, target: Target, files: list) -> Review:
+        """Record the review and start reviewing it (on the event loop)."""
+        policy = self._policy()
         review = Review(
             repo=policy.show(repo),
             repo_path=str(repo),

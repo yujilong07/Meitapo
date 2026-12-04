@@ -571,6 +571,9 @@ class ChatService:
         self.changes = changes or ChangeLog()
         self._chats: dict[str, Chat] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # Deleted while a task ran: its cancelled task's cleanup must not write it back
+        # (a deleted chat came back on the next launch).
+        self._deleted: set[str] = set()
         self._approvals: dict[str, asyncio.Future[Decision]] = {}  # tool call id -> user's decision
         self._auto_approve: set[str] = set()  # chats where the user allowed everything for this task
         # Decides requests without a person: only for unattended evaluation runs (meitapo
@@ -605,6 +608,8 @@ class ChatService:
             self._chats[chat.id] = chat
 
     def _save(self, chat: Chat) -> None:
+        if chat.id in self._deleted:
+            return
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = self.root / f"{chat.id}.tmp"
         tmp.write_text(chat.model_dump_json())
@@ -637,6 +642,7 @@ class ChatService:
         return chat
 
     def delete(self, chat_id: str) -> None:
+        self._deleted.add(chat_id)
         self.stop(chat_id)
         self.tasks.forget_chat(chat_id)
         self._publish_tasks()
@@ -2208,7 +2214,8 @@ class ChatService:
     def _touch(self, chat: Chat) -> None:
         chat.updated = _now()
         self._save(chat)
-        self.bus.publish("chat", chat=chat.model_dump(mode="json"))
+        if chat.id not in self._deleted:  # the window would show it again
+            self.bus.publish("chat", chat=chat.model_dump(mode="json"))
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))

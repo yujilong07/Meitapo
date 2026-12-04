@@ -151,8 +151,12 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     # -- state ------------------------------------------------------------------
 
+    # Every endpoint that touches chats, tasks, projects or reviews is `async def`: those
+    # services are owned by the event loop (their asyncio tasks, futures, files). A plain
+    # `def` runs in a worker thread, where create_task fails and cancel() / set_result()
+    # are not safe ("Start" on a feature answered 500 and left the queue stuck).
     @app.get("/api/state")
-    def state() -> dict:
+    async def state() -> dict:
         settings = load_settings(ctx.settings_path)
         return {
             "version": __version__,
@@ -242,18 +246,18 @@ def create_app(ctx: AppContext) -> FastAPI:
     # -- chats --------------------------------------------------------------------
 
     @app.post("/api/chats")
-    def create_chat() -> dict:
+    async def create_chat() -> dict:
         return ctx.chats.create().model_dump(mode="json")
 
     @app.get("/api/chats/{chat_id}")
-    def get_chat(chat_id: str) -> dict:
+    async def get_chat(chat_id: str) -> dict:
         try:
             return ctx.chats.get(chat_id).model_dump(mode="json")
         except ChatError as exc:
             raise HTTPException(404, str(exc)) from exc
 
     @app.delete("/api/chats/{chat_id}")
-    def delete_chat(chat_id: str) -> dict:
+    async def delete_chat(chat_id: str) -> dict:
         ctx.chats.delete(chat_id)
         return {"ok": True}
 
@@ -267,7 +271,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         return task.view()
 
     @app.post("/api/chats/{chat_id}/tools/{call_id}")
-    def decide(chat_id: str, call_id: str, req: DecisionRequest) -> dict:
+    async def decide(chat_id: str, call_id: str, req: DecisionRequest) -> dict:
         try:
             ctx.chats.decide(chat_id, call_id, req.decision)
         except ChatError as exc:
@@ -275,7 +279,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/chats/{chat_id}/changes/{change_id}/undo")
-    def undo(chat_id: str, change_id: str) -> dict:
+    async def undo(chat_id: str, change_id: str) -> dict:
         try:
             ctx.chats.undo(chat_id, change_id)
         except ChatError as exc:
@@ -283,7 +287,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/tasks/{task_id}/cancel")
-    def cancel_task(task_id: str) -> dict:
+    async def cancel_task(task_id: str) -> dict:
         try:
             ctx.chats.cancel(task_id)
         except ChatError as exc:
@@ -291,21 +295,21 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/chats/{chat_id}/stop")
-    def stop(chat_id: str) -> dict:
+    async def stop(chat_id: str) -> dict:
         ctx.chats.stop(chat_id)
         return {"ok": True}
 
     # -- projects -------------------------------------------------------------------
 
     @app.post("/api/projects")
-    def create_project(req: ProjectRequest) -> dict:
+    async def create_project(req: ProjectRequest) -> dict:
         try:
             return ctx.chats.new_project(req.folder, req.name).model_dump(mode="json")
         except ProjectError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.patch("/api/projects/{project_id}")
-    def rename_project(project_id: str, req: ProjectPatch) -> dict:
+    async def rename_project(project_id: str, req: ProjectPatch) -> dict:
         try:
             ctx.chats.rename_project(project_id, req.name)
         except ProjectError as exc:
@@ -313,7 +317,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"ok": True}
 
     @app.delete("/api/projects/{project_id}")
-    def delete_project(project_id: str) -> dict:
+    async def delete_project(project_id: str) -> dict:
         try:
             ctx.chats.delete_project(project_id)
         except ProjectError as exc:
@@ -321,7 +325,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/projects/{project_id}/chats")
-    def create_project_chat(project_id: str) -> dict:
+    async def create_project_chat(project_id: str) -> dict:
         try:
             ctx.chats.projects.get(project_id)
         except ProjectError as exc:
@@ -329,14 +333,14 @@ def create_app(ctx: AppContext) -> FastAPI:
         return ctx.chats.create(project=project_id).model_dump(mode="json")
 
     @app.post("/api/projects/{project_id}/features")
-    def create_feature(project_id: str, req: FeatureRequest) -> dict:
+    async def create_feature(project_id: str, req: FeatureRequest) -> dict:
         try:
             return ctx.chats.new_feature(project_id, req.title, req.details).model_dump(mode="json")
         except ProjectError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.patch("/api/features/{feature_id}")
-    def update_feature(feature_id: str, req: FeaturePatch) -> dict:
+    async def update_feature(feature_id: str, req: FeaturePatch) -> dict:
         try:
             ctx.chats.update_feature(feature_id, req.title, req.details, req.done)
         except ProjectError as exc:
@@ -344,7 +348,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"ok": True}
 
     @app.delete("/api/features/{feature_id}")
-    def delete_feature(feature_id: str) -> dict:
+    async def delete_feature(feature_id: str) -> dict:
         try:
             ctx.chats.delete_feature(feature_id)
         except ProjectError as exc:
@@ -352,7 +356,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/features/{feature_id}/start")
-    def start_feature(feature_id: str, req: StartRequest) -> dict:
+    async def start_feature(feature_id: str, req: StartRequest) -> dict:
         thinking = req.thinking if req.thinking is not None else load_settings(ctx.settings_path).thinking
         try:
             return ctx.chats.start_feature(feature_id, thinking=thinking).view()
@@ -369,45 +373,45 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.post("/api/reviews")
     async def start_review(req: ReviewRequest) -> dict:
         try:
-            # Runs on the event loop: it starts the background review task (reading the diff is fast).
-            review = reviews().start(req.folder, Target(mode=req.mode, base=req.base or None))
+            # On the event loop, which owns the review tasks; git runs in a worker thread.
+            review = await reviews().start_async(req.folder, Target(mode=req.mode, base=req.base or None))
         except SourceError as exc:
             raise HTTPException(409, str(exc)) from exc
         return review.model_dump(mode="json")
 
     @app.get("/api/reviews/{review_id}")
-    def get_review(review_id: str) -> dict:
+    async def get_review(review_id: str) -> dict:
         try:
             return reviews().get(review_id).model_dump(mode="json")
         except SourceError as exc:
             raise HTTPException(404, str(exc)) from exc
 
     @app.delete("/api/reviews/{review_id}")
-    def delete_review(review_id: str) -> dict:
+    async def delete_review(review_id: str) -> dict:
         reviews().delete(review_id)
         return {"ok": True}
 
     @app.post("/api/reviews/{review_id}/stop")
-    def stop_review(review_id: str) -> dict:
+    async def stop_review(review_id: str) -> dict:
         reviews().stop(review_id)
         return {"ok": True}
 
     @app.post("/api/reviews/{review_id}/findings/{finding_id}/fix")
-    def propose_fix(review_id: str, finding_id: str) -> dict:
+    async def propose_fix(review_id: str, finding_id: str) -> dict:
         try:
             return reviews().propose_fix(review_id, finding_id).model_dump(mode="json")
         except SourceError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/reviews/{review_id}/findings/{finding_id}/fix/decision")
-    def decide_fix(review_id: str, finding_id: str, req: FixDecision) -> dict:
+    async def decide_fix(review_id: str, finding_id: str, req: FixDecision) -> dict:
         try:
             return reviews().decide_fix(review_id, finding_id, req.approve).model_dump(mode="json")
         except SourceError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/reviews/{review_id}/findings/{finding_id}/fix/undo")
-    def undo_fix(review_id: str, finding_id: str) -> dict:
+    async def undo_fix(review_id: str, finding_id: str) -> dict:
         try:
             return reviews().undo_fix(review_id, finding_id).model_dump(mode="json")
         except SourceError as exc:

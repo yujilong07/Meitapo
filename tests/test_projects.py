@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from scripted import call, run_task, sse, words
+from scripted import Model, call, run_task, sse, words
 from test_app import ORIGIN, RecordingBus, _app
 
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy
 from meitapo.app.chat import ChatService
 from meitapo.app.projects import ProjectError
-from meitapo.app.server import TOKEN_HEADER
+from meitapo.app.server import TOKEN_HEADER, create_app
 
 
 @pytest.fixture
@@ -216,3 +217,77 @@ def test_addresses_in_a_specification_are_not_paths_the_user_named(home: Path, t
     )  # fmt: skip
     first = [c for m in chat.messages for c in m.tool_calls][0]
     assert first.name == "project_outline" and json.loads(first.arguments)["path"] == "~/shop"
+
+
+def test_a_feature_starts_over_the_api_while_the_model_is_ready(tmp_path: Path):
+    """POST /api/features/{id}/start ran in a worker thread: `_pump` marked the task running,
+    then create_task found no event loop there; the API answered 500 and the queue stayed
+    stuck until the app restarted."""
+    app, ctx = _app(tmp_path)
+    model = Model([words("Готово.")])
+    ctx.chats = ChatService(
+        ctx.bus, lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+    )  # fmt: skip
+    app = create_app(ctx)
+    headers = {TOKEN_HEADER: "secret"}
+    (tmp_path / "shop").mkdir()
+    with TestClient(app, base_url=ORIGIN) as client:
+        project = client.post("/api/projects", headers=headers, json={"folder": str(tmp_path / "shop")}).json()
+        feature = client.post(f"/api/projects/{project['id']}/features", headers=headers, json={"title": "Кошик"}).json()
+        started = client.post(f"/api/features/{feature['id']}/start", headers=headers, json={})
+        assert started.status_code == 200, started.text
+        for _ in range(200):
+            tasks = client.get("/api/state", headers=headers).json()["tasks"]
+            if tasks and tasks[-1]["stage"] == "done":
+                break
+            time.sleep(0.02)
+        assert tasks[-1]["outcome"] == "answered"
+        chat = client.get(f"/api/chats/{feature['chat_id']}", headers=headers).json()
+        assert chat["messages"][-1]["content"] == "Готово."
+
+
+def test_every_endpoint_that_touches_chats_or_reviews_runs_on_the_event_loop(tmp_path: Path):
+    """The chat and review services are owned by the event loop (their asyncio tasks,
+    futures and files): a plain `def` endpoint runs in a worker thread, where cancel(),
+    set_result() and create_task() are not safe."""
+    import inspect
+
+    app, _ = _app(tmp_path)
+    owned = ("/api/state", "/api/chats", "/api/tasks", "/api/projects", "/api/features", "/api/reviews")
+    plain = [
+        f"{sorted(r.methods)[0]} {r.path}" for r in app.routes
+        if getattr(r, "path", "").startswith(owned) and not inspect.iscoroutinefunction(r.endpoint)
+    ]  # fmt: skip
+    assert plain == []
+
+
+def test_a_chat_deleted_while_its_task_runs_stays_deleted(home: Path, tmp_path: Path):
+    """The cancelled task's cleanup saved the chat again after delete() unlinked it, so a
+    deleted chat came back on the next launch."""
+    import asyncio
+
+    model = Model([sse(call("write_file", {"path": "~/shop/new.py", "content": "x = 1\n"}))])
+    policy = Policy(home=home)
+    make = lambda: ChatService(  # noqa: E731
+        RecordingBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+        policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"),
+    )  # fmt: skip
+    service = make()
+    chat = service.create()
+
+    async def scenario() -> None:
+        service.send(chat.id, "Створи ~/shop/new.py.")
+        for _ in range(300):  # the write waits for the user's approval
+            if service._approvals:
+                break
+            await asyncio.sleep(0.01)
+        assert service._approvals
+        running = service._tasks[chat.id]
+        service.delete(chat.id)
+        await asyncio.gather(running, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert not (tmp_path / "chats" / f"{chat.id}.json").exists()
+    assert chat.id not in [c["id"] for c in make().list()]
