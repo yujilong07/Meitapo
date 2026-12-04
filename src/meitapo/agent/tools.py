@@ -447,7 +447,10 @@ def applied_message(change: Change, policy: Policy | None = None) -> str:
     verb = "Created" if summary["new_file"] else "Changed"
     text = f"{verb} {change.shown_path} (+{summary['added']} -{summary['removed']} lines)."
     if policy is not None:
-        text += codecheck.report(Path(change.path), change.after, policy.base or policy.home, change.shown_path)
+        text += codecheck.report(
+            Path(change.path), change.after, policy.base or policy.home, change.shown_path, before=change.before,
+            project=policy.base,
+        )
     return text
 
 

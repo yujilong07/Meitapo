@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from meitapo.agent.codecheck import problems
+from meitapo.agent.codecheck import importers, problems, report
 
 
 def project(tmp_path: Path) -> Path:
@@ -56,3 +56,36 @@ def test_what_is_not_a_problem(tmp_path: Path):
     assert problems(root / "notes.md", "def x(:", root) == []  # not Python
     assert problems(path, "def f(:\n", root)[0].startswith("line 1: syntax error")
     assert problems(path, "   \n", root) == ["the file is empty"]
+
+
+def test_a_change_names_the_files_that_import_what_it_removed(tmp_path: Path):
+    """DeskFlow: rules.py's validate_slot became is_within_opening_hours; booking.py still
+    imported the old name, broke, and was rewritten in turn."""
+    root = project(tmp_path)
+    (root / ".git").mkdir()
+    rules = root / "app" / "domain" / "rules.py"
+    before = rules.read_text()
+    (root / "app" / "domain" / "booking.py").write_text("from app.domain.rules import price, Slot\n")
+    (root / "app" / "api.py").write_text("import os\nfrom .domain.rules import OPEN\nfrom .domain import rules\n")
+    (root / "app" / "other.py").write_text("from app.domain.booking import price\n")  # another module's name
+    after = "OPEN = 8\n\ndef cost(minutes):\n    return minutes // 30\n"
+    rules.write_text(after)
+    assert importers(rules, before, after, tmp_path) == ["app/domain/booking.py line 1: price, Slot"]
+    said = report(rules, after, tmp_path, "~/desk/app/domain/rules.py", before=before)
+    assert "other files of the project import from ~/desk/app/domain/rules.py; they fail now" in said
+    assert "- app/domain/booking.py line 1: price, Slot" in said and "Keep those names" in said
+
+
+def test_a_change_that_removes_nothing_used_says_nothing(tmp_path: Path):
+    root = project(tmp_path)
+    (root / ".git").mkdir()
+    rules = root / "app" / "domain" / "rules.py"
+    before = rules.read_text()
+    (root / "app" / "domain" / "booking.py").write_text("from app.domain.rules import price\n")
+    kept = before + "\ndef extra():\n    return 1\n"
+    assert importers(rules, before, kept, tmp_path) == []  # only added
+    assert importers(rules, before, "def price(:", tmp_path) == []  # does not parse: the syntax error is said
+    assert importers(rules, before, "OPEN = 8\n", tmp_path) == ["app/domain/booking.py line 1: price"]
+    (root / ".git").rmdir()
+    assert importers(rules, before, "OPEN = 8\n", tmp_path) == []  # not in a project folder: nothing is searched
+    assert importers(rules, before, "OPEN = 8\n", tmp_path, project=root) != []  # a project's chat: its folder

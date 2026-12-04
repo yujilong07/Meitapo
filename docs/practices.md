@@ -26,7 +26,7 @@ Status: **done** (in the app, with tests), **part** (some of it), **next** (agre
 | The plan outlives the context | Said whole where the history is shortened; carried into the next request while steps are open | done |
 | Read a file before changing it | A write over an existing file is refused unless it was read (or written) in the task and is unchanged (decision 34) | done |
 | Small exact edits over whole rewrites | `edit_file` replaces one exact, unique piece; the refusal of a blind rewrite points to it | done |
-| Keep the names other files use | The refusal names what the file defines; the write-time check names imports that do not resolve (`agent/codecheck.py`) | part: files that import a name a change removed are not named yet |
+| Keep the names other files use | The refusal names what the file defines; a change that removes names others import names those files and lines; imports that do not resolve are named (`agent/codecheck.py`) | done (Python) |
 | Fix the code, not the check | An edit that changes the failing check is refused (`CHECK_EDIT`) | done |
 | Keep going until it is done | No step count (`MAX_STEPS` only ends a loop nobody noticed); announced work with no call is sent back (`goes_on`); ending with plan steps open is sent back (`plan_open`) | done |
 | Ask only when blocked, with one precise question | `ask_user` with options; a question in words becomes the same question | done |

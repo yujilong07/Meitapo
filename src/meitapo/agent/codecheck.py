@@ -8,6 +8,11 @@ as done, imports of the project's modules it never wrote (`app.db.session`), a n
 own module does not have (`check_slot_availability` from rules.py), and functions whose
 body is `pass` ("logic handled elsewhere"). Each is a fact the app can state exactly.
 
+A change can also break the files that use it: DeskFlow's model renamed validate_slot to
+is_within_opening_hours in rules.py, and booking.py, which imported the old name, broke
+and was rewritten in turn. So a change that removes names other files of the project
+import names those files (`importers`).
+
 Python only for now: imports and names are read with `ast`. A module outside the project
 (fastapi, sqlalchemy) is never judged: only names the project itself holds.
 """
@@ -17,7 +22,12 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from meitapo.agent import facts
+
 MAX_PROBLEMS = 6  # per file: the first ones; more would bury them
+MAX_IMPORTERS = 8  # files named as broken by a change; more are counted
+# What marks a project's folder, where its files are looked through for importers.
+PROJECT_MARKS = (".git", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
 
 
 def problems(path: Path, content: str, top: Path) -> list[str]:
@@ -35,13 +45,82 @@ def problems(path: Path, content: str, top: Path) -> list[str]:
     return found[:MAX_PROBLEMS]
 
 
-def report(path: Path, content: str, top: Path, shown: str) -> str:
-    """The sentence appended to a write's result, or "" when nothing is wrong."""
+def report(
+    path: Path, content: str, top: Path, shown: str, before: str | None = None, project: Path | None = None
+) -> str:
+    """The sentences appended to a write's result, or "" when nothing is wrong. `before`:
+    the file's content before the change, to name the files that used what it removed;
+    `project`: the chat's project folder, if it has one (see `importers`)."""
     found = problems(path, content, top)
-    if not found:
-        return ""
-    lines = "\n".join(f"- {p}" for p in found)
-    return f"\nProblems in {shown} (found by reading the files, nothing was run):\n{lines}\nBefore going on, write what is missing or correct the file."
+    text = ""
+    if found:
+        lines = "\n".join(f"- {p}" for p in found)
+        text = f"\nProblems in {shown} (found by reading the files, nothing was run):\n{lines}\nBefore going on, write what is missing or correct the file."
+    broken = importers(path, before, content, top, project) if before else []
+    if broken:
+        lines = "\n".join(f"- {b}" for b in broken)
+        text += (
+            f"\nThis change removed names that other files of the project import from {shown}; they fail now:\n"
+            f"{lines}\nKeep those names in {shown}, or change those files to the new names."
+        )
+    return text
+
+
+def importers(path: Path, before: str, after: str, top: Path, project: Path | None = None) -> list[str]:
+    """The project's files that import a name `before` defined and `after` does not:
+    `app/booking.py line 1: validate_slot`. Empty when nothing was removed, when either
+    version cannot be read, or the file is in no project: not in `project` (a project's
+    chat) nor in a folder with a .git or a manifest."""
+    if path.suffix != ".py":
+        return []
+    old, new = _defined_in(before), _defined_in(after)
+    if old is None or new is None or not (removed := old - new):
+        return []
+    if project is None or not path.is_relative_to(project):
+        project = _project_folder(path, top)
+    if project is None:
+        return []
+    target = path.resolve()
+    found = []
+    others = [f for f in facts.code_files(project) if f.suffix == ".py" and f.resolve() != target]
+    for other in others:
+        try:
+            tree = ast.parse(other.read_text(errors="replace"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = _module_of(node, other, top)
+            if module is None or module.resolve() != target:
+                continue
+            names = [a.name for a in node.names if a.name in removed]
+            if names:
+                found.append(f"{other.relative_to(project).as_posix()} line {node.lineno}: {', '.join(names)}")
+    if len(found) > MAX_IMPORTERS:
+        found = found[:MAX_IMPORTERS] + [f"and {len(found) - MAX_IMPORTERS} more"]
+    return found
+
+
+def _defined_in(source: str) -> set[str] | None:
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    names: set[str] = set()
+    if not _collect(tree.body, names) or "__getattr__" in names:
+        return None
+    return names
+
+
+def _project_folder(path: Path, top: Path) -> Path | None:
+    """The nearest folder above `path`, up to `top`, that is a project (PROJECT_MARKS)."""
+    for folder in path.parents:
+        if any((folder / mark).exists() for mark in PROJECT_MARKS):
+            return folder
+        if folder == top or folder == folder.parent:
+            return None
+    return None
 
 
 def _stubs(tree: ast.Module) -> list[str]:
@@ -71,26 +150,29 @@ def _name(node: ast.AST | None) -> str:
     return node.id if isinstance(node, ast.Name) else ""
 
 
+def _module_of(node: ast.ImportFrom, path: Path, top: Path) -> Path | None:
+    """The project's file (or package folder) a `from ... import` in `path` reads, or None:
+    not found, or a package from elsewhere."""
+    if node.level:
+        base = path.parent
+        for _ in range(node.level - 1):
+            base = base.parent
+        return _resolve(base, node.module.split(".") if node.module else [])
+    if not node.module:
+        return None
+    parts = node.module.split(".")
+    root = _package_root(path, parts[0], top)
+    return _resolve(root, parts) if root is not None else None
+
+
 def _imports(tree: ast.Module, path: Path, top: Path) -> list[str]:
     out = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = path.parent
-                for _ in range(node.level - 1):
-                    base = base.parent
-                parts = node.module.split(".") if node.module else []
-                module = _resolve(base, parts)
-                label = "." * node.level + (node.module or "")
-            else:
-                if not node.module:
-                    continue
-                parts = node.module.split(".")
-                root = _package_root(path, parts[0], top)
-                if root is None:
-                    continue  # not one of the project's own packages
-                module = _resolve(root, parts)
-                label = node.module
+            if not node.level and (not node.module or _package_root(path, node.module.split(".")[0], top) is None):
+                continue  # not one of the project's own packages
+            module = _module_of(node, path, top)
+            label = "." * node.level + (node.module or "")
             if module is None:
                 out.append(f"line {node.lineno}: imports {label}, which is not in the project (no such file)")
                 continue

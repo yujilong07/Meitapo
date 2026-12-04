@@ -93,6 +93,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
                                                    sends it back to them (again only after work)
     rewrites its plan step after step instead of   the third update in a row is refused and names
     working                                        the plan's next step
+    renames what other files import (DeskFlow:     the change's result names the files that import
+    validate_slot -> is_within_opening_hours),     the removed names, with lines: keep the names or
+    then rewrites the files that broke             change those files
 """
 
 from __future__ import annotations
@@ -1069,3 +1072,20 @@ def test_stops_again_with_its_plan_open_after_more_work(home: Path, tmp_path: Pa
     )  # fmt: skip
     assert kinds(chat, "push") == ["plan_open", "plan_open"]
     assert all((home / "project" / f"m{n}.py").exists() for n in (1, 2, 3))
+
+
+def test_renames_what_other_files_import(home: Path, tmp_path: Path):
+    """DeskFlow: rules.py's validate_slot became is_within_opening_hours; booking.py, which
+    imported it, broke, and was rewritten in turn, inventing names again."""
+    (home / "desk" / "app").mkdir(parents=True)
+    (home / "desk" / "app" / "rules.py").write_text("def validate_slot(start, end):\n    return start < end\n")
+    (home / "desk" / "app" / "booking.py").write_text("from app.rules import validate_slot\n")
+    rename = call("edit_file", {"path": "app/rules.py", "old_text": "def validate_slot(", "new_text": "def is_within_opening_hours("})
+    chat, _ = run_task(
+        home, tmp_path, "Перейменуй перевірку слотів.", [sse(rename), sse(call("answer", {})), words("Перейменував.")],
+        guided=[ENDS, LIBRARY, ENDS], trusted=(("desk", "auto"),), chat=_project_chat("~/desk"),
+    )  # fmt: skip
+    edit = next(c for m in chat.messages for c in m.tool_calls if c.name == "edit_file")
+    assert edit.status == "done", edit.output
+    assert "other files of the project import from ~/desk/app/rules.py; they fail now" in edit.output
+    assert "- app/booking.py line 1: validate_slot" in edit.output

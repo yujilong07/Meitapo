@@ -587,3 +587,19 @@ end with open steps (a step may truly be impossible: the model says so in words)
 plan required before any work (one more forced step for plain questions and small fixes).
 One more tool costs small models some accuracy: to be measured on the smallest model.
 
+## 36. A change names the files that import what it removed (2026-12-04)
+
+The other half of DeskFlow's circles: renaming validate_slot in rules.py broke booking.py,
+which the model found only later, by a failure, and fixed by rewriting booking.py with
+new names. The write-time check (decision 34's neighbour, `agent/codecheck.py`) now
+compares the names a Python file defined before and after a change; when names other
+files of the project import are gone, the result names those files and lines at once.
+
+Only `from X import name` is followed (the common case; `import X` then `X.name` would
+need usage analysis). The project's files are searched only in a project: the chat's
+project folder, or a folder with a .git or a manifest, never the home folder.
+
+Rejected: refusing such a change (a rename across files is legitimate: the next edits
+fix the importers); renaming in the importers by the app (it would edit files the user
+did not approve as one change).
+
