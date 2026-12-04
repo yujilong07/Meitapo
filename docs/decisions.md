@@ -563,3 +563,27 @@ defines) instead of a bare folder listing.
 Rejected: refusing edit_file too (its old text must match, so it already needs the
 content); a summary of the design written by the model (it drifts the same way); a plan
 tool first (it does not stop a blind rewrite; it comes with the harness's task plan).
+
+## 35. A task plan the app keeps, read from the chat (2026-12-04)
+
+DeskFlow, a spec with nine deliverables, went in circles: at each "continue" the model
+decided the work again from a shortened history, redid parts that were done and left
+others. What was missing was state that outlives the context: Claude Code keeps a todo
+list (TodoWrite), Codex an `update_plan`; the model writes the whole list with a status
+per step, and the harness shows it back.
+
+Meitapo offers `update_plan` (agent/plan.py). The plan is the last update that went
+through, read from the chat's own tool calls: no store of its own, the same chat always
+gives the same prompt (the cache holds). It is said whole where the history is shortened
+and carried into the next request while steps are open. Ending with open steps is pushed
+back (bounded, re-armed only by work); re-planning three times in a row is refused. The
+board shows progress (`plan_done`/`plan_total`), the chat shows the list, and the
+supervisor checks each step marked done as a claim.
+
+Rejected: a plan the app writes (it cannot know the parts of a request better than the
+model; the orchestrator that splits big specs is a later stage); marking steps done by
+the app (only the model knows a step's meaning; the supervisor checks it); refusing to
+end with open steps (a step may truly be impossible: the model says so in words); a
+plan required before any work (one more forced step for plain questions and small fixes).
+One more tool costs small models some accuracy: to be measured on the smallest model.
+

@@ -133,6 +133,7 @@ export interface ToolCall {
   access: AccessView | null;
   command: CommandView | null;
   web: WebView | null;
+  detail?: Record<string, string>; // as the app read the call: "plan" (update_plan), the plan kept, JSON
 }
 
 export interface Workspace {
@@ -169,6 +170,12 @@ export interface Chat {
 export type TaskStage = "queued" | "running" | "checking" | "reviewing" | "waiting" | "done" | "stopped";
 
 /** A request the user sent, and where it is in the pipeline (see app/tasks.py). */
+/** A step of the model's plan for a task (agent/plan.py). */
+export interface PlanStep {
+  step: string;
+  status: "pending" | "in_progress" | "done";
+}
+
 export interface Task {
   id: string;
   number: number;
@@ -183,6 +190,8 @@ export interface Task {
   reviewed: boolean; // the supervisor reviewed the work on the way
   step: { tool: string; subject: string } | null; // the tool call running now
   steps: number;
+  plan_done: number; // steps of the model's plan marked done; 0 of 0: no plan
+  plan_total: number;
   outcome: "" | "answered" | "asked" | "reported" | "rejected" | "stopped" | "error" | "interrupted";
   created: number;
   started: number | null;

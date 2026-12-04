@@ -132,3 +132,13 @@ def test_what_the_reviewer_is_shown_fits_the_context(tmp_path: Path):
     assert "=== ~/p/c.py (changed)" in text and "+z = 4" in text  # an existing file: its diff
     assert "Project instructions:\nTests: pytest." in text
     assert supervisor.budget(32768) > supervisor.budget(8192) == supervisor.budget(0)
+
+
+def test_the_reviewer_checks_the_plan_steps_the_model_marked_done(tmp_path: Path):
+    """Each step the model marked done is one more claim for the reviewer to check."""
+    (tmp_path / "a.py").write_text("x = 1\n")
+    changed = [supervisor.Changed(tmp_path / "a.py", "~/p/a.py", None)]
+    plan = "1. [x] Write the models\n2. [ ] Write the API"
+    text, _ = supervisor.prompt(["Зроби."], "", changed, ["a.py"], "Готово.", tmp_path, 6000, plan=plan)
+    assert text.endswith(f"([x] it says done, [ ] not done):\n{plan}")
+    assert "plan" not in supervisor.prompt(["Зроби."], "", changed, ["a.py"], "Готово.", tmp_path, 6000)[0]

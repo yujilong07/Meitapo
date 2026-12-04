@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web
+from meitapo.agent import plan as taskplan
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
     TOOL_SPECS,
@@ -162,11 +163,17 @@ PUSHES = {
     "goes_on": "your reply says you are going on with the work, but it called no tool, so nothing more was "
     "done. Make the next step now with a tool call (write_file, edit_file, run_command, ...). Reply in words "
     "when the whole request is done; call ask_user only for a decision only the user can make",
+    # Facts: which steps of its own plan are open. Not "mark them done": only what was done is.
+    "plan_open": "your plan has steps that are not done:\n{steps}\nGo on with the first of them now with a tool "
+    "call, and mark each step done with update_plan when it is done. If a step cannot be done, reply in words "
+    "and say which one and why",
 }
 # goes_on: again after each step that did something (a long build stops more than once).
 PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
+    "plan_open": 3,
 }  # fmt: skip
+# plan_open: again only after work was done since the last one (a file changed, a command ran).
 PUSH = "[Meitapo] Note from the app: {reason}."
 REVIEW_REQUESTS = 8  # the user's requests the reviewer reads: the chat's first and the latest
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
@@ -180,6 +187,18 @@ UNREAD = (
     "is needed (edit_file for a part), keeping the names other files use."
 )
 OUTLINE_CHARS = 4000  # of the project's map shown at a task's start
+# A plan left with open steps by an earlier task: shown when the next request starts, so a
+# "continue" goes on from it instead of deciding the work again (DeskFlow went in circles).
+PLAN_CARRIED = (
+    "[Meitapo] Note from the app: the plan from earlier in this chat, as it was left:\n{plan}\n"
+    "If this request goes on with that work, start from the first step not done and keep the plan up to date "
+    "with update_plan. If it is a new request, make a new plan when it has several parts."
+)
+# Plan updates in a row with no other step between: a model that plans instead of working.
+PLAN_UPDATES = 2
+PLAN_IDLE = "Not updated: the plan was just updated, and no other step was made since. {next}"
+PLAN_NEXT = "Make its next step now with a tool call: {step}"
+PLAN_ALL_DONE = "Every step in it is done: if the whole request is done, reply in words."
 COMPACT_STEPS = 12  # steps listed for a finished task in the history
 MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
 HANDOFF = (
@@ -252,6 +271,8 @@ class ToolCall(BaseModel):
     access: AccessView | None = None
     command: CommandView | None = None
     web: WebView | None = None
+    # For the interface, as the app read the call: "plan" (update_plan): the plan as kept, JSON.
+    detail: dict[str, str] = {}
 
 
 Decision = Literal["approve", "reject", "always"]
@@ -450,7 +471,11 @@ def _shortened(task: list[Message], language: str | None) -> list[dict]:
     out = [_user_entry(task[0], language)]
     calls = [c for m in task[1:] if m.role == "assistant" and not m.repeat for c in m.tool_calls if c.status != "running"]
     steps = "; ".join(_step(c) for c in calls) or "none"
-    out.append({"role": "user", "content": f"{SHORTENED}\nSteps so far: {steps}."})
+    content = f"{SHORTENED}\nSteps so far: {steps}."
+    plan = taskplan.latest(task)
+    if plan:  # the checklist survives: the model goes on from it, not from its memory of it
+        content += f"\nYour plan as it stood:\n{taskplan.render(plan)}"
+    out.append({"role": "user", "content": content})
     words = [m.content.strip() for m in task[1:] if m.role == "assistant" and not m.repeat and m.content.strip()]
     if words:
         out.append({"role": "assistant", "content": _clip(words[-1], EARLIER_CHARS)})
@@ -459,6 +484,12 @@ def _shortened(task: list[Message], language: str | None) -> list[dict]:
 
 def _step(call: ToolCall) -> str:
     """One step in a few words: `run_command make test -> exit 2`."""
+    if call.name == taskplan.TOOL:
+        try:
+            steps = taskplan.parse(call.arguments)[0]
+        except taskplan.PlanError:
+            return f"{call.name} -> failed"
+        return f"{call.name} {sum(s.status == 'done' for s in steps)}/{len(steps)} done"
     try:
         args = json.loads(call.arguments or "{}")
     except ValueError:
@@ -888,6 +919,7 @@ class ChatService:
         request = self._placed(chat, request)
         self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
         self._rules[chat.id] = self._read_rules(chat)
+        self._carry_plan(chat)
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
         repeats = 0
@@ -903,6 +935,8 @@ class ChatService:
         checks: dict[str, list[str]] = {}  # check lines the repair's failure points at (never to change)
         touched: dict[Path, str | None] = {}  # code files the task changed -> their content before it
         reviews = 0  # review rounds so far
+        plan_updates = 0  # update_plan calls in a row, with no other step between
+        plan_armed = True  # a plan_open push may come: none yet, or work was done since the last
         try:
             if self._policy is not None and self._wants_build(chat, request):
                 try:
@@ -1012,6 +1046,18 @@ class ChatService:
                             content=PUSH.format(reason=PUSHES["goes_on"]),
                         ))  # fmt: skip
                         continue
+                    checklist = taskplan.latest(self._current(chat)) or []
+                    waits = reply is not None and reply.waits
+                    pushes_left = pushed.get("plan_open", 0) < PUSH_LIMITS["plan_open"]
+                    if taskplan.open_steps(checklist) and not final and not waits and plan_armed and pushes_left:
+                        # Its own plan says the work is not done: words now end it half done.
+                        pushed["plan_open"], plan_armed = pushed.get("plan_open", 0) + 1, False
+                        steps = taskplan.render(checklist, open_only=True)
+                        self._add_note(chat, answer, Message(
+                            role="note", kind="push", detail={"reason": "plan_open"},
+                            content=PUSH.format(reason=PUSHES["plan_open"].format(steps=steps)),
+                        ))  # fmt: skip
+                        continue
                     read = answer
                     result = await self._verify(chat, answer, request, changed, repro)
                     changed = []  # checked: only later changes need another check
@@ -1096,6 +1142,15 @@ class ChatService:
                         if repeats >= MAX_REPEATS:
                             stuck = stuck or "repeat"
                         continue
+                    if call.name == taskplan.TOOL:
+                        # The checklist: kept by the app, not a step of the work itself.
+                        self._update_plan(chat, answer, call, idle=plan_updates >= PLAN_UPDATES)
+                        plan_updates += 1
+                        done[key] = _clip(call.output, EARLIER_CHARS)
+                        if call.status == "error":
+                            failures, last_failed, last_error = failures + 1, True, call.output
+                        continue
+                    plan_updates = 0
                     acted = True
                     line = self._breaks_check(chat, call, repro, checks)
                     if line is not None:
@@ -1117,6 +1172,10 @@ class ChatService:
                     last_failed = call.status == "error"
                     if not last_failed:
                         pushed.pop("goes_on", None)  # it did something: the next stop may be pushed again
+                    if (call.command is not None and call.command.status == "done") or (
+                        call.change is not None and call.change.status == "applied"
+                    ):
+                        plan_armed = True  # work since the last plan_open push
                     if last_failed:
                         last_error = done[key]
                     if call.change is not None and call.change.status == "applied":
@@ -1151,6 +1210,47 @@ class ChatService:
             chat.updated = _now()
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
+
+    @staticmethod
+    def _current(chat: Chat) -> list[Message]:
+        """The running task's messages: from the user's last request on."""
+        start = max((i for i, m in enumerate(chat.messages) if m.role == "user"), default=0)
+        return chat.messages[start:]
+
+    def _carry_plan(self, chat: Chat) -> None:
+        """A new request in a chat whose earlier plan has steps not done: the plan goes in
+        as a note (see PLAN_CARRIED), before the answer being made. Kept in the chat, so the
+        history stays the same at every step."""
+        start = max((i for i, m in enumerate(chat.messages) if m.role == "user"), default=0)
+        earlier = taskplan.latest(chat.messages[:start])
+        if not earlier or not taskplan.open_steps(earlier):
+            return
+        note = Message(
+            role="note", kind="plan", detail={"plan": taskplan.view(earlier)},
+            content=PLAN_CARRIED.format(plan=taskplan.render(earlier)),
+        )  # fmt: skip
+        at = len(chat.messages) - (1 if chat.messages and chat.messages[-1].status == "streaming" else 0)
+        chat.messages.insert(at, note)
+        self._touch(chat)
+
+    def _update_plan(self, chat: Chat, answer: Message, call: ToolCall, idle: bool) -> None:
+        """An update_plan call: the plan as kept, or why it was not."""
+        self._doing(chat, call)
+        if idle:
+            left = taskplan.open_steps(taskplan.latest(self._current(chat)) or [])
+            then = PLAN_NEXT.format(step=left[0].step) if left else PLAN_ALL_DONE
+            return self._finish(chat, answer, call, "error", PLAN_IDLE.format(next=then))
+        try:
+            steps, changed = taskplan.parse(call.arguments)
+        except taskplan.PlanError as exc:
+            return self._finish(chat, answer, call, "error", f"Error: {exc}.")
+        call.detail = {"plan": taskplan.view(steps)}  # as kept: statuses read, one in progress
+        self._finish(chat, answer, call, "done", taskplan.result(steps, changed))
+        task = self._running
+        if task is not None and task.chat_id == chat.id:
+            task.plan_done, task.plan_total = sum(s.status == "done" for s in steps), len(steps)
+            self.tasks.save()
+            self._publish_tasks()
 
     def _shorten_if_full(self, chat: Chat, force: bool = False) -> bool:
         """Put a checkpoint into a chat whose last step filled most of the model's context:
@@ -1400,9 +1500,10 @@ class ChatService:
         root = policy.base or _project_root(next(iter(touched)), policy.home)
         asked = [m.content for m in chat.messages if m.role == "user" and m.content.strip()]
         requests = asked[:1] + asked[1:][-(REVIEW_REQUESTS - 1) :] if len(asked) > REVIEW_REQUESTS else asked
+        plan = taskplan.latest(self._current(chat))
         message, unseen = supervisor.prompt(
             requests, self._rules.get(chat.id, ""), changed, _listing(root) if root else [], answer.content, top,
-            supervisor.budget(self._context()),
+            supervisor.budget(self._context()), plan=taskplan.render(plan) if plan else "",
         )  # fmt: skip
         before = self._stage(chat, "reviewing")
         try:
@@ -2119,7 +2220,7 @@ def _listing(root: Path) -> list[str]:
         return []
 
 
-_KNOWN_TOOLS = {spec["function"]["name"] for spec in TOOL_SPECS} | CONTROL_TOOLS
+_KNOWN_TOOLS = {spec["function"]["name"] for spec in TOOL_SPECS} | CONTROL_TOOLS | {taskplan.TOOL}
 _THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
 # A tool call written as text, in the formats models use. Hermes/Qwen: <tool_call>{json}
 # </tool_call>; Gemma 4: <|tool_call>call:NAME{key:<|"|>text<|"|>}<tool_call|>; and bare

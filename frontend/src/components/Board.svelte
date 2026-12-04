@@ -152,6 +152,11 @@
                 <span class="now">{toolText(task.step.tool).toLowerCase()} {task.step.subject}</span>
               {/if}
               {#if s.text}<span class="st {s.kind}">{s.text}</span>{/if}
+              {#if task.plan_total}
+                <span class="plan" class:open={task.plan_done < task.plan_total && !!task.outcome}>
+                  {tf("board.plan", { done: String(task.plan_done), total: String(task.plan_total) })}
+                </span>
+              {/if}
               <span class="prog" aria-hidden="true">
                 {#each marks(task) as mark, k (k)}<i class="sq {mark}"></i>{/each}
               </span>
@@ -432,6 +437,16 @@
     font: 13.5px/1.4 var(--font);
     color: var(--bright);
     overflow-wrap: anywhere;
+  }
+
+  .plan {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--faint);
+  }
+
+  .plan.open {
+    color: var(--amber);
   }
 
   .now {

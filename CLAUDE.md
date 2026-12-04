@@ -8,6 +8,7 @@ Read README.md first (goal, layout, roadmap). The details live in `docs/`:
 | [docs/agent-loop.md](docs/agent-loop.md) | before changing `app/chat.py`, `agent/guided.py`, `agent/tools.py`, `agent/web.py` |
 | [docs/testing.md](docs/testing.md) | before writing tests or reading an eval round |
 | [docs/decisions.md](docs/decisions.md) | before reversing a design choice; add an entry for a new one |
+| [docs/practices.md](docs/practices.md) | before adding a working habit for the models: what is done, what is next |
 
 Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
 `eval-report` (how to read a `meitapo eval` round and fix whole classes of failure).

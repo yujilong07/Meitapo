@@ -87,6 +87,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     (the app shortened the chat at every step,     earlier tasks are shortened too, and again only
     earlier tasks filled 10K of 16K; then the      after enough was added; a prompt the server
     server refused a prompt too long)              refuses as too long is shortened and sent again
+    goes in circles on a long spec: at each        its plan (update_plan) is kept by the app: said
+    "continue" decides the work again, redoes      whole where the task is shortened and when the
+    parts, leaves others (DeskFlow)                next request starts; ending with steps open
+                                                   sends it back to them (again only after work)
+    rewrites its plan step after step instead of   the third update in a row is refused and names
+    working                                        the plan's next step
 """
 
 from __future__ import annotations
@@ -944,3 +950,122 @@ def test_rewrites_a_file_it_wrote_in_the_same_task(home: Path, tmp_path: Path):
     )  # fmt: skip
     assert (home / "project" / "m.py").read_text() == "A = 2\n"
     assert all(c.status == "done" for m in chat.messages for c in m.tool_calls)
+
+
+def _plan(*steps: tuple[str, str]) -> bytes:
+    return sse(call("update_plan", {"plan": [{"step": s, "status": st} for s, st in steps]}))
+
+
+LIBRARY = json.dumps({"start": "", "kind": "library"})
+
+
+def test_ends_a_task_with_steps_of_its_own_plan_not_done(home: Path, tmp_path: Path):
+    """DeskFlow: nine deliverables; at each "continue" the model decided the work again,
+    redid what was done and stopped with the rest left. Its plan says what is left: ending
+    with steps open sends it back to the first of them (bounded)."""
+    write = lambda n: sse(call("write_file", {"path": f"~/project/m{n}.py", "content": f"N = {n}\n"}))  # noqa: E731
+    chat, model = run_task(
+        home, tmp_path, "Напиши модулі 1 і 2.",
+        [_plan(("Модуль 1", "in_progress"), ("Модуль 2", "pending")), write(1),
+         _plan(("Модуль 1", "done"), ("Модуль 2", "pending")), sse(call("answer", {})),
+         write(2), _plan(("Модуль 1", "done"), ("Модуль 2", "done")), sse(call("answer", {})), words("Обидва готові.")],
+        guided=[ENDS, ENDS, LIBRARY, ENDS],
+    )  # fmt: skip
+    assert kinds(chat, "push") == ["plan_open"]
+    note = next(m for m in chat.messages if m.kind == "push").content
+    assert "2. [ ] Модуль 2" in note and "1. [x]" not in note  # the open steps, as numbered in the plan
+    assert (home / "project" / "m2.py").exists() and chat.messages[-1].content == "Обидва готові."
+    kept = [c for m in chat.messages for c in m.tool_calls if c.name == "update_plan"]
+    assert kept[-1].output.startswith("Plan updated (2 of 2 done):")
+    assert json.loads(kept[-1].detail["plan"])[1] == {"step": "Модуль 2", "status": "done"}  # what the UI shows
+    service_task = json.loads((tmp_path / "tasks.json").read_text())["tasks"][-1]
+    assert (service_task["plan_done"], service_task["plan_total"]) == (2, 2)  # the board's progress
+    assert "update_plan" in [t["function"]["name"] for t in model.stepped[0]["tools"]]
+
+
+def test_is_not_pushed_again_and_again_for_its_plan_without_working(home: Path, tmp_path: Path):
+    """The push comes again only after work was done since the last one: a model that
+    cannot do a step and says so in words is not sent round in circles."""
+    chat, _ = run_task(
+        home, tmp_path, "Зроби дві речі.",
+        [_plan(("Перше", "in_progress"), ("Друге", "pending")), sse(call("answer", {})),
+         sse(call("answer", {})), words("Перше не вийшло: немає доступу до бази.")],
+        guided=[ENDS, ENDS],
+    )  # fmt: skip
+    assert kinds(chat, "push") == ["plan_open"]
+    assert chat.messages[-1].content == "Перше не вийшло: немає доступу до бази."
+
+
+def test_plans_instead_of_working(home: Path, tmp_path: Path):
+    """A model that rewrites its plan step after step and does none of it."""
+    steps = [("Модуль 1", "in_progress"), ("Модуль 2", "pending")]
+    again = [("Модуль 1", "in_progress"), ("Модуль 2", "pending"), ("Тести", "pending")]
+    chat, _ = run_task(
+        home, tmp_path, "Напиши модулі.",
+        [_plan(*steps), _plan(*again), _plan(*steps[::-1]), sse(call("answer", {})), words("Не встиг.")],
+        guided=[ENDS, ENDS],
+    )  # fmt: skip
+    calls = [c for m in chat.messages for c in m.tool_calls if c.name == "update_plan"]
+    assert [c.status for c in calls] == ["done", "done", "error"]
+    assert calls[2].output == chat_module.PLAN_IDLE.format(next=chat_module.PLAN_NEXT.format(step="Модуль 1"))
+
+
+def test_the_plan_survives_when_the_task_is_shortened(home: Path, tmp_path: Path):
+    """The steps before a checkpoint become a line each; the plan is said whole, so the
+    model goes on from it, not from its memory of it."""
+    big = "x = 1\n" * 400
+    writes = [
+        used(sse(call("write_file", {"path": f"~/project/m{n}.py", "content": big})), 6000 if n == 3 else 2500)
+        for n in range(6)
+    ]
+    plan = _plan(("Модулі 0-2", "done"), ("Модулі 3-5", "in_progress"), ("README", "pending"))
+    chat, model = run_task(
+        home, tmp_path, "Напиши модулі і README.", [plan, *writes, sse(call("answer", {})), words("Готово.")],
+        guided=[ENDS, ENDS, LIBRARY, ENDS, ENDS], context=8192,
+    )  # fmt: skip
+    assert "checkpoint" in [m.kind for m in chat.messages]
+    shortened = next(m["content"] for r in model.stepped for m in r["messages"] if chat_module.SHORTENED in str(m.get("content")))
+    assert "Your plan as it stood:\n1. [x] Модулі 0-2\n2. [>] Модулі 3-5\n3. [ ] README" in shortened
+
+
+def test_continue_goes_on_from_the_plan_an_earlier_task_left(home: Path, tmp_path: Path):
+    """"продовжуй" after a task that stopped half way: the plan it left comes back at the
+    start, so the model goes on from the first open step instead of starting over."""
+    left = ToolCall(id="p1", name="update_plan", status="done", output="Plan updated",
+                    arguments=json.dumps({"plan": [{"step": "Моделі", "status": "done"},
+                                                   {"step": "Сервіси", "status": "in_progress"}]}))  # fmt: skip
+    earlier = [Message(role="user", content="Напиши DeskFlow."), Message(role="assistant", tool_calls=[left]),
+               Message(role="assistant", content="Зробив моделі.")]  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "продовжуй", [sse(call("answer", {})), words("Готово.")], guided=[ENDS], earlier=earlier,
+    )  # fmt: skip
+    note = next(m for m in chat.messages if m.kind == "plan")
+    assert json.loads(note.detail["plan"])[1] == {"step": "Сервіси", "status": "in_progress"}
+    sent = model.stepped[0]["messages"]
+    at = next(i for i, m in enumerate(sent) if m.get("content", "").startswith("продовжуй"))
+    assert "1. [x] Моделі\n2. [>] Сервіси" in sent[at + 1]["content"]  # right after the request
+    assert kinds(chat, "push") == []  # an earlier task's plan does not hold this one
+
+
+def test_a_finished_plan_is_not_carried_into_the_next_request(home: Path, tmp_path: Path):
+    done = ToolCall(id="p1", name="update_plan", status="done", output="Plan updated",
+                    arguments=json.dumps({"plan": [{"step": "Моделі", "status": "done"}]}))  # fmt: skip
+    earlier = [Message(role="user", content="Напиши моделі."), Message(role="assistant", tool_calls=[done]),
+               Message(role="assistant", content="Зробив.")]  # fmt: skip
+    chat, _ = run_task(home, tmp_path, "Що далі?", [words("Можна писати сервіси.")], guided=[ENDS], earlier=earlier)
+    assert not any(m.kind == "plan" for m in chat.messages)
+
+
+def test_stops_again_with_its_plan_open_after_more_work(home: Path, tmp_path: Path):
+    """Each stop after new work is pushed again (bounded by PUSH_LIMITS): a long spec stops
+    more than once."""
+    write = lambda n: sse(call("write_file", {"path": f"~/project/m{n}.py", "content": f"N = {n}\n"}))  # noqa: E731
+    three = [("1", "pending"), ("2", "pending"), ("3", "pending")]
+    chat, _ = run_task(
+        home, tmp_path, "Напиши три модулі.",
+        [_plan(*three), write(1), sse(call("answer", {})), write(2), sse(call("answer", {})), write(3),
+         _plan(*[(s, "done") for s, _ in three]), sse(call("answer", {})), words("Усі три готові.")],
+        guided=[ENDS, ENDS, ENDS, LIBRARY, ENDS],
+    )  # fmt: skip
+    assert kinds(chat, "push") == ["plan_open", "plan_open"]
+    assert all((home / "project" / f"m{n}.py").exists() for n in (1, 2, 3))

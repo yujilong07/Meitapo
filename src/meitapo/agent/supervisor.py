@@ -180,10 +180,12 @@ def budget(context: int) -> int:
 
 
 def prompt(
-    requests: list[str], rules: str, changed: list[Changed], listing: list[str], words: str, top: Path, limit: int
+    requests: list[str], rules: str, changed: list[Changed], listing: list[str], words: str, top: Path, limit: int,
+    plan: str = "",
 ) -> tuple[str, list[str]]:
     """The reviewer's user message, within `limit` characters, and the changed files that
-    did not fit (named, never silently left out)."""
+    did not fit (named, never silently left out). `plan`: the assistant's checklist as it
+    left it (agent/plan.py): each step it marked done is one more claim to check."""
     head = ["Requests, oldest first:"]
     head += [f"--- request {n}\n{text.strip()}" for n, text in enumerate(requests, 1)]
     if rules:
@@ -191,6 +193,8 @@ def prompt(
     if listing:
         head.append("Files in the project:\n" + "\n".join(listing[:200]))
     tail = f"The assistant's last words:\n{words.strip() or '(none)'}"
+    if plan:
+        tail += f"\n\nThe assistant's plan as it left it ([x] it says done, [ ] not done):\n{plan}"
     text = "\n\n".join(head)
     room = limit - len(text) - len(tail) - 200
     parts, unseen = [], []

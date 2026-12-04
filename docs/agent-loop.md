@@ -51,6 +51,17 @@ questions are answered in words, as the model would answer them on its own.
   never twice in a row for nothing.
 - **Relative paths in a project's chat** are taken in the project's folder (`Policy.base`),
   not the home folder.
+- **The task plan** (`agent/plan.py`, `update_plan`): for work with several parts the
+  model keeps a checklist (pending / in_progress / done, one in progress), the whole list
+  each time, as Claude Code's TodoWrite. The app reads it leniently (synonyms, a list sent
+  as a string) and keeps it strictly; the plan is always the last update that went
+  through, read from the chat itself, so it needs no state of its own. It survives:
+  where the task is shortened the plan is said whole ("Your plan as it stood"), and a new
+  request in a chat whose plan has open steps starts with it (`PLAN_CARRIED`, a note of
+  kind `plan`), so "continue" goes on from the first open step. Ending with steps open is
+  pushed back to them (`plan_open`, again only after work since the last push, at most
+  `PUSH_LIMITS`); a model that only re-plans gets its third update in a row refused with
+  the plan's next step. The supervisor sees the plan: each step marked done is a claim.
 
 ## Who leads
 

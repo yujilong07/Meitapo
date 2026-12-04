@@ -73,6 +73,8 @@ class Task(BaseModel):
     reviewed: bool = False  # the supervisor reviewed the work on the way
     step: Step | None = None  # the tool call running now
     steps: int = 0  # tool calls made so far
+    plan_done: int = 0  # steps of the model's plan marked done (agent/plan.py); 0 of 0: no plan
+    plan_total: int = 0
     outcome: Outcome = ""
     created: float = Field(default_factory=_now)
     started: float | None = None

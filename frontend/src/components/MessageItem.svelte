@@ -8,7 +8,8 @@
   import { t, tf, tx } from "../lib/i18n";
   import { renderMarkdown } from "../lib/markdown";
   import { app, send } from "../lib/store.svelte";
-  import type { Message } from "../lib/types";
+  import type { Message, PlanStep, ToolCall } from "../lib/types";
+  import PlanList from "./PlanList.svelte";
   import SupervisorNote from "./SupervisorNote.svelte";
   import ToolCallCard from "./ToolCallCard.svelte";
 
@@ -39,6 +40,23 @@
     send(option).catch(() => (picked = false));
   }
   let copied = $state(false);
+
+  // A plan as the app kept it (the detail of an update_plan call that went through, or of a
+  // plan carried over from an earlier request); null when there is none to show.
+  function planOf(text: string | undefined): PlanStep[] | null {
+    try {
+      const steps = JSON.parse(text ?? "");
+      if (!Array.isArray(steps)) return null;
+      const known = ["pending", "in_progress", "done"];
+      const kept = steps
+        .filter((s) => s && typeof s.step === "string" && s.step.trim())
+        .map((s) => ({ step: s.step.trim(), status: known.includes(s.status) ? s.status : "pending" }));
+      return kept.length ? kept : null;
+    } catch {
+      return null;
+    }
+  }
+  const planCall = (call: ToolCall) => (call.name === "update_plan" && call.status === "done" ? planOf(call.detail?.plan) : null);
 
   const streaming = $derived(message.status === "streaming");
   const html = $derived(message.role === "assistant" ? renderMarkdown(message.content) : "");
@@ -115,6 +133,8 @@
   </div>
 {:else if message.role === "note" && message.kind === "supervisor"}
   <SupervisorNote {message} />
+{:else if message.role === "note" && message.kind === "plan" && planOf(message.detail?.plan)}
+  <div class="carried"><PlanList steps={planOf(message.detail?.plan) ?? []} caption={t("plan.carried")} /></div>
 {:else if message.role === "note" && message.kind === "checkpoint"}
   <div class="note">{t("message.checkpoint")}</div>
 {:else if message.role === "note"}
@@ -157,7 +177,8 @@
       {/if}
 
       {#each message.tool_calls as call (call.id)}
-        <ToolCallCard {call} />
+        {@const steps = planCall(call)}
+        {#if steps}<PlanList {steps} caption={t("plan.caption")} />{:else}<ToolCallCard {call} />{/if}
       {/each}
 
       {#if message.kind === "no_answer"}
@@ -233,6 +254,7 @@
 
   /* what the app says between messages: aligned with the text column */
   .note,
+  .carried,
   .diagnosis,
   .run-hint {
     margin: 0 0 14px 90px;

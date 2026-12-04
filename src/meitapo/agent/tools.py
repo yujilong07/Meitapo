@@ -21,7 +21,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from meitapo.agent import codecheck, facts, web
+from meitapo.agent import codecheck, facts, plan, web
 from meitapo.agent.changes import Change, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
@@ -124,7 +124,9 @@ CONTROL_SPECS = [
 # `answer` is no longer offered (words are the answer), but models still call it: from
 # habit, from older chats, or in their own format. It ends the task like words do.
 CONTROL_TOOLS = {spec["function"]["name"] for spec in CONTROL_SPECS} | {"answer"}
-STEP_SPECS = TOOL_SPECS + CONTROL_SPECS
+# update_plan keeps the task's checklist (agent/plan.py); app/chat.py handles it, as the
+# controls: it touches no file.
+STEP_SPECS = TOOL_SPECS + [plan.SPEC] + CONTROL_SPECS
 
 LANGUAGES = {
     "uk": "Ukrainian", "en": "English", "pl": "Polish", "de": "German", "fr": "French", "es": "Spanish",
@@ -165,6 +167,8 @@ def system_prompt(
         "something up on the internet, web_search, then read_page. To fix a "
         "failing test or command, run it, read the error, and fix the code it tests, not the test. "
         "The app asks the user to approve changes and commands, so just call the tool. "
+        "For a request with several parts, first call update_plan with its steps, then work through "
+        "them in order and mark each one done with update_plan as soon as it is done. "
         "When the task is done, or for a question you can answer now, reply in words (say what you "
         "did). Call ask_user when you need the user's decision or are stuck; build_project to create "
         "a new program from scratch. "
