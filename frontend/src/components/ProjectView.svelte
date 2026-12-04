@@ -43,7 +43,7 @@
   let deleting = $state<string | null>(null); // the feature asked "delete?" once
 
   function run(action: () => Promise<unknown>) {
-    action().catch((error) => notify((error as Error).message ?? String(error)));
+    action().catch((error) => notify(error));
   }
 
   async function add(begin: boolean) {
@@ -52,7 +52,7 @@
       await createFeature(project.id, title.trim(), details.trim(), begin);
       title = details = "";
     } catch (error) {
-      notify((error as Error).message ?? String(error));
+      notify(error);
     } finally {
       busy = false;
     }

@@ -13,11 +13,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from meitapo.errors import Refusal
+
 Mode = Literal["working", "branch", "commit"]
 MAX_NEW_FILE_BYTES = 200_000
 
 
-class SourceError(RuntimeError):
+class SourceError(Refusal):
     pass
 
 
@@ -36,7 +38,7 @@ def _git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,)) -> str:
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
         )  # fmt: skip
     except FileNotFoundError:
-        raise SourceError("git is not installed") from None
+        raise SourceError("git is not installed", "review.no_git") from None
     if result.returncode not in ok_codes:
         raise SourceError(result.stderr.strip() or f"git {args[0]} failed")
     return result.stdout
@@ -46,21 +48,21 @@ def repo_root(path: Path) -> Path:
     try:
         return Path(_git(path, "rev-parse", "--show-toplevel").strip()).resolve()
     except SourceError:
-        raise SourceError(f"{path} is not inside a git repository") from None
+        raise SourceError(f"{path} is not inside a git repository", "review.not_repo", path=path) from None
 
 
 def default_base(repo: Path) -> str:
     for name in ("main", "master"):
         if _git(repo, "rev-parse", "--verify", "--quiet", name, ok_codes=(0, 1)).strip():
             return name
-    raise SourceError("no main or master branch; name the base branch")
+    raise SourceError("no main or master branch; name the base branch", "review.no_base")
 
 
 def diff_text(repo: Path, target: Target) -> str:
     """The unified diff for the target, new untracked files included for 'working'."""
     if target.base and target.base.strip().startswith("-"):
         # git would read it as an option (`--output=FILE` writes a file).
-        raise SourceError(f"{target.base} is not a branch or commit")
+        raise SourceError(f"{target.base} is not a branch or commit", "review.bad_base", base=target.base)
     common = ("--no-color", "--no-ext-diff", "-M", "--unified=3")
     if target.mode == "commit":
         return _git(repo, "show", "--format=", *common, target.base or "HEAD")

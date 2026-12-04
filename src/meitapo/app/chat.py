@@ -56,6 +56,7 @@ from meitapo.app.events import EventBus
 from meitapo.app import projects as _projects
 from meitapo.app.projects import ProjectError, ProjectStore
 from meitapo.app.tasks import Step, Task, TaskStore
+from meitapo.errors import Refusal
 from meitapo.paths import data_dir
 
 DELTA_INTERVAL = 0.05  # batch streamed text into UI events at most 20 times a second
@@ -328,7 +329,7 @@ class Chat(BaseModel):
         }  # fmt: skip
 
 
-class ChatError(RuntimeError):
+class ChatError(Refusal):
     pass
 
 
@@ -361,10 +362,14 @@ def history(
     # Everything before the last checkpoint is sent short: earlier tasks clipped, and the
     # current task's steps before it one line each.
     checkpoint = max((i for i, m in enumerate(chat.messages) if m.kind == "checkpoint"), default=-1)
-    # The chat works on files (its finished tasks called tools): steps are facts worth stating.
-    works = any(m.tool_calls for m in chat.messages[:current])
+    # The chat works on files (a project's, or tools ran by the end of that task): steps are
+    # facts worth stating. Decided per task from the messages up to its end, so a finished
+    # task is sent the same way for good: the first tool call in a plain chat does not
+    # rewrite the tasks before it, and the prompt cache holds.
+    called = next((i for i, m in enumerate(chat.messages) if m.tool_calls), len(chat.messages))
     for begin, end in zip(starts, starts[1:]):
         task = chat.messages[begin:end]
+        works = bool(chat.project) or called < end
         out += _compact(task, language, short=begin < checkpoint, first=begin == starts[0], works=works)
     task = chat.messages[current:]
     cut = checkpoint - current if checkpoint > current else 0
@@ -624,7 +629,7 @@ class ChatService:
         try:
             return self._chats[chat_id]
         except KeyError:
-            raise ChatError(f"no chat {chat_id}") from None
+            raise ChatError(f"no chat {chat_id}", "chat.missing") from None
 
     def is_busy(self, chat_id: str) -> bool:
         """A request of this chat is running or waits its turn."""
@@ -665,9 +670,9 @@ class ChatService:
         starts, so a running task never sees a later request in its history."""
         text = text.strip()
         if not text:
-            raise ChatError("empty message")
+            raise ChatError("empty message", "chat.empty")
         if self._base_url() is None:
-            raise ChatError("the model is not ready yet")
+            raise ChatError("the model is not ready yet", "model.not_ready")
         chat = self.get(chat_id)
         task = self.tasks.add(chat_id, text, thinking)
         if not chat.title:
@@ -700,7 +705,7 @@ class ChatService:
         """Take a waiting task out of the queue, or stop it if it runs."""
         task = self.tasks.get(task_id)
         if task is None:
-            raise ChatError(f"no task {task_id}")
+            raise ChatError(f"no task {task_id}", "task.missing")
         if task.stage == "queued":
             self._end(task, "stopped")
         elif task.active:
@@ -797,16 +802,16 @@ class ChatService:
         not the whole home folder or disk). The folder may not exist yet: a new project
         is built into it."""
         if not folder.strip():
-            raise ProjectError("name the project's folder")
+            raise ProjectError("name the project's folder", "project.no_folder")
         try:
             real = self._policy().locate(folder) if self._policy else Path(folder).expanduser().resolve()
         except PathError as exc:
             raise ProjectError(str(exc)) from None
         home = (self._policy().home if self._policy else Path.home()).resolve()
         if real in (home, Path(real.anchor)):
-            raise ProjectError("a project is one folder, not the whole home folder or disk")
+            raise ProjectError("a project is one folder, not the whole home folder or disk", "project.too_wide")
         if real.exists() and not real.is_dir():
-            raise ProjectError(f"{folder} is a file, not a folder")
+            raise ProjectError(f"{folder} is a file, not a folder", "project.is_file", folder=folder)
         project = self.projects.add(name, real)
         self._publish_projects()
         return project
@@ -913,7 +918,7 @@ class ChatService:
         """The user's answer to a request: folder access, a file change, a command."""
         future = self._approvals.get(call_id)
         if future is None or future.done():
-            raise ChatError("this is not waiting for a decision")
+            raise ChatError("this is not waiting for a decision", "decision.not_waiting")
         future.set_result(decision)
 
     def undo(self, chat_id: str, change_id: str) -> None:

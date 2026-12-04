@@ -15,12 +15,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from meitapo.errors import Refusal
 from meitapo.paths import data_dir
 
 Status = Literal["pending", "applied", "rejected", "undone"]
 
 
-class ChangeError(RuntimeError):
+class ChangeError(Refusal):
     pass
 
 
@@ -115,7 +116,10 @@ class ChangeLog:
         if _read(path) != change.before:
             change.status = "rejected"
             self.save(change)
-            raise ChangeError(f"{change.shown_path} changed after the proposal was made; nothing was written")
+            raise ChangeError(
+                f"{change.shown_path} changed after the proposal was made; nothing was written",
+                "change.stale", path=change.shown_path,
+            )
         _write(path, change.after)
         change.status = "applied"
         return self.save(change)

@@ -1,6 +1,7 @@
 // The app's state, kept in sync with the core through events.
 
-import { api, connectEvents, initialChat, post } from "./api";
+import { ApiError, api, connectEvents, initialChat, post } from "./api";
+import { refusalText } from "./i18n";
 import type {
   AppEvent,
   Chat,
@@ -55,7 +56,15 @@ export const app: AppState = $state({
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
-export function notify(message: string): void {
+/** Say something went wrong: an error from the core in the user's language (by its code),
+ * any other in its own words. */
+export function notify(error: unknown): void {
+  const message =
+    error instanceof ApiError
+      ? refusalText(error.code, error.params, error.message)
+      : error instanceof Error
+        ? error.message
+        : String(error);
   app.notice = message;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => (app.notice = null), 6000);
@@ -137,7 +146,7 @@ export function start(): () => void {
     handle,
     () => {
       app.connected = true;
-      refresh().catch((error) => notify(String(error)));
+      refresh().catch((error) => notify(error));
     },
     () => (app.connected = false),
   );

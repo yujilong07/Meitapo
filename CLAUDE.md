@@ -52,7 +52,9 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
   from constants tuned on one of them.
 
 ## Conventions
-- Python ≥ 3.11, src layout, pydantic v2 models (`frozen=True, extra="forbid"`) for data.
+- Python ≥ 3.11, src layout, pydantic v2 models (`frozen=True, extra="forbid"`) for values;
+  the state the app works on (chats, tasks, reviews) is mutable (decision 40).
+- An error the user sees is a `Refusal` with a code the interface translates (decision 39).
 - Logic is pure and I/O lives at the edges: probes split into a runner (touches
   the OS) and a parser (text → data); the planner takes a profile and returns a plan.
 - Probes never raise. A failed probe means "unknown" plus a `Note`.

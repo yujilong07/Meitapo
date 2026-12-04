@@ -96,7 +96,7 @@
   }
 
   function run(action: () => Promise<unknown>) {
-    action().catch((error) => notify((error as Error).message ?? String(error)));
+    action().catch((error) => notify(error));
   }
 
   // -- folders and the search key ------------------------------------------------
@@ -129,7 +129,7 @@
 
   // Applied at once; kept by the core (a failure to keep it is said, not hidden).
   function setLook<K extends keyof Appearance>(key: K, value: Appearance[K]): void {
-    saveLook(key, value).catch((error) => notify((error as Error).message ?? String(error)));
+    saveLook(key, value).catch((error) => notify(error));
   }
 
   function setLanguage(language: Language) {
@@ -137,7 +137,7 @@
     // Every text is picked once, at start: reload once the core has kept the choice.
     saveLook("language", language)
       .then(() => location.reload())
-      .catch((error) => notify((error as Error).message ?? String(error)));
+      .catch((error) => notify(error));
   }
 
   function keydown(event: KeyboardEvent) {

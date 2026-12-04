@@ -24,6 +24,9 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    // What the core refused, as a stable code the interface has words for (meitapo/errors.py).
+    readonly code: string = "",
+    readonly params: Record<string, string> = {},
   ) {
     super(message);
   }
@@ -36,12 +39,17 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
   });
   if (!response.ok) {
     let detail = response.statusText;
+    let code = "";
+    let params: Record<string, string> = {};
     try {
-      detail = (await response.json()).detail ?? detail;
+      const body = await response.json();
+      detail = typeof body.detail === "string" ? body.detail : detail;
+      code = typeof body.code === "string" ? body.code : "";
+      params = body.params && typeof body.params === "object" ? body.params : {};
     } catch {
       /* not JSON */
     }
-    throw new ApiError(detail, response.status);
+    throw new ApiError(detail, response.status, code, params);
   }
   return (await response.json()) as T;
 }

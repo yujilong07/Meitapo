@@ -47,6 +47,7 @@ from meitapo.engines.llamacpp import (
 )
 from meitapo.engines.trial import BuildSpeed, BuildTrial, CudaOffer, TrialStore, can_try_cuda, current_speed, fastest
 from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, killed_for_memory, server_command
+from meitapo.errors import Refusal
 from meitapo.hardware import HardwareProfile, detect
 from meitapo.hardware.types import Backend, GiB, Note
 from meitapo.models.hub import find_quant, list_quants
@@ -163,7 +164,7 @@ class KnownError(RuntimeError):
         self.code = code
 
 
-class RuntimeBusy(RuntimeError):
+class RuntimeBusy(Refusal):
     """A download or model load is already in progress."""
 
 
@@ -269,7 +270,7 @@ class ModelRuntime:
 
     def _spawn(self, target: Callable[..., None], *args: object) -> None:
         if not self._busy.acquire(blocking=False):
-            raise RuntimeBusy("the model is already being prepared")
+            raise RuntimeBusy("the model is already being prepared", "model.busy")
 
         def run() -> None:
             try:

@@ -907,3 +907,43 @@ def test_settings_are_created_private_and_updated_as_one_step(tmp_path: Path):
     for t in threads:
         t.join()
     assert sorted(load_settings(path).instructions) == sorted("".join(str(n) for n in range(20)))  # none lost
+
+
+def test_a_refusal_carries_its_code_for_the_interface(tmp_path: Path):
+    """The core sends data, not English sentences: a refused request names a code (and
+    its values) the interface has words for; the English text stays the fallback."""
+    app, _ = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        chat = client.post("/api/chats", headers=headers).json()
+        sent = client.post(f"/api/chats/{chat['id']}/messages", headers=headers, json={"text": "привіт"})
+        assert sent.status_code == 409
+        assert sent.json() == {"detail": "the model is not ready yet", "code": "model.not_ready", "params": {}}
+        missing = str(tmp_path / "nope")
+        shared = client.put("/api/workspaces", headers=headers, json={"workspaces": [{"path": missing, "access": "read"}]})
+        assert shared.json()["code"] == "folder.not_folder" and shared.json()["params"] == {"path": missing}
+        assert "code" not in client.get("/api/nothing-here", headers=headers).json()  # a plain 404
+
+
+def test_every_refusal_code_has_words_in_both_languages():
+    """A code the core raises with no words in the interface would show English text."""
+    import ast
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    codes = set()
+    for path in (root / "src" / "meitapo").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+            at = 2 if name == "_refuse" else 1 if name.endswith(("Error", "Busy", "Refusal")) else None
+            if at is not None and len(node.args) > at and isinstance(node.args[at], ast.Constant):
+                codes.add(node.args[at].value)
+    assert {"model.not_ready", "change.stale", "folder.not_folder"} <= codes
+    text = (root / "frontend" / "src" / "lib" / "i18n.ts").read_text(encoding="utf-8")
+    uk, en = text.split("\nconst en", 1) if "\nconst en" in text else (text, text)
+    for code in sorted(codes):
+        key = f'"refusal.{code}"'
+        assert key in uk and key in en, code
+    assert re.search(r'"refusal\.change\.stale": "[^"]*\{path\}', en)

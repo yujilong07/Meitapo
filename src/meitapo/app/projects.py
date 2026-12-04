@@ -20,6 +20,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from meitapo.errors import Refusal
+
 NAME_LENGTH = 80
 TITLE_LENGTH = 120
 DETAILS_LENGTH = 4000
@@ -33,7 +35,7 @@ def _id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-class ProjectError(ValueError):
+class ProjectError(Refusal, ValueError):
     """A request the store refuses (shown to the user as is)."""
 
 
@@ -81,7 +83,7 @@ class ProjectStore:
     def get(self, project_id: str) -> Project:
         project = next((p for p in self.projects if p.id == project_id), None)
         if project is None:
-            raise ProjectError(f"no project {project_id}")
+            raise ProjectError(f"no project {project_id}", "project.missing")
         return project
 
     def find_feature(self, feature_id: str) -> tuple[Project, Feature]:
@@ -89,12 +91,12 @@ class ProjectStore:
             feature = project.feature(feature_id)
             if feature is not None:
                 return project, feature
-        raise ProjectError(f"no feature {feature_id}")
+        raise ProjectError(f"no feature {feature_id}", "feature.missing")
 
     def add(self, name: str, folder: Path) -> Project:
         """`folder` is already checked by the caller (allowed, inside home, not home)."""
         if any(Path(p.path) == folder for p in self.projects):
-            raise ProjectError(f"there is a project for {folder} already")
+            raise ProjectError(f"there is a project for {folder} already", "project.exists", folder=folder)
         name = _line(name, NAME_LENGTH) or folder.name
         project = Project(name=name, path=str(folder))
         self.projects.append(project)
@@ -117,7 +119,7 @@ class ProjectStore:
         project = self.get(project_id)
         title = _line(title, TITLE_LENGTH)
         if not title:
-            raise ProjectError("a feature needs a title")
+            raise ProjectError("a feature needs a title", "feature.no_title")
         feature = Feature(title=title, details=details.strip()[:DETAILS_LENGTH], chat_id=chat_id)
         project.features.append(feature)
         self.save()

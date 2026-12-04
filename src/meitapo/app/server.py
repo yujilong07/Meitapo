@@ -21,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meitapo import __version__
 from meitapo.agent.instructions import USER_LENGTH
@@ -31,6 +32,7 @@ from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
+from meitapo.errors import Refusal
 from meitapo.planner import SpeedPreference
 from meitapo.settings import Appearance, Settings, load_settings, update_settings
 
@@ -124,6 +126,13 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def _refuse(status: int, message: str, code: str, **params: object) -> HTTPException:
+    """An HTTP error whose cause is a Refusal: answered with its code (see `refused`)."""
+    error = HTTPException(status, message)
+    error.__cause__ = Refusal(message, code, **params)
+    return error
+
+
 def create_app(ctx: AppContext) -> FastAPI:
     allowed_hosts = {f"127.0.0.1:{ctx.port}", f"localhost:{ctx.port}"}
     allowed_origins = {f"http://{h}" for h in allowed_hosts}
@@ -134,6 +143,18 @@ def create_app(ctx: AppContext) -> FastAPI:
         yield
 
     app = FastAPI(title="Meitapo", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def refused(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        """An error as FastAPI answers it, plus the code and values the interface needs to
+        say it in the user's language, when the cause is a Refusal (meitapo/errors.py)."""
+        body: dict = {"detail": exc.detail}
+        cause = exc.__cause__
+        while cause is not None and not (isinstance(cause, Refusal) and cause.code):
+            cause = cause.__cause__  # a ChatError raised from a ChangeError: the change's code
+        if isinstance(cause, Refusal):
+            body |= {"code": cause.code, "params": cause.params}
+        return JSONResponse(body, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -188,7 +209,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         """The window's own folder dialog; waits until the user chooses or cancels (a
         plain `def`: it runs in a worker thread, the server goes on meanwhile)."""
         if ctx.pick_folder is None:
-            raise HTTPException(404, "no window to show a folder dialog in")
+            raise _refuse(404, "no window to show a folder dialog in", "folder.no_dialog")
         return {"path": ctx.pick_folder(req.start)}
 
     @app.put("/api/workspaces")
@@ -197,9 +218,9 @@ def create_app(ctx: AppContext) -> FastAPI:
         for ws in req.workspaces:
             path = Path(ws.path).expanduser()
             if not path.is_absolute() or not path.is_dir():
-                raise HTTPException(400, f"not a folder: {ws.path}")
+                raise _refuse(400, f"not a folder: {ws.path}", "folder.not_folder", path=ws.path)
             if path.resolve() == Path.home().resolve() or path.resolve() == Path("/"):
-                raise HTTPException(400, "share a specific folder, not the whole home folder or disk")
+                raise _refuse(400, "share a specific folder, not the whole home folder or disk", "folder.too_wide")
             checked.append(Workspace(path=str(path.resolve()), access=ws.access))
         settings = update_settings(
             lambda current: current.model_copy(update={"workspaces": tuple(checked)}), ctx.settings_path
@@ -230,7 +251,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         """Plan and launch the model again, so changed settings apply. Never under a task:
         restarting would cut its answer off."""
         if any(task.active for task in ctx.chats.tasks.tasks):
-            raise HTTPException(409, "a task is running or queued; restart when it is done")
+            raise _refuse(409, "a task is running or queued; restart when it is done", "model.restart_busy")
         try:
             ctx.runtime.start()
         except RuntimeBusy as exc:
@@ -369,7 +390,7 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     def reviews() -> ReviewService:
         if ctx.reviews is None:
-            raise HTTPException(404, "code review is not available")
+            raise _refuse(404, "code review is not available", "review.unavailable")
         return ctx.reviews
 
     @app.post("/api/reviews")

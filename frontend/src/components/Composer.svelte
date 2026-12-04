@@ -51,7 +51,7 @@
       await send(value);
     } catch (error) {
       text = value;
-      notify((error as Error).message ?? String(error));
+      notify(error);
     }
   }
 
@@ -79,7 +79,7 @@
         class="toggle"
         class:on={thinking}
         title={thinking ? t("composer.thinking.on") : t("composer.thinking.off")}
-        onclick={() => setThinking(!thinking).catch((e) => notify(String(e)))}
+        onclick={() => setThinking(!thinking).catch((e) => notify(e))}
       >
         <Brain size={15} />
         {t("composer.thinking")}

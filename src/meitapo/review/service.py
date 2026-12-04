@@ -202,7 +202,7 @@ class ReviewService:
     def read(self, folder: str, target: Target) -> tuple[Path, list]:
         """The repository and its changed files; no state is touched (safe in a thread)."""
         if self._base_url() is None:
-            raise SourceError("the model is not ready yet")
+            raise SourceError("the model is not ready yet", "model.not_ready")
         policy = self._policy()
         try:
             repo = repo_root(policy.locate(folder))
@@ -210,7 +210,7 @@ class ReviewService:
             raise SourceError(str(exc)) from exc
         files = parse_diff(diff_text(repo, target))
         if not files:
-            raise SourceError("there are no changes to review")
+            raise SourceError("there are no changes to review", "review.no_changes")
         return repo, files
 
     def begin(self, repo: Path, target: Target, files: list) -> Review:

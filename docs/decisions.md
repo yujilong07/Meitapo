@@ -633,7 +633,10 @@ In a chat that works on files, a finished task's last words now go into its fact
 quote ("The reply that ended it, quoted (only the steps above were done)"), as Claude
 Code's compaction sends the past as a summary, not as the model's turns; in the current
 task, words that announced work and did none are left out. A plain chat (no tools) keeps
-its answers as the model's turns: there they are the conversation.
+its answers as the model's turns: there they are the conversation. Which of the two a
+task gets is decided from the messages up to its end (a project's chat, or a tool called
+by then), so a finished task is sent the same way for good: a plain chat that starts
+working on files keeps the form of its earlier tasks, and the prompt cache holds.
 
 Measured on Gemma 4 12B with the real DeskFlow history, four samples each: at the start
 of "продовжи там де зупинився" the old history gave a tool call in 1 of 4 replies, the
@@ -643,3 +646,35 @@ Rejected: past steps as real tool calls with their arguments cut (the model woul
 calls with no content); dropping the last words (a question about an earlier answer
 would lose it); matching narration phrases (they change with the language and the model).
 
+
+## 39. A refusal names a code; the interface says it (2026-12-04)
+
+The review found the core's refusals ("the model is not ready yet", "there is a
+project for … already") shown to the user in English, though CLAUDE.md says the core
+sends data, not English sentences, for anything the interface shows. Each was a
+`str(exc)` passed through the server to a toast.
+
+An error the user can see is a `Refusal` (`meitapo/errors.py`): a stable `code`, the
+values its text needs (`params`), and the English message as `str(exc)` for the log, the
+command line and the fallback. ChatError, ProjectError, SourceError, ChangeError and
+RuntimeBusy are refusals. The server's error handler adds `code` and `params` to the
+answer when a refusal is the cause (walking the chain, so a ChatError raised from a
+ChangeError keeps the change's code); `notify` in the interface says `refusal.<code>`
+in the user's language, or the English text for a code it has no words for. A test reads
+every code the core raises and checks both languages have words for it.
+
+Rejected: translating the English messages in the interface (they change with the
+wording and carry values); a code on every HTTPException call site (thirty places to
+keep in step, where the error itself already knows what it is).
+
+## 40. Values are frozen; the state the app works on is not (2026-12-04)
+
+CLAUDE.md asks for pydantic models with `frozen=True, extra="forbid"`. That holds for
+values: hardware profiles, plans, catalog entries, notes; they are built once and never
+changed. Settings are replaced whole (`update_settings`, a copy per change) and read with
+`extra="ignore"`, as stored state is (below). The state the app changes as
+work goes on (Chat, Message, ToolCall, Task, Review, Change, Project) is mutable on
+purpose: a step updates the message it streams into and the task it belongs to many
+times a second, and a copy per change would cost time and break the identity the loop
+relies on (the answer it appends to is the one in the chat). Stored state also keeps the
+default `extra="ignore"`, so a file written by a newer or older Meitapo still loads.

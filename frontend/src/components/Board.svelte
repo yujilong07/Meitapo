@@ -86,7 +86,7 @@
   });
 
   function run(action: () => Promise<unknown>) {
-    action().catch((error) => notify((error as Error).message ?? String(error)));
+    action().catch((error) => notify(error));
   }
 
   function open(task: Task) {

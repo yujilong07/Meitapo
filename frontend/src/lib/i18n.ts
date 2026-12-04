@@ -145,6 +145,30 @@ const uk = {
   "note.engine.build_sees_no_gpu": "Перша спроба не змогла використати відеокарту, тому встановлено іншу збірку, яка її бачить.",
   "note.engine.vulkan_without_cuda": "Відеокарта NVIDIA працює через Vulkan: CUDA на цьому комп'ютері не встановлена. Vulkan потребує лише драйвера; чи буде CUDA швидшою, Meitapo перевірить вимірюванням.",
   "note.engine.build_unavailable": "Однієї зі збірок llama.cpp для цього комп'ютера немає, тому взято наступну.",
+  "refusal.model.not_ready": "Модель ще не готова.",
+  "refusal.model.busy": "Модель уже готується.",
+  "refusal.model.restart_busy": "Задача виконується або чекає в черзі: перезапустіть, коли вона завершиться.",
+  "refusal.chat.empty": "Порожнє повідомлення.",
+  "refusal.chat.missing": "Цього чату вже немає.",
+  "refusal.task.missing": "Цієї задачі вже немає.",
+  "refusal.decision.not_waiting": "Це вже не чекає на рішення.",
+  "refusal.change.stale": "{path} змінився після того, як зміну запропонували; нічого не записано.",
+  "refusal.project.missing": "Цього проєкту вже немає.",
+  "refusal.project.exists": "Для {folder} проєкт уже є.",
+  "refusal.project.no_folder": "Вкажіть теку проєкту.",
+  "refusal.project.too_wide": "Проєкт — це одна тека, не вся домашня тека чи диск.",
+  "refusal.project.is_file": "{folder} — це файл, а не тека.",
+  "refusal.feature.missing": "Цієї фічі вже немає.",
+  "refusal.feature.no_title": "Фічі потрібна назва.",
+  "refusal.folder.no_dialog": "Немає вікна, щоб показати вибір теки.",
+  "refusal.folder.not_folder": "Це не тека: {path}",
+  "refusal.folder.too_wide": "Відкрийте доступ до конкретної теки, а не до всієї домашньої теки чи диска.",
+  "refusal.review.unavailable": "Рев'ю коду недоступне.",
+  "refusal.review.no_changes": "Немає змін для рев'ю.",
+  "refusal.review.not_repo": "{path} не в git-репозиторії.",
+  "refusal.review.no_base": "Немає гілки main чи master: вкажіть базову гілку.",
+  "refusal.review.bad_base": "{base} — не гілка і не коміт.",
+  "refusal.review.no_git": "Git не встановлено.",
   "runtime.error.model.out_of_memory": "Система зупинила модель: закінчилася оперативна пам'ять. Тепер на цьому комп'ютері більше пам'яті лишатиметься вільною для інших програм. Запустіть модель знову: вона може отримати коротший контекст або меншу модель.",
   "setup.close": "Закрити",
   "substitute.running": "{wanted} зараз не вміщується в пам'ять (потрібно {needed}, вільно {free}), тому працює {running}. Ваш вибір збережено: коли пам'яті вистачить, Meitapo запустить {wanted}. Закрийте частину програм і натисніть «Перевірити знову» або оберіть іншу модель нижче.",
@@ -586,6 +610,30 @@ const en: Record<Key, string> = {
   "note.engine.build_sees_no_gpu": "The first build could not use the GPU, so another build that can see it was installed.",
   "note.engine.vulkan_without_cuda": "The NVIDIA GPU runs through Vulkan: CUDA is not installed on this computer. Vulkan needs only the driver; whether CUDA would be faster, Meitapo will measure.",
   "note.engine.build_unavailable": "One llama.cpp build is not available for this computer, so the next one was used.",
+  "refusal.model.not_ready": "The model is not ready yet.",
+  "refusal.model.busy": "The model is already being prepared.",
+  "refusal.model.restart_busy": "A task is running or queued: restart when it is done.",
+  "refusal.chat.empty": "Empty message.",
+  "refusal.chat.missing": "This chat no longer exists.",
+  "refusal.task.missing": "This task no longer exists.",
+  "refusal.decision.not_waiting": "This is no longer waiting for a decision.",
+  "refusal.change.stale": "{path} changed after the change was proposed; nothing was written.",
+  "refusal.project.missing": "This project no longer exists.",
+  "refusal.project.exists": "There is a project for {folder} already.",
+  "refusal.project.no_folder": "Name the project's folder.",
+  "refusal.project.too_wide": "A project is one folder, not the whole home folder or disk.",
+  "refusal.project.is_file": "{folder} is a file, not a folder.",
+  "refusal.feature.missing": "This feature no longer exists.",
+  "refusal.feature.no_title": "A feature needs a title.",
+  "refusal.folder.no_dialog": "There is no window to show a folder dialog in.",
+  "refusal.folder.not_folder": "Not a folder: {path}",
+  "refusal.folder.too_wide": "Share a specific folder, not the whole home folder or disk.",
+  "refusal.review.unavailable": "Code review is not available.",
+  "refusal.review.no_changes": "There are no changes to review.",
+  "refusal.review.not_repo": "{path} is not inside a git repository.",
+  "refusal.review.no_base": "No main or master branch: name the base branch.",
+  "refusal.review.bad_base": "{base} is not a branch or commit.",
+  "refusal.review.no_git": "Git is not installed.",
   "runtime.error.model.out_of_memory": "The system stopped the model: memory ran out. From now on more memory stays free for other programs on this computer. Start the model again: it may get a shorter context or a smaller model.",
   "setup.close": "Close",
   "substitute.running": "{wanted} does not fit in memory right now (needs {needed}, free: {free}), so {running} runs. Your choice is kept: Meitapo starts {wanted} once there is room. Close some programs and press “Check again”, or pick another model below.",
@@ -895,6 +943,13 @@ export function t(key: Key): string {
 export function noteText(note: { code: string; message: string }): string {
   const key = `note.${note.code}` as Key;
   return key in table ? table[key] : note.message;
+}
+
+/** What the core refused (a code from meitapo/errors.py), in words; its English text
+ * where the interface has no words for the code. */
+export function refusalText(code: string, params: Record<string, string>, fallback: string): string {
+  const key = `refusal.${code}`;
+  return code && key in table ? tf(key, params) : fallback;
 }
 
 /** A known runtime error, in words; null for one the interface has no words for. */

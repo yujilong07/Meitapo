@@ -33,7 +33,7 @@
   const choice = $derived(app.runtime?.choices.find((c) => c.id === app.settings?.main_model?.id));
 
   function run(action: () => Promise<void>) {
-    action().catch((error) => notify(error.message ?? String(error)));
+    action().catch((error) => notify(error));
   }
 </script>
 

@@ -85,7 +85,7 @@
     try {
       await tryCuda();
     } catch (error) {
-      notify((error as Error).message ?? String(error));
+      notify(error);
     }
   }
 
@@ -95,7 +95,7 @@
       await chooseModel(selected.id, selected.quant);
       if (dismissible) onClose();
     } catch (error) {
-      notify((error as Error).message ?? String(error));
+      notify(error);
     }
   }
 </script>
@@ -140,7 +140,7 @@
         {:else}
           <pre>{runtime.error}</pre>
         {/if}
-        <button class="btn ghost" onclick={() => retry().catch((e) => notify(String(e)))}>
+        <button class="btn ghost" onclick={() => retry().catch((e) => notify(e))}>
           <RotateCw size={15} />
           {t("setup.retry")}
         </button>
@@ -150,7 +150,7 @@
         <div class="substitute">
           <CircleAlert size={16} />
           <span>{substituteText}</span>
-          <button class="btn ghost" onclick={() => retry().catch((e) => notify(String(e)))}>
+          <button class="btn ghost" onclick={() => retry().catch((e) => notify(e))}>
             <RotateCw size={15} />
             {t("substitute.retry")}
           </button>

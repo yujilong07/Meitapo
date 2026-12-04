@@ -9,7 +9,7 @@
   let busy = $state(false);
 
   async function pick() {
-    const chosen = await pickFolder(folder).catch((error) => (notify(error.message ?? String(error)), null));
+    const chosen = await pickFolder(folder).catch((error) => (notify(error), null));
     if (chosen) folder = chosen;
   }
 
@@ -18,7 +18,7 @@
     try {
       await createProject(folder.trim(), name.trim());
     } catch (error) {
-      notify((error as Error).message ?? String(error));
+      notify(error);
     } finally {
       busy = false;
     }

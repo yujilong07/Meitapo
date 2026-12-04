@@ -30,7 +30,7 @@
     try {
       await action();
     } catch (error) {
-      notify((error as Error).message ?? String(error));
+      notify(error);
     } finally {
       busy = null;
     }

@@ -40,7 +40,7 @@
   }
 
   function suggest(text: string) {
-    send(text).catch((error) => notify(error.message ?? String(error)));
+    send(text).catch((error) => notify(error));
   }
 </script>
 
@@ -56,7 +56,7 @@
           {@const feature = place.feature}
           {#if feature.details}<blockquote class="details">{feature.details}</blockquote>{/if}
           <button class="btn primary start" disabled={!ready}
-            onclick={() => startFeature(feature).catch((error) => notify(error.message ?? String(error)))}>
+            onclick={() => startFeature(feature).catch((error) => notify(error))}>
             <Play size={14} /> {t("feature.start")}
           </button>
         {/if}
@@ -87,7 +87,7 @@
             <div class="text">{task.request}</div>
             <div class="state">
               <span class="cap">#{task.number} · {t("task.queued")}</span>
-              <button class="icon-btn" title={t("task.cancel")} onclick={() => cancelTask(task.id).catch((e) => notify(String(e)))}>
+              <button class="icon-btn" title={t("task.cancel")} onclick={() => cancelTask(task.id).catch((e) => notify(e))}>
                 <X size={13} />
               </button>
             </div>

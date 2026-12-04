@@ -32,7 +32,7 @@
 
   {#if wants.length}
     <span class="sep"></span>
-    <button class="item wants" onclick={() => openTask(wants[0].id).catch((e) => notify(String(e)))}>
+    <button class="item wants" onclick={() => openTask(wants[0].id).catch((e) => notify(e))}>
       {tf("status.wants", { n: String(wants.length) })}
     </button>
   {/if}

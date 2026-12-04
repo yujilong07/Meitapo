@@ -13,7 +13,7 @@
   const modes: ReviewMode[] = ["working", "branch", "commit"];
 
   async function pick() {
-    const chosen = await pickFolder(folder).catch((error) => (notify(error.message ?? String(error)), null));
+    const chosen = await pickFolder(folder).catch((error) => (notify(error), null));
     if (chosen) folder = chosen;
   }
 
@@ -22,7 +22,7 @@
     try {
       await startReview(folder, mode, mode === "working" ? "" : base);
     } catch (error) {
-      notify((error as Error).message ?? String(error));
+      notify(error);
     } finally {
       busy = false;
     }
