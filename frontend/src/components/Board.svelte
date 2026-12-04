@@ -202,7 +202,9 @@
                 <div class="n">0{k + 1} {tx(`board.col.${stage}`)}</div>
                 <div class="d">
                   {(stage === "checking" || stage === "supervisor") && mark === "skip"
-                    ? tx(`board.stage.${stage}.skipped`)
+                    ? ["error", "stopped", "interrupted"].includes(selected.outcome)
+                      ? t("board.stage.not_reached")
+                      : tx(`board.stage.${stage}.skipped`)
                     : tx(`board.stage.${stage}.d`)}
                 </div>
               </div>

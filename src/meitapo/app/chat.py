@@ -72,11 +72,23 @@ SHORTEN_AT = 0.7
 # what stays whole is itself large, shortening again at every step gains nothing and makes
 # the server read the whole prompt again each time (DeskFlow: a checkpoint per step).
 SHORTEN_GAIN = 0.2
+# Past this share a checkpoint goes in whatever was gained: the next reply needs room (a
+# file written whole), or it is cut at the end of the context.
+SHORTEN_ALWAYS = 0.85
 KEEP_WHOLE = 2  # latest messages of the task kept whole when it is shortened (the rest: a line each)
 # Behind a checkpoint, an earlier task's request and last words are clipped to these. The
 # chat's first request stays whole: it usually sets the work (a spec).
 EARLIER_REQUEST = 1500
 NO_STEPS = "[Meitapo] No tool was called for that request: nothing was written or run."
+# A finished task whose last reply announced more work and called no tool: its words are
+# not sent back (they read as work done), this is.
+ANNOUNCED = "[Meitapo] The last reply for that request announced more work and called no tool: that work was not done."
+# A call cut off at the end of the context: its arguments are incomplete, so it is not run.
+CUT_CALL = (
+    "Not run: your reply reached the end of the context before this call was complete, so nothing was done. "
+    "A long file is better written as several smaller files."
+)
+CUT_ROOM = " The earlier steps are shortened now, to make room."  # said only when they were
 EARLIER_WORDS = 1200
 SHORTENED = (
     "[Meitapo] Note from the app: the earlier steps of this task are shortened to one line each to fit your "
@@ -338,7 +350,8 @@ def history(
         finished = [c for c in m.tool_calls if c.status != "running"]
         if finished:
             entry["tool_calls"] = [
-                {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}} for c in finished
+                {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": _sendable(c.arguments)}}
+                for c in finished
             ]
         out.append(entry)
         out += [{"role": "tool", "tool_call_id": c.id, "content": c.output} for c in finished]
@@ -381,11 +394,27 @@ def _compact(
         out.append({"role": "user", "content": " ".join(part for part in (line, hint) if part)})
     elif works:
         out.append({"role": "user", "content": NO_STEPS})
-    words = next((m.content.strip() for m in reversed(task[1:]) if m.role == "assistant" and not m.repeat
-                  and m.content.strip()), "")  # fmt: skip
+    last = next((m for m in reversed(task[1:]) if m.role == "assistant" and not m.repeat and m.content.strip()), None)
+    if last is not None and last.detail.get("announced"):
+        out.append({"role": "user", "content": ANNOUNCED})
+        return out
+    words = last.content.strip() if last is not None else ""
     if words:
         out.append({"role": "assistant", "content": _clip(words, EARLIER_WORDS) if short else words})
     return out
+
+
+def _sendable(arguments: str) -> str:
+    """A call's arguments as the server can read them back. A call cut off at the end of
+    the context has broken JSON, and llama-server answers a history holding it with HTTP
+    500; it is sent as its path alone (or nothing), its result saying why it was not run."""
+    try:
+        if isinstance(json.loads(arguments or "{}"), dict):
+            return arguments or "{}"
+    except ValueError:
+        pass
+    found = re.search(r'"path"\s*:\s*"([^"\\]*)"', arguments or "")
+    return json.dumps({"path": found.group(1)} if found else {}, ensure_ascii=False)
 
 
 def _written(calls: list[ToolCall]) -> list[str]:
@@ -957,6 +986,8 @@ class ChatService:
                     # First whether the words end the work at all: "Continuing." with no call
                     # has stopped, and is sent back before anything is checked.
                     reply = None if final else await self._reply_of(chat, answer, request)
+                    if reply is not None and reply.goes_on:
+                        answer.detail = {**answer.detail, "announced": "1"}  # said work, did none (see _compact)
                     if reply is not None and reply.goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
                         pushed["goes_on"] = pushed.get("goes_on", 0) + 1
                         self._add_note(chat, answer, Message(
@@ -1030,7 +1061,16 @@ class ChatService:
                             continue
                     self._mark_question(chat, answer, reply)
                     return
+                cut_off, cut_note = False, CUT_CALL
                 for call in answer.tool_calls:
+                    if answer.kind == "cut" and answer.detail.get("reason") == "length" and not _parses(call.arguments):
+                        # Its arguments end where the context ended: running it would only
+                        # say "unterminated string", and the model would not know why.
+                        if not cut_off:  # the room the next reply needs
+                            cut_note = CUT_CALL + (CUT_ROOM if self._shorten_if_full(chat, force=True) else "")
+                        self._finish(chat, answer, call, "error", cut_note)
+                        failures, last_failed, last_error, cut_off = failures + 1, True, cut_note, True
+                        continue
                     key = f"{call.name}:{_normalized(call.arguments)}"
                     if key in done:
                         earlier = done[key]
@@ -1105,9 +1145,13 @@ class ChatService:
             return False
         start = starts[-1]
         prior = max((i for i in range(end) if messages[i].kind == "checkpoint"), default=-1)
-        if not force and prior >= 0:
+        now = measured[-1].stats.context_used if measured else 0
+        if not force and prior >= 0 and start <= prior + 1 and now < SHORTEN_ALWAYS * context:
+            # A checkpoint of this task already (in it, or put right before its request): one
+            # more only once enough was added since, measured after that one; an earlier
+            # task's sizes say nothing of this one.
             since = next((m for m in messages[prior:end] if m.role == "assistant" and m.stats), None)
-            if since is not None and measured[-1].stats.context_used - since.stats.context_used < SHORTEN_GAIN * context:
+            if since is not None and now - since.stats.context_used < SHORTEN_GAIN * context:
                 return False  # little added since the last one: shortening again gains nothing
         at = end - KEEP_WHOLE
         if at <= max(prior, start) + 1:
@@ -2177,6 +2221,14 @@ def _read_text(path: Path) -> str | None:
 def _language_code(language: str | None) -> str:
     """"Ukrainian" -> "uk" (for Wikipedia in the user's language); English otherwise."""
     return next((code for code, name in LANGUAGES.items() if name == language), "en")
+
+
+def _parses(arguments: str) -> bool:
+    try:
+        json.loads(arguments or "{}")
+    except ValueError:
+        return False
+    return True
 
 
 def _too_long(status: int, body: str) -> bool:

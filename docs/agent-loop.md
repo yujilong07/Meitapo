@@ -133,12 +133,17 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   words). A new checkpoint only once `SHORTEN_GAIN` of the context was added since the
   last one, so the cache is rebuilt now and then, not at every step.
 - **A prompt the server refuses as too long** (a big write since the last step) gets a
-  checkpoint and is sent again once; it never ends the task.
+  checkpoint and is sent again once; it never ends the task. Past `SHORTEN_ALWAYS` of the
+  context a checkpoint goes in whatever was gained since the last one.
+- **A call cut at the end of the context** (its arguments broken) is not run: its result
+  says so, the chat is shortened, and the history sends its arguments as valid JSON (its
+  path alone); llama-server answers a history with broken arguments with HTTP 500.
 - **Finished tasks are compacted** deterministically (`_compact`): the request, one line
   of steps (every file written named when steps are left out), and the last words only.
   The words between steps are not sent back: without their calls they read as turns where
   saying the work was doing it. In a chat that works on files, a task that called nothing
-  is said to have called nothing.
+  is said to have called nothing, and last words that announced more work (`goes_on`) are
+  replaced by the fact that the work was not done.
 - **Notes from the app** state facts (what failed and why), never imply a result.
 
 ## Files, commands, internet

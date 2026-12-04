@@ -686,6 +686,7 @@ def test_announces_its_next_steps_and_stops(home: Path, tmp_path: Path):
     assert chat.messages[-1].content == "Створено два модулі."
     note = next(m for m in chat.messages if m.kind == "push").content
     assert "called no tool, so nothing more was done" in note
+    assert [m.content for m in chat.messages if m.detail.get("announced")] == [going, still, still]  # see _compact
 
 
 def test_writes_relative_paths_in_a_projects_chat(home: Path, tmp_path: Path):
@@ -799,6 +800,48 @@ def test_says_it_writes_files_and_calls_nothing(home: Path, tmp_path: Path):
     assert sent[said - 1]["content"] == chat_module.NO_STEPS  # the fact next to the words
 
 
+def test_ends_a_task_with_words_that_announce_more_work(home: Path, tmp_path: Path):
+    """DeskFlow: "(Writing app/db/repository.py) ... Continuing." were the last words of a
+    task (pushed once already); sent back as its answer, they taught the next task the same."""
+    announced = Message(role="assistant", content="Я створюю репозиторії. (Виконую запис app/db/repository.py)",
+                        detail={"announced": "1"})  # fmt: skip
+    earlier = [*_earlier_task(1, "", "Модуль 1 готовий."), Message(role="user", content="продовжуй"), announced]
+    _, model = run_task(
+        home, tmp_path, "Далі.", [sse(call("answer", {})), words("Готово.")], guided=[ENDS], earlier=earlier,
+    )  # fmt: skip
+    sent = model.stepped[0]["messages"]
+    assert not any("Виконую запис" in str(m.get("content")) for m in sent)
+    assert {"role": "user", "content": chat_module.ANNOUNCED} in sent
+
+
+def _cut_call(arguments: str) -> bytes:
+    """A step whose tool call ends where the context ended, as llama-server streams it."""
+    part = {"tool_calls": [{"index": 0, "id": "cut1", "function": {"name": "write_file", "arguments": arguments}}]}
+    chunks = [{"choices": [{"delta": part}]}, {"choices": [{"delta": {}, "finish_reason": "length"}]}]
+    return ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode()
+
+
+def test_a_call_cut_at_the_end_of_the_context_is_not_run_or_sent_back_broken(home: Path, tmp_path: Path):
+    """DeskFlow: a write_file cut at the end of the context ran as "Error: Unterminated
+    string" (the model never learned why), and its broken arguments, sent back in the
+    history, made llama-server answer HTTP 500, which ended the task."""
+    earlier = _earlier_task(1, "", "Архітектура: " + "шар. " * 600)
+    broken = '{"path": "~/project/big.py", "content": "def book(slot):\\n    if slot'
+    whole = call("write_file", {"path": "~/project/big.py", "content": "def book(slot):\n    return slot\n"})
+    chat, model = run_task(
+        home, tmp_path, "Пиши далі.", [_cut_call(broken), sse(whole), sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps({"start": "", "kind": "library"}), ENDS], earlier=earlier, context=8192,
+    )  # fmt: skip
+    cut_call = next(c for m in chat.messages for c in m.tool_calls if c.id == "cut1")
+    assert cut_call.output == chat_module.CUT_CALL + chat_module.CUT_ROOM and cut_call.change is None
+    assert "checkpoint" in [m.kind for m in chat.messages]
+    again = model.stepped[1]["messages"]
+    sent = [c["function"]["arguments"] for m in again for c in m.get("tool_calls", []) if c["id"] == "cut1"]
+    assert sent and all(json.loads(a) == {"path": "~/project/big.py"} for a in sent)  # the server can read it back
+    assert all(m.status != "error" for m in chat.messages)
+    assert (home / "project" / "big.py").read_text() == "def book(slot):\n    return slot\n"
+
+
 def test_earlier_tasks_that_fill_the_context_are_shortened_once(home: Path, tmp_path: Path):
     """DeskFlow: earlier tasks took 10K of a 16K context and were never shortened; the
     task's own steps were shortened at every step, each time reading the prompt again."""
@@ -835,3 +878,23 @@ def test_a_prompt_too_long_for_the_context_is_shortened_and_sent_again(home: Pat
     first, again = model.stepped[:2]
     assert len(json.dumps(again["messages"])) < len(json.dumps(first["messages"]))
     assert chat.messages[-1].content == "Готово."
+
+
+def test_a_checkpoint_of_an_earlier_task_does_not_hold_off_this_ones(home: Path, tmp_path: Path):
+    """DeskFlow: the last checkpoint was an earlier task's, measured at 12.6K of 16K; the
+    new task was shortened only once 20% more than that was added, past the end of the
+    context, so the next write was cut."""
+    from meitapo.app.chat import Stats
+
+    old = _earlier_task(1, "", "Готово.")
+    old[2].stats = Stats(context_used=12600)
+    earlier = [old[0], Message(role="note", kind="checkpoint"), old[1], old[2]]
+    earlier += _earlier_task(2, "", "Модуль 2 готовий.")
+    steps = [used(sse(call("write_file", {"path": f"~/project/n{n}.py", "content": f"N = {n}\n"})), 12000 + 300 * n)
+             for n in range(3)]  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "Пиши далі.", [*steps, sse(call("answer", {})), words("Готово.")], guided=[ENDS],
+        earlier=earlier, context=16384,
+    )  # fmt: skip
+    start = max(i for i, m in enumerate(chat.messages) if m.role == "user")
+    assert any(m.kind == "checkpoint" for m in chat.messages[start - 1 :])  # this task was shortened at 70%

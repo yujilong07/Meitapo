@@ -517,3 +517,11 @@ the last. A prompt refused as too long is shortened and sent again.
 Rejected: a summary written by the model (decision 29); dropping earlier tasks entirely
 (the spec and the design are in them); a larger context alone (it delays the problem,
 and the history would still teach the model to narrate).
+
+The next DeskFlow run showed two more holes. The "fifth of the context" was measured from
+an earlier task's checkpoint, so the new task was shortened only after its context was
+full; now only this task's checkpoints count, and past 85% it is shortened regardless.
+And a write cut at the end of the context ran as "unterminated string" and was sent back
+with broken arguments, which llama-server refuses with HTTP 500: now a cut call is not
+run, its result says why, the chat is shortened, and history never sends arguments that
+are not JSON. Last words judged to announce work (`goes_on`) are sent back as that fact.
