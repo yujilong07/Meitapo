@@ -1212,19 +1212,16 @@ class ChatService:
                         done = {key: done[key]}
                         if Path(call.change.path).name in instructions.FILES and chat.project:
                             self._publish_projects()  # the project view shows the file it has now
-                        path = _call_path(call)
-                        policy = self._policy_for(chat.id)
-                        if path and policy is not None:
-                            try:
-                                changed.append(policy.locate(path))
-                            except PathError:
-                                pass
-                            else:
-                                if changed[-1].suffix in facts.CODE_SUFFIXES and changed[-1] not in touched:
-                                    try:
-                                        touched[changed[-1]] = self.changes.get(call.change.id).before
-                                    except ChangeError:
-                                        touched[changed[-1]] = None  # reviewed whole, as a new file
+                        # The file really written: an edit whose text was in another file
+                        # changed that one (Toolbox.owner_of), not the path the call named.
+                        try:
+                            written = self.changes.get(call.change.id)
+                        except ChangeError:
+                            written = None
+                        if written is not None:
+                            changed.append(Path(written.path))
+                            if changed[-1].suffix in facts.CODE_SUFFIXES and changed[-1] not in touched:
+                                touched[changed[-1]] = written.before
                 if failures >= MAX_FAILURES:
                     stuck = stuck or "failures"
                 if stuck or step == MAX_STEPS - 2:
@@ -1425,10 +1422,16 @@ class ChatService:
         if call.status != "done" or not (call.name == "read_file" or written):
             return
         policy = self._policy_for(chat.id)
-        try:
-            path = policy.locate(str(json.loads(call.arguments or "{}").get("path") or "")) if policy else None
-        except (PathError, ValueError, AttributeError):
-            return
+        if written and call.change is not None:
+            try:
+                path: Path | None = Path(self.changes.get(call.change.id).path)  # wherever the call pointed
+            except ChangeError:
+                return
+        else:
+            try:
+                path = policy.locate(str(json.loads(call.arguments or "{}").get("path") or "")) if policy else None
+            except (PathError, ValueError, AttributeError):
+                return
         text = _read_text(path) if path is not None and path.is_file() else None
         if text is not None:
             self._seen.setdefault(chat.id, {})[path] = _digest(text)

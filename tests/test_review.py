@@ -80,6 +80,25 @@ def test_working_changes_include_new_files(repo: Path):
     assert repo_root(repo / "sub" if (repo / "sub").exists() else repo) == repo.resolve()
 
 
+
+def test_file_names_are_read_as_they_are(repo: Path):
+    """Names git quotes (non-ASCII, a tab, a quote) or splits badly (" b/" inside) are
+    the real names, so a finding and a fix point at the file that exists."""
+    names = ["звіт.py", "my b/x.py", 'say "hi".py', "tab\there.py"]
+    for name in names:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("x = 1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "names")
+    for name in names[1:]:
+        (repo / name).write_text("x = 2\n")
+    git(repo, "mv", "звіт.py", "звіт 2.py")  # a rename with no other change
+    (repo / "нове.py").write_text("y = 1\n")
+    found = {f.path for f in parse_diff(diff_text(repo, Target(mode="working")))}
+    assert found == {"звіт 2.py", "my b/x.py", 'say "hi".py', "tab\there.py", "нове.py"}
+    quoted = parse_diff('diff --git "a/\\320\\267.py" "b/\\320\\267.py"\nnew file mode 100644\n')
+    assert quoted[0].path == "з.py"
+
 def test_branches_and_commits(repo: Path):
     git(repo, "switch", "-q", "-c", "feature")
     (repo / "calc.py").write_text("def add(a, b):\n    return b + a\n")
@@ -194,6 +213,18 @@ def test_a_review_explains_finds_and_fixes(repo: Path, tmp_path: Path):
     reloaded = ReviewService(EventBus(), lambda: None, lambda: Policy(home=repo.parent), ChangeLog(tmp_path / "changes"), root=tmp_path / "reviews")
     assert reloaded.get(review.id).files[0].findings[0].change.status == "undone"
 
+
+
+@pytest.mark.parametrize("answer", ["[1, 2]", '{"summary": "x", "findings": ["a bug"]}', '{"findings": {"a": 1}}', '"text"'])
+def test_an_answer_of_the_wrong_shape_never_leaves_a_review_running(repo: Path, tmp_path: Path, answer: str):
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    svc = service(repo, tmp_path, [])
+    svc._client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
+    ))  # fmt: skip
+    review = run_review(svc, "~/proj")
+    assert review.status == "done"
+    assert all(f.state in ("done", "error") for f in review.files)
 
 def test_a_stale_fix_is_refused(repo: Path, tmp_path: Path):
     (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")

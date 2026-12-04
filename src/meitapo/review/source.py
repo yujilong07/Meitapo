@@ -31,8 +31,10 @@ class Target(BaseModel):
 def _git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,)) -> str:
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, check=False
-        )
+            # Names as they are (not octal-escaped), read as UTF-8 on every system.
+            ["git", "-c", "core.quotePath=false", "-C", str(repo), *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
+        )  # fmt: skip
     except FileNotFoundError:
         raise SourceError("git is not installed") from None
     if result.returncode not in ok_codes:

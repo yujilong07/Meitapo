@@ -12,6 +12,7 @@ be undone.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Callable
@@ -29,6 +30,8 @@ from meitapo.review import reviewer
 from meitapo.review.checks import run_checks
 from meitapo.review.diff import parse_diff
 from meitapo.review.source import SourceError, Target, diff_text, repo_root
+
+log = logging.getLogger(__name__)
 
 Severity = Literal["bug", "security", "performance", "style", "suggestion"]
 
@@ -272,6 +275,9 @@ class ReviewService:
                         file.state = "done"
                     except (httpx.HTTPError, reviewer.ReviewError) as exc:
                         file.state, file.error = "error", str(exc)
+                    except Exception as exc:  # noqa: BLE001 - one file's failure ends that file, not the review
+                        log.exception("reviewing %s failed", file.path)
+                        file.state, file.error = "error", f"{type(exc).__name__}: {exc}"
                     self._save(review)
                 summaries = [(f.path, f.summary) for f in review.files if f.summary]
                 if len(summaries) > 1 and (base_url := self._base_url()):  # one file: its summary says it all
@@ -281,10 +287,13 @@ class ReviewService:
             review.status = "stopped"
         except (httpx.HTTPError, reviewer.ReviewError) as exc:
             review.status, review.error = "error", str(exc)
+        except Exception as exc:  # noqa: BLE001 - a review never stays "running" with nothing running
+            log.exception("review %s failed", review.id)
+            review.status, review.error = "error", f"{type(exc).__name__}: {exc}"
         finally:
             for file in review.files:
                 if file.state in ("waiting", "reviewing"):
-                    file.state = "skipped" if review.status == "stopped" else file.state
+                    file.state = "skipped"  # nothing reviews it any more
             self._save(review)
             self.bus.publish("reviews", reviews=self.list())
 

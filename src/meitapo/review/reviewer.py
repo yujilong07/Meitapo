@@ -91,9 +91,12 @@ async def _ask(client: httpx.AsyncClient, base_url: str, messages: list[dict], s
     except structured.StructuredError as exc:
         raise ReviewError(str(exc)) from exc
     try:
-        return json.loads(content)
+        data = json.loads(content)
     except ValueError:
         raise ReviewError("the model's answer was not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ReviewError("the model's answer was not a JSON object")
+    return data
 
 
 async def review_file(
@@ -113,7 +116,10 @@ async def review_file(
         FILE_SCHEMA, max_tokens=1500,
     )  # fmt: skip
     findings = []
-    for item in data.get("findings", [])[:MAX_FINDINGS]:
+    items = data.get("findings")
+    for item in (items if isinstance(items, list) else [])[:MAX_FINDINGS]:
+        if not isinstance(item, dict):
+            continue
         severity = item.get("severity") if item.get("severity") in SEVERITIES else "suggestion"
         line = item.get("line") if isinstance(item.get("line"), int) and item.get("line") > 0 else None
         findings.append(

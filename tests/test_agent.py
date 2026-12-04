@@ -196,6 +196,23 @@ def test_apply_undo_and_never_overwriting_someone_elses_edit(home: Path, tmp_pat
     assert not (home / "new" / "f.txt").exists()
 
 
+
+def test_a_change_keeps_the_files_line_endings(home: Path, tmp_path: Path):
+    """An edit to a Windows (CRLF) file changes the edited line, not every line; an LF
+    file stays LF (on Windows too); undo gives back the exact bytes."""
+    log = ChangeLog(tmp_path / "changes")
+    windows = home / "project" / "win.txt"
+    windows.write_bytes(b"one\r\ntwo\r\nthree\r\n")
+    change = log.apply(log.propose("c", windows, "~/project/win.txt", "one\nTWO\nthree\n").id)
+    assert windows.read_bytes() == b"one\r\nTWO\r\nthree\r\n"
+    assert change.summary()["added"] == 1
+    log.undo(change.id)
+    assert windows.read_bytes() == b"one\r\ntwo\r\nthree\r\n"
+    unix = home / "project" / "unix.txt"
+    unix.write_bytes(b"a\nb\n")
+    log.apply(log.propose("c", unix, "~/project/unix.txt", "a\nB\n").id)
+    assert unix.read_bytes() == b"a\nB\n"
+
 # --- the agent loop -----------------------------------------------------------------------------
 
 
@@ -809,6 +826,25 @@ def test_a_trial_run_uses_a_site_like_a_browser(tmp_path: Path):
     assert "ZeroDivisionError" in result.output  # the program's own error, for the model
     assert result.report().splitlines()[-1].startswith("- ")  # problems last
     assert list(tmp_path.iterdir()) == [tmp_path / "server.py"]  # it ran in a copy
+
+
+def test_a_trial_never_tests_a_port_that_was_busy_before_it_started(tmp_path: Path):
+    """The program names a port another service already holds (it failed to bind it, or
+    printed that service's address): the trial must not take that service for it."""
+    import socket
+    import sys
+
+    from meitapo.agent.trial import trial
+
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        busy = other.getsockname()[1]
+        (tmp_path / "server.py").write_text(
+            f"import time\nprint('Serving on http://127.0.0.1:{busy}', flush=True)\ntime.sleep(30)\n"
+        )
+        result = trial(f"{shlex.quote(sys.executable)} server.py", tmp_path, "server", wait=2)
+    assert result.url is None
 
 
 def test_a_trial_run_of_a_program(tmp_path: Path):

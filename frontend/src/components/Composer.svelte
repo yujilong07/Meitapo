@@ -11,7 +11,12 @@
 
   const phase = $derived(app.runtime?.phase);
   const ready = $derived(phase === "ready");
-  const busy = $derived(app.current?.messages.some((m) => m.status === "streaming") ?? false);
+  // The chat has work under way: streaming, or a task running a command, checking,
+  // under review or waiting for an approval (no message streams then, but it can stop).
+  const busy = $derived(
+    (app.current?.messages.some((m) => m.status === "streaming") ?? false) ||
+      app.tasks.some((t) => t.chat_id === app.current?.id && t.stage !== "done" && t.stage !== "stopped"),
+  );
   // Something runs (here or in another chat): what is sent now waits its turn.
   const queues = $derived(app.tasks.some((t) => t.stage !== "done" && t.stage !== "stopped"));
   const thinking = $derived(app.settings?.thinking ?? false);

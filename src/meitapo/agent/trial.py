@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
+import psutil
 
 from meitapo.agent import pages as html_pages
 
@@ -108,7 +109,7 @@ def trial(command: str, root: Path, kind: str, bin_dir: str = "", wait: float | 
         in_copy = _copy_project(root, copy)
         where = copy if in_copy else root
         port = _free_port()
-        busy_before = {p for p in COMMON_PORTS if _host(p)}
+        busy_before = _busy_ports()
         env = dict(
             os.environ, PORT=str(port), PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1",
             NO_COLOR="1", BROWSER="none", CI="1",
@@ -429,18 +430,31 @@ def _wait_for_server(
     process: subprocess.Popen, output: _Output, port: int, busy_before: set[int], wait: float
 ) -> tuple[str, int] | None:
     """(host, port) once the program serves: on a port it printed, on $PORT, or on a
-    common port that was free before it started. None if it exits or time runs out."""
+    common port. A port something listened on before it started is never taken for it
+    (a program that printed "port 8000" and failed to bind it, or named another service's
+    address, would have the trial test that other program). None if it exits or time
+    runs out."""
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         if process.poll() is not None:
             return None
         announced = [int(a or b) for a, b in _ANNOUNCED.findall(output.text())]
-        for candidate in [*announced, port, *(p for p in COMMON_PORTS if p not in busy_before)]:
+        for candidate in (p for p in [*announced, port, *COMMON_PORTS] if p not in busy_before):
             host = _host(candidate)
             if host:
                 return host, candidate
         time.sleep(0.25)
     return None
+
+
+def _busy_ports() -> set[int]:
+    """The ports something listens on now: every one where the system tells (Linux,
+    Windows), else the common ones probed (macOS lists other users' sockets only to root)."""
+    try:
+        listening = {c.laddr.port for c in psutil.net_connections("inet") if c.status == psutil.CONN_LISTEN}
+    except (psutil.Error, OSError):
+        listening = set()
+    return listening | {p for p in COMMON_PORTS if _host(p)}
 
 
 def _host(port: int) -> str | None:

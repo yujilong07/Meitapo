@@ -67,10 +67,23 @@ def _read(path: Path) -> str | None:
 
 
 def _write(path: Path, text: str) -> None:
+    """Write `text` (lines end in "\n", as _read gives them) with the line endings the
+    file has: a Windows file stays CRLF and a Unix file LF on every system. Otherwise one
+    edit turned every line of a CRLF file into a change, and on Windows every line of an
+    LF one. A new file gets "\n"."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.meitapo-tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", newline=_newline(path))
     tmp.replace(path)
+
+
+def _newline(path: Path) -> str:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return "\n"
+    crlf = raw.count(b"\r\n")
+    return "\r\n" if crlf and crlf * 2 >= raw.count(b"\n") else "\n"
 
 
 class ChangeLog:

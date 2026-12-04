@@ -341,6 +341,7 @@
 
   .sq.is-running,
   .sq.is-checking,
+  .sq.is-reviewing,
   .sq.is-queued {
     border-color: var(--acid);
   }

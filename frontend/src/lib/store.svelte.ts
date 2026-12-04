@@ -363,7 +363,7 @@ export async function deleteFeature(feature: Feature): Promise<void> {
   }
 }
 
-export type FeatureState = "new" | "queued" | "running" | "checking" | "wants" | "work" | "done";
+export type FeatureState = "new" | "queued" | "running" | "checking" | "reviewing" | "wants" | "work" | "done";
 
 /** Where a feature is, from its tasks: not started, one running (and in which stage),
  * waiting for the user, worked on (nothing running now), or done (the user said so). */
@@ -372,7 +372,7 @@ export function featureState(feature: Feature, tasks: Task[] = app.tasks): Featu
   const own = tasks.filter((task) => task.chat_id === feature.chat_id);
   if (own.length === 0) return "new";
   if (wanting(tasks).some((task) => task.chat_id === feature.chat_id)) return "wants";
-  const active = own.find((task) => ["queued", "running", "checking"].includes(task.stage));
+  const active = own.find((task) => ["queued", "running", "checking", "reviewing"].includes(task.stage));
   return active ? (active.stage as FeatureState) : "work";
 }
 

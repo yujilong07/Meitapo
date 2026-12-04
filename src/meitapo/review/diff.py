@@ -81,9 +81,7 @@ def parse_diff(text: str) -> list[FileDiff]:
     hunk: Hunk | None = None
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            match = re.match(r"diff --git a/(.*) b/(.*)$", line)
-            path = match.group(2) if match else line.split()[-1]
-            current = FileDiff(path=path)
+            current = FileDiff(path=_header_path(line[len("diff --git ") :]))
             files.append(current)
             hunk = None
         elif current is None:
@@ -93,13 +91,17 @@ def parse_diff(text: str) -> list[FileDiff]:
         elif hunk is None and line.startswith("deleted file mode"):
             current.status = "deleted"
         elif hunk is None and line.startswith("rename from "):
-            current.status, current.old_path = "renamed", line[len("rename from ") :]
+            current.status, current.old_path = "renamed", _unquote(line[len("rename from ") :])
         elif hunk is None and line.startswith("rename to "):
-            current.path = line[len("rename to ") :]
+            current.path = _unquote(line[len("rename to ") :])
         elif line.startswith("Binary files ") or line.startswith("GIT binary patch"):
             current.binary = True
         elif hunk is None and (line.startswith("--- ") or line.startswith("+++ ")):
-            continue
+            # The names here are whole (the header's two names can be split wrongly when
+            # a name has " b/" in it); the new one wins, the old one names a deleted file.
+            name = _unquote(line[4:].rstrip("\t"))
+            if name != "/dev/null":
+                current.path = _strip(name, "a/" if line.startswith("-") else "b/")
         elif match := _HUNK.match(line):
             hunk = Hunk(header=line, new_start=int(match.group(1)))
             current.hunks.append(hunk)
@@ -108,3 +110,45 @@ def parse_diff(text: str) -> list[FileDiff]:
         elif hunk is not None and line == "":
             hunk.lines.append(" ")  # an empty context line some tools print without its space
     return files
+
+
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+
+
+def _unquote(name: str) -> str:
+    """A path as git prints it. A name with a tab, newline, quote or backslash (and any
+    non-ASCII one, unless core.quotePath is off) comes C-quoted: "a/\\303\\251.py"."""
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+    out = bytearray()
+    inner, i = name[1:-1], 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch == "\\" and i + 1 < len(inner):
+            octal = inner[i + 1 : i + 4]
+            if len(octal) == 3 and all(c in "01234567" for c in octal):
+                out.append(int(octal, 8) & 0xFF)
+                i += 4
+                continue
+            out += _ESCAPES.get(inner[i + 1], inner[i + 1]).encode()
+            i += 2
+            continue
+        out += ch.encode()
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _strip(name: str, prefix: str) -> str:
+    return name[len(prefix) :] if name.startswith(prefix) else name
+
+
+def _header_path(rest: str) -> str:
+    """The new name in a `diff --git a/X b/Y` header (each name may be quoted)."""
+    if rest.endswith('"'):
+        start = rest.rfind(' "', 0, len(rest) - 1)
+        return _strip(_unquote(rest[start + 1 :] if start >= 0 else rest), "b/")
+    half = (len(rest) - 1) // 2
+    if rest.startswith("a/") and rest[half : half + 3] == " b/" and rest[2:half] == rest[half + 3 :]:
+        return rest[2:half]  # the same name twice: split in the middle, whatever it holds
+    match = re.match(r'(?:"(?:[^"\\]|\\.)*"|a/.*) b/(.*)$', rest)
+    return match.group(1) if match else rest.split()[-1]

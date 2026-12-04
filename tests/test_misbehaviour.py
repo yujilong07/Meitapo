@@ -15,6 +15,7 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     never finishes                                 at the step limit: report or ask
     edits the wrong file (the text is in another  made in the one file that has the text; told
     file, even after being told so)                which; in several files, told all of them
+    then overwrites the file it named, unread      refused: only the file written counts as seen
     reads a file that is not there                 lists what is there, suggests the close name
     "fixes" with a change that changes nothing     not applied; the model debugs with its tools
     leaks <think> tags                             cut from the answer
@@ -204,6 +205,16 @@ def test_edits_the_wrong_file(home: Path, tmp_path: Path):
     assert "it is in ~/project/src/app.py, so that file was changed" in told
     assert (home / "project" / "src" / "app.py").read_text().startswith("def hi():")
 
+
+
+def test_edits_the_wrong_file_then_overwrites_it_unread(home: Path, tmp_path: Path):
+    """The edit went to the file that has the text (app.py): the file the call named
+    (app.h) was not read and not written, so overwriting it whole is still refused."""
+    wrong = call("edit_file", {"path": "~/project/src/app.h", "old_text": "def hello():", "new_text": "def hi():"})
+    blind = call("write_file", {"path": "~/project/src/app.h", "content": "int hi(void);\n"})
+    before = (home / "project" / "src" / "app.h").read_text()
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(wrong), sse(blind), sse(call("answer", {})), words("Ок.")])
+    assert (home / "project" / "src" / "app.h").read_text() == before
 
 def test_reads_a_file_that_is_not_there(home: Path, tmp_path: Path):
     guess = call("read_file", {"path": "~/project/src/apps.py"})

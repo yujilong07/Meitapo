@@ -450,7 +450,8 @@
   }
 
   .sq.is-running,
-  .sq.is-checking {
+  .sq.is-checking,
+  .sq.is-reviewing {
     border-color: var(--acid);
     animation: blink 1.2s steps(2) infinite;
   }
