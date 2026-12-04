@@ -96,6 +96,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     renames what other files import (DeskFlow:     the change's result names the files that import
     validate_slot -> is_within_opening_hours),     the removed names, with lines: keep the names or
     then rewrites the files that broke             change those files
+    writes paths relative to the folder the        outside a project they start in the folder the
+    request names (`inventory` after listing       request names, as a shell's current folder
+    ~/…/py-multi-part; Qwen3 1.7B), then asks
+    announces its next step, and its own reading   words with no question mark ask nothing: sent
+    takes the words for a question ("Відкриємо     back as announced work (ask_user stays for a
+    файл для редагування."; Qwen3 1.7B)            real question)
 """
 
 from __future__ import annotations
@@ -1089,3 +1095,35 @@ def test_renames_what_other_files_import(home: Path, tmp_path: Path):
     assert edit.status == "done", edit.output
     assert "other files of the project import from ~/desk/app/rules.py; they fail now" in edit.output
     assert "- app/booking.py line 1: validate_slot" in edit.output
+
+
+def test_writes_paths_relative_to_the_folder_the_request_names(home: Path, tmp_path: Path):
+    """Qwen3 1.7B listed ~/…/py-multi-part, then `inventory` meaning the folder in it: it
+    was taken in the home folder, the user was asked for access to ~, and the model gave up
+    with a question."""
+    look = call("list_dir", {"path": "src"})
+    read = call("read_file", {"path": "src/app.py"})
+    chat, _ = run_task(
+        home, tmp_path, "Що робить код у ~/project?", [sse(look), sse(read), words("Функція hello повертає 'hi'.")],
+        guided=[ENDS],
+    )  # fmt: skip
+    listed, opened = [c for m in chat.messages for c in m.tool_calls if c.name in ("list_dir", "read_file")][-2:]
+    assert listed.status == "done" and "app.py" in listed.output and listed.access is None
+    assert opened.status == "done" and "return 'hi'" in opened.output
+
+
+def test_its_own_reading_takes_an_announced_step_for_a_question(home: Path, tmp_path: Path):
+    """Qwen3 1.7B: "The file exists, so we can change it. Let us open the file for
+    editing." and no call; the same model, reading its words, said they wait on the user,
+    and the task ended as a question nobody had asked."""
+    announced = "Файл core.py існує, тому ми можемо його змінити. Відкриємо файл для редагування."
+    waits = json.dumps({"waits": True, "goes_on": False, "options": ["Так", "Ні"]})
+    write = call("write_file", {"path": "~/project/todo.txt", "content": "total_value\n"})
+    chat, _ = run_task(
+        home, tmp_path, "Додай у ~/project файл todo.txt зі словом total_value.",
+        [words(announced), sse(write), sse(call("answer", {})), words("Додав todo.txt.")], guided=[waits, ENDS],
+    )  # fmt: skip
+    assert kinds(chat, "push") == ["goes_on"]
+    assert all(m.kind != "question" for m in chat.messages)
+    assert (home / "project" / "todo.txt").read_text() == "total_value\n"
+    assert chat.messages[-1].content == "Додав todo.txt."

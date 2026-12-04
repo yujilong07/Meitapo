@@ -50,7 +50,8 @@ questions are answered in words, as the model would answer them on its own.
   sent back to make the step (`goes_on`), again after each step that did something,
   never twice in a row for nothing.
 - **Relative paths in a project's chat** are taken in the project's folder (`Policy.base`),
-  not the home folder.
+  not the home folder; in other chats, in the folder the task's request names
+  (`Policy.start`, as a shell's current folder), without making it a project.
 - **The task plan** (`agent/plan.py`, `update_plan`): for work with several parts the
   model keeps a checklist (pending / in_progress / done, one in progress), the whole list
   each time, as Claude Code's TodoWrite. The app reads it leniently (synonyms, a list sent

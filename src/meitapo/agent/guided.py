@@ -274,6 +274,12 @@ async def read_reply(client: httpx.AsyncClient, base_url: str, request: str, rep
         raise GuidedError("the answer was not valid JSON") from None
     if not isinstance(data, dict) or not isinstance(data.get("waits"), bool):
         raise GuidedError("the answer did not say whether the reply waits")
+    if data["waits"] and not may_ask(reply):
+        # Words with no question mark ask nothing: a small judge takes "Let us open the file
+        # for editing." for waiting (Qwen3 1.7B), and the task stopped as a question. They
+        # stopped the work instead: sent back as announced work, a real need for the user is
+        # asked with ask_user.
+        return Waiting(False, (), True)
     options = data.get("options") if data["waits"] and isinstance(data.get("options"), list) else []
     goes_on = data.get("goes_on") is True and not data["waits"]
     return Waiting(data["waits"], tuple(str(o).strip() for o in options if str(o).strip())[:4], goes_on)

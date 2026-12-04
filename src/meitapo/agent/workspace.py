@@ -77,6 +77,11 @@ class Policy:
     # Where a relative path starts: a project's folder in its chats, else the home folder.
     # Gemma 4 wrote `app/core/config.py` meaning the project's; it landed in ~/app.
     base: Path | None = None
+    # Outside a project: the folder the task's request names, where a relative path starts
+    # (as a shell's current folder). Qwen3 1.7B listed ~/…/py-multi-part, then `inventory`
+    # meaning the folder in it, and was asked for access to the home folder. Unlike `base`,
+    # it does not make the folder a project.
+    start: Path | None = None
 
     def locate(self, path: str) -> Path:
         raw = path.strip() or "~"
@@ -85,7 +90,7 @@ class Policy:
         else:
             candidate = Path(raw)
             if not candidate.is_absolute():
-                candidate = (self.base or self.home) / candidate
+                candidate = (self.base or self.start or self.home) / candidate
         real = candidate.resolve()
         if self._secret(real):
             raise PathError(f"{path} holds private credentials; it is never accessible")

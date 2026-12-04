@@ -548,6 +548,7 @@ class ChatService:
         # chat id -> files whose content the model has in front of it (path -> digest): read
         # or written in this task, since its last checkpoint (see UNREAD).
         self._seen: dict[str, dict[Path, str]] = {}
+        self._starts: dict[str, Path] = {}  # chat id -> where its task's relative paths start (Policy.start)
         self._supervise_on = supervise  # review the work of tasks that change code (agent/supervisor.py)
         self._granted: dict[str, set[Path]] = {}  # chat id -> folders allowed once
         self.changes = changes or ChangeLog()
@@ -624,6 +625,7 @@ class ChatService:
         self._publish_tasks()
         chat = self._chats.pop(chat_id, None)
         self._rules.pop(chat_id, None)
+        self._starts.pop(chat_id, None)
         (self.root / f"{chat_id}.json").unlink(missing_ok=True)
         self.bus.publish("chats", chats=self.list())
         if chat is not None and chat.feature:
@@ -917,6 +919,9 @@ class ChatService:
         nudged = False  # reminded once about a repeated answer
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
         request = self._placed(chat, request)
+        self._starts.pop(chat.id, None)
+        if not chat.project and (folder := self._named_folder(chat, request)) is not None:
+            self._starts[chat.id] = folder  # relative paths start in the folder the request is about
         self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
         self._rules[chat.id] = self._read_rules(chat)
         self._carry_plan(chat)
@@ -1743,7 +1748,10 @@ class ChatService:
         chat = self._chats.get(chat_id)
         found = self._project_of(chat) if chat is not None else None
         base = Path(found[0].path) if found is not None else None
-        return replace(self._policy(), granted_once=frozenset(self._granted.get(chat_id, ())), base=base)
+        return replace(
+            self._policy(), granted_once=frozenset(self._granted.get(chat_id, ())), base=base,
+            start=self._starts.get(chat_id),
+        )  # fmt: skip
 
     async def _ask(self, chat: Chat, answer: Message, call: ToolCall) -> Decision:
         """Show the request in the chat and wait for the user's decision. For changes and
