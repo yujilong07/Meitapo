@@ -85,6 +85,8 @@ NO_STEPS = "[Meitapo] No tool was called for that request: nothing was written o
 # A finished task whose last reply announced more work and called no tool: its words are
 # not sent back (they read as work done), this is.
 ANNOUNCED = "[Meitapo] The last reply for that request announced more work and called no tool: that work was not done."
+# In a chat that works on files, a finished task's last words, as a quote in its facts.
+EARLIER_REPLY = "[Meitapo] The reply that ended it, quoted (only the steps above were done):\n> {words}"
 # A call cut off at the end of the context: its arguments are incomplete, so it is not run.
 CUT_CALL = (
     "Not run: your reply reached the end of the context before this call was complete, so nothing was done. "
@@ -377,6 +379,8 @@ def history(
             continue
         if m.repeat:
             continue
+        if m.detail.get("announced") and not m.tool_calls:
+            continue  # words that said the work goes on and did none: the push after it says so
         if not m.content and not m.tool_calls:
             continue  # an answer that never started
         entry: dict = {"role": "assistant", "content": m.content}
@@ -409,14 +413,19 @@ def _compact(
     "(Writing app/core/config.py)" and no call). `short`: behind a checkpoint, the
     request (unless it is the chat's `first`) and the words clipped. `works`: the chat
     works on files, so a task that called nothing is said to have called nothing (its
-    words may say it wrote files). Depends on the task alone, so it is the same text
-    every time."""
+    words may say it wrote files), and its words go into that note as a quote, not as
+    a turn of the model's: DeskFlow's history held twelve turns of the model's, one with
+    a call and eleven of words ("*(Виконую запис rules.py)*", "Продовжую виконання."),
+    and Gemma 4 12B, seeing itself as a narrator, went on narrating. Claude Code's
+    compaction, too, sends the past as facts, not as the model's turns. Depends on the
+    task alone, so it is the same text every time."""
     request = task[0]
     if short and not first:
         request = request.model_copy(update={"content": _clip(request.content, EARLIER_REQUEST)})
     out = [_user_entry(request, language)]
     calls = [c for m in task[1:] if m.role == "assistant" and not m.repeat for c in m.tool_calls if c.status != "running"]
     hint = next((m.content for m in reversed(task) if m.kind == "run_hint" and m.content), "")
+    facts = []
     if calls or hint:
         steps = "; ".join(_step(c) for c in calls[:COMPACT_STEPS])
         more = f"; and {len(calls) - COMPACT_STEPS} more" if len(calls) > COMPACT_STEPS else ""
@@ -424,16 +433,20 @@ def _compact(
         written = _written(calls) if more else []
         if written:  # every file it wrote is named, so none is taken as never written
             line += f" Files it wrote: {', '.join(written)}."
-        out.append({"role": "user", "content": " ".join(part for part in (line, hint) if part)})
+        facts += [part for part in (line, hint) if part]
     elif works:
-        out.append({"role": "user", "content": NO_STEPS})
+        facts.append(NO_STEPS)
     last = next((m for m in reversed(task[1:]) if m.role == "assistant" and not m.repeat and m.content.strip()), None)
-    if last is not None and last.detail.get("announced"):
-        out.append({"role": "user", "content": ANNOUNCED})
-        return out
     words = last.content.strip() if last is not None else ""
-    if words:
-        out.append({"role": "assistant", "content": _clip(words, EARLIER_WORDS) if short else words})
+    words = _clip(words, EARLIER_WORDS) if short else words
+    if last is not None and last.detail.get("announced"):
+        facts.append(ANNOUNCED)
+    elif words and works:
+        facts.append(EARLIER_REPLY.format(words=words))
+    if facts:
+        out.append({"role": "user", "content": "\n".join(facts) if works else " ".join(facts)})
+    if words and not works and not (last is not None and last.detail.get("announced")):
+        out.append({"role": "assistant", "content": words})
     return out
 
 
@@ -477,7 +490,10 @@ def _shortened(task: list[Message], language: str | None) -> list[dict]:
     if plan:  # the checklist survives: the model goes on from it, not from its memory of it
         content += f"\nYour plan as it stood:\n{taskplan.render(plan)}"
     out.append({"role": "user", "content": content})
-    words = [m.content.strip() for m in task[1:] if m.role == "assistant" and not m.repeat and m.content.strip()]
+    words = [
+        m.content.strip() for m in task[1:]
+        if m.role == "assistant" and not m.repeat and not m.detail.get("announced") and m.content.strip()
+    ]  # fmt: skip
     if words:
         out.append({"role": "assistant", "content": _clip(words[-1], EARLIER_CHARS)})
     return out

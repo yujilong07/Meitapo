@@ -165,8 +165,10 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   of steps (every file written named when steps are left out), and the last words only.
   The words between steps are not sent back: without their calls they read as turns where
   saying the work was doing it. In a chat that works on files, a task that called nothing
-  is said to have called nothing, and last words that announced more work (`goes_on`) are
-  replaced by the fact that the work was not done.
+  is said to have called nothing, last words that announced more work (`goes_on`) are
+  replaced by the fact that the work was not done, and the other last words are a quote
+  in the task's facts, never a turn of the model's (decision 38). In the current task,
+  words that announced work and did none are left out; the push after them says so.
 - **Notes from the app** state facts (what failed and why), never imply a result.
 
 ## Files, commands, internet

@@ -566,13 +566,15 @@ def test_finished_tasks_are_sent_compacted():
         Message(role="assistant", tool_calls=[read]),
     ])  # fmt: skip
     sent = history(chat, None)
-    assert sent[:4] == [
+    # The chat works on files: its words are a quote in the facts, not a turn of the model's.
+    assert sent[:3] == [
         {"role": "user", "content": "виправ ~/x"},
-        {"role": "user", "content": "[Meitapo] Steps taken for that request: read_file ~/x/main.c; run_command make test -> exit 2."},
-        {"role": "assistant", "content": "Не вийшло: бракує ctype.h."},
+        {"role": "user", "content": "[Meitapo] Steps taken for that request: read_file ~/x/main.c; run_command make test -> exit 2.\n"
+                                    "[Meitapo] The reply that ended it, quoted (only the steps above were done):\n"
+                                    "> Не вийшло: бракує ctype.h."},
         {"role": "user", "content": "спробуй ще"},
-    ]
-    assert sent[4]["tool_calls"][0]["id"] == "b" and sent[5] == {"role": "tool", "tool_call_id": "b", "content": "int main"}
+    ]  # fmt: skip
+    assert sent[3]["tool_calls"][0]["id"] == "b" and sent[4] == {"role": "tool", "tool_call_id": "b", "content": "int main"}
     chat.messages.append(Message(role="assistant", content="Готово."))
     assert history(chat, None)[: len(sent)] == sent  # the task goes on: the prefix, and the cache, hold
 

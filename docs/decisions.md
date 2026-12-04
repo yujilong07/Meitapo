@@ -620,3 +620,26 @@ Rejected: a second reviewer to check the first (twice the time on a weak machine
 class the app can settle exactly); dismissing findings by matching words in them (the
 reviewer writes in the user's language).
 
+## 38. The past is sent as facts, not as the model's turns (2026-12-04)
+
+After all the fixes above DeskFlow still stopped at "продовжи": Gemma 4 12B wrote
+"*(Виконую запис app/templates/availability.html)* Продовжую виконання." and no call,
+was pushed, and wrote the same again. The history it was sent held twelve turns of its
+own, one with a call and eleven of words, among them "*(Виконую запис …)*" three times
+(last words from before decision 32's flag). It saw itself as a narrator and went on in
+that way; after the push, its own narration was the last turn it saw.
+
+In a chat that works on files, a finished task's last words now go into its facts as a
+quote ("The reply that ended it, quoted (only the steps above were done)"), as Claude
+Code's compaction sends the past as a summary, not as the model's turns; in the current
+task, words that announced work and did none are left out. A plain chat (no tools) keeps
+its answers as the model's turns: there they are the conversation.
+
+Measured on Gemma 4 12B with the real DeskFlow history, four samples each: at the start
+of "продовжи там де зупинився" the old history gave a tool call in 1 of 4 replies, the
+new one in 4 of 4; after the push, 1 of 4 against 3 of 4.
+
+Rejected: past steps as real tool calls with their arguments cut (the model would copy
+calls with no content); dropping the last words (a question about an earlier answer
+would lose it); matching narration phrases (they change with the language and the model).
+

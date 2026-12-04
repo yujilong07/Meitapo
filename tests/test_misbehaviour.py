@@ -82,8 +82,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     that used the old ones (Gemma 4 12B, DeskFlow:  exists is written whole only after it was read
     53 writes, 1 read)                             in the task (or written by it), unchanged since
     says it writes files and calls nothing ("(I    a finished task is sent back with its last
-    am writing app/core/config.py)", Gemma 4 12B   words only, not the words between its steps
-    after a history of such words)
+    am writing app/core/config.py)", Gemma 4 12B   words only, quoted in its facts (not as a turn
+    after a history of such words)                 of the model's); words that announced work and
+                                                   did none are left out, in the task too
     (the app shortened the chat at every step,     earlier tasks are shortened too, and again only
     earlier tasks filled 10K of 16K; then the      after enough was added; a prompt the server
     server refused a prompt too long)              refuses as too long is shortened and sent again
@@ -815,9 +816,12 @@ def test_says_it_writes_files_and_calls_nothing(home: Path, tmp_path: Path):
     )  # fmt: skip
     sent = model.stepped[0]["messages"]
     assert not any("Виконую запис" in str(m.get("content")) for m in sent)
-    assert {"role": "assistant", "content": "Модуль 1 готовий."} in sent
-    said = sent.index({"role": "assistant", "content": only_words})
-    assert sent[said - 1]["content"] == chat_module.NO_STEPS  # the fact next to the words
+    # Earlier words are quoted in the facts, never a turn of the model's: it saw itself as a
+    # narrator (eleven turns of words, one with a call) and went on narrating.
+    assert [m for m in sent if m["role"] == "assistant"] == []
+    assert any(m["role"] == "user" and "> Модуль 1 готовий." in m["content"] for m in sent)
+    said = next(m["content"] for m in sent if only_words in m["content"])
+    assert said.startswith(chat_module.NO_STEPS)  # the fact next to the words
 
 
 def test_ends_a_task_with_words_that_announce_more_work(home: Path, tmp_path: Path):
@@ -831,7 +835,7 @@ def test_ends_a_task_with_words_that_announce_more_work(home: Path, tmp_path: Pa
     )  # fmt: skip
     sent = model.stepped[0]["messages"]
     assert not any("Виконую запис" in str(m.get("content")) for m in sent)
-    assert {"role": "user", "content": chat_module.ANNOUNCED} in sent
+    assert any(m["role"] == "user" and m["content"].endswith(chat_module.ANNOUNCED) for m in sent)
 
 
 def _cut_call(arguments: str) -> bytes:
@@ -1127,3 +1131,24 @@ def test_its_own_reading_takes_an_announced_step_for_a_question(home: Path, tmp_
     assert all(m.kind != "question" for m in chat.messages)
     assert (home / "project" / "todo.txt").read_text() == "total_value\n"
     assert chat.messages[-1].content == "Додав todo.txt."
+
+
+def test_announces_work_again_after_being_pushed(home: Path, tmp_path: Path):
+    """DeskFlow after the fixes: "(Виконую запис app/templates/availability.html)", pushed,
+    then the same words again: its own narration was the last turn it saw. Words that
+    announced work and did none are not sent back; the push says what happened."""
+    narrated = "Я починаю з шаблону. (Виконую запис app/templates/availability.html) Продовжую виконання."
+    goes = json.dumps({"waits": False, "goes_on": True, "options": []})
+    (home / "desk").mkdir()
+    (home / "desk" / "main.py").write_text("app = 1\n")
+    write = call("write_file", {"path": "templates/availability.html", "content": "<div></div>\n"})
+    chat, model = run_task(
+        home, tmp_path, "продовжи там де зупинився",
+        [words(narrated), sse(write), sse(call("answer", {})), words("Готово.")],
+        guided=[goes, ENDS], trusted=(("desk", "auto"),), chat=_project_chat("~/desk"),
+    )  # fmt: skip
+    assert kinds(chat, "push") == ["goes_on"]
+    after_push = model.stepped[1]["messages"]
+    assert not any("Виконую запис" in str(m.get("content")) for m in after_push)
+    assert after_push[-1]["content"].startswith("[Meitapo] Note from the app: your reply says you are going on")
+    assert (home / "desk" / "templates" / "availability.html").exists()
