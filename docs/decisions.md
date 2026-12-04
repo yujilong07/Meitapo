@@ -603,3 +603,20 @@ Rejected: refusing such a change (a rename across files is legitimate: the next 
 fix the importers); renaming in the importers by the app (it would edit files the user
 did not approve as one change).
 
+## 37. What the app read outweighs what a reviewer says (2026-12-04)
+
+The first real run of the supervisor (Gemma 4 12B on py-multi-part) passed, but its
+reviewer reported a P0 "syntax error" in a file that parsed, in two rounds; the model
+edited the line back and forth until the same step was refused. A local reviewer is the
+same small model: its findings are claims, as the executor's words are. Where the app has
+the fact, the fact wins: the reviewer is told which files parse, and a finding of kind
+`syntax` (a new field of the form) in such a file is dismissed, kept in the form for the
+interface, never sent to the model.
+
+The same run showed the model marking its plan done in words ("[x] Create report.py")
+after the push, which changes nothing; the push now says that only update_plan does.
+
+Rejected: a second reviewer to check the first (twice the time on a weak machine for one
+class the app can settle exactly); dismissing findings by matching words in them (the
+reviewer writes in the user's language).
+

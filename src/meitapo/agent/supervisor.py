@@ -18,6 +18,12 @@ come first so a small model goes through them one by one instead of skimming.
 
 The verdict is the app's, from that form: a requirement not met, a wrong claim or a
 problem of severity P0-P2 blocks; P3 and unconfirmed claims are notes.
+
+A finding is a claim too. Gemma 4 12B, reviewing its own model's work, reported a P0
+"syntax error" in a file that parsed, twice; the model chased it until the same step was
+refused. The app states what it read (each Python file parses, or where it does not), and
+a finding of kind "syntax" in a file the app parsed is dismissed: kept in the form, never
+sent to the model.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ CHARS_PER_TOKEN = 3
 SMALLEST_CONTEXT = 8192
 ANSWER_TOKENS = 1600
 BLOCKING = ("P0", "P1", "P2")
+KINDS = ("syntax", "import", "stub", "logic", "safety", "rule", "other")
 
 SCHEMA = {
     "type": "object",
@@ -73,12 +80,13 @@ SCHEMA = {
                 "type": "object",
                 "properties": {
                     "severity": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+                    "kind": {"type": "string", "enum": list(KINDS)},
                     "file": {"type": "string"},
                     "line": {"type": "integer"},
                     "problem": {"type": "string"},
                     "fix": {"type": "string"},
                 },
-                "required": ["severity", "file", "line", "problem", "fix"],
+                "required": ["severity", "kind", "file", "line", "problem", "fix"],
             },
         },
     },
@@ -96,8 +104,9 @@ SYSTEM = (
     "show otherwise), unconfirmed (cannot be told from them); evidence: file:line or what is missing.\n"
     "findings: defects in the changed files: code that cannot run, imports of what does not exist, stubs "
     "or fixed values where logic is required, wrong logic, unsafe code, a rule of the instructions broken. "
-    "severity: P0 breaks everything, P1 a requirement or a crash, P2 a real bug, P3 a minor note. file "
-    "and line as shown; problem: what is wrong; fix: what to change.\n"
+    "severity: P0 breaks everything, P1 a requirement or a crash, P2 a real bug, P3 a minor note. kind: "
+    "syntax (the file cannot be parsed), import, stub, logic, safety, rule, or other. file and line as "
+    "shown; problem: what is wrong; fix: what to change. Lines marked \"read by the app\" are facts.\n"
     "Do not report style or wishes. An empty list is a fine answer when nothing is wrong."
 )
 
@@ -115,6 +124,7 @@ class Review:
     claims: list[dict] = field(default_factory=list)
     findings: list[dict] = field(default_factory=list)
     unseen: list[str] = field(default_factory=list)  # changed files that did not fit
+    dismissed: list[dict] = field(default_factory=list)  # findings the app's own reading contradicts
 
     @property
     def blocking(self) -> bool:
@@ -136,7 +146,7 @@ class Review:
         """For the interface: the whole form, and what blocks."""
         return {
             "requirements": self.requirements, "claims": self.claims, "findings": self.findings,
-            "unseen": self.unseen, "blocking": self.blocking,
+            "unseen": self.unseen, "blocking": self.blocking, "dismissed": self.dismissed,
         }  # fmt: skip
 
     def note(self) -> str:
@@ -218,16 +228,31 @@ def _body(item: Changed, top: Path) -> str:
         return f"=== {item.shown}: deleted"
     found = codecheck.problems(item.path, now, top)
     facts = "".join(f"\n(read by the app: {p})" for p in found)
+    if parses(item.path):
+        facts += "\n(read by the app: it parses, with no syntax error)"
     if item.before is None:
         numbered = "\n".join(f"{n:4} {line}" for n, line in enumerate(now.splitlines(), 1))
         return f"=== {item.shown} (new){facts}\n{numbered}"
     return f"=== {item.shown} (changed){facts}\n{unified_diff(item.shown, item.before, now)}"
 
 
+def parses(path: Path) -> bool:
+    """The file is Python and parses as it is now (other languages: not known)."""
+    if path.suffix != ".py":
+        return False
+    try:
+        compile(path.read_text(errors="replace"), str(path), "exec", dont_inherit=True, flags=0x400)  # PyCF_ONLY_AST
+    except (OSError, SyntaxError, ValueError):
+        return False
+    return True
+
+
 async def review(
-    client: httpx.AsyncClient, base_url: str, message: str, unseen: list[str], language: str | None
+    client: httpx.AsyncClient, base_url: str, message: str, unseen: list[str], language: str | None,
+    parsed: frozenset[str] = frozenset(),
 ) -> Review:
-    """One review. Raises structured.StructuredError when no usable form came back."""
+    """One review. Raises structured.StructuredError when no usable form came back.
+    `parsed`: changed files (as shown) the app parsed without a syntax error."""
     system = SYSTEM + (f"\nWrite requirement, evidence, problem and fix in {language}." if language else "")
     text = await structured.ask_json(
         client, base_url, [{"role": "system", "content": system}, {"role": "user", "content": message}],
@@ -239,12 +264,21 @@ async def review(
         raise structured.StructuredError("the review was not valid JSON") from None
     if not isinstance(data, dict):
         raise structured.StructuredError("the review was not a form")
-    return Review(
+    found = Review(
         requirements=_items(data.get("requirements"), ("requirement", "status", "where")),
         claims=_items(data.get("claims"), ("claim", "label", "evidence")),
-        findings=_items(data.get("findings"), ("severity", "file", "line", "problem", "fix")),
+        findings=_items(data.get("findings"), ("severity", "file", "line", "problem", "fix", "kind")),
         unseen=unseen,
     )
+    found.dismissed = [f for f in found.findings if f.get("kind") == "syntax" and _names(f.get("file"), parsed)]
+    found.findings = [f for f in found.findings if f not in found.dismissed]
+    return found
+
+
+def _names(file: object, shown: frozenset[str]) -> bool:
+    """`file`, as the reviewer wrote it (often relative), names one of `shown`."""
+    name = str(file or "").strip().lstrip("./")
+    return bool(name) and any(s == name or s.endswith("/" + name) for s in shown)
 
 
 def _items(value: object, keys: tuple[str, ...]) -> list[dict]:

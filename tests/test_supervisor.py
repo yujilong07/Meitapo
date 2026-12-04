@@ -142,3 +142,24 @@ def test_the_reviewer_checks_the_plan_steps_the_model_marked_done(tmp_path: Path
     text, _ = supervisor.prompt(["Зроби."], "", changed, ["a.py"], "Готово.", tmp_path, 6000, plan=plan)
     assert text.endswith(f"([x] it says done, [ ] not done):\n{plan}")
     assert "plan" not in supervisor.prompt(["Зроби."], "", changed, ["a.py"], "Готово.", tmp_path, 6000)[0]
+
+
+def test_a_syntax_error_the_app_does_not_find_is_dismissed(home: Path, tmp_path: Path):
+    """Gemma 4 12B, reviewing, reported a P0 syntax error in a file that parsed, twice; the
+    model chased it until the same step was refused. The app parsed the file: the finding
+    is kept in the form as dismissed and never sent; a real one still blocks."""
+    false_syntax = json.dumps({"requirements": [], "claims": [], "findings": [
+        {"severity": "P0", "kind": "syntax", "file": "admin.py", "line": 2, "problem": "a ')' where ']' belongs",
+         "fix": "use ']'"}]})  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "Напиши admin.py зі статистикою зайнятості.", [write(REAL), words("Готово."), words("Готово.")],
+        guided=[NO_PLAN, ENDS, LIBRARY, ENDS, false_syntax], supervise=True,
+    )  # fmt: skip
+    note = next(m for m in chat.messages if m.kind == "supervisor")
+    form = json.loads(note.detail["review"])
+    assert form["blocking"] is False and form["findings"] == [] and form["dismissed"][0]["kind"] == "syntax"
+    assert note.content == ""  # not sent to the model
+    seen = reviews(model)[0]["messages"][1]["content"]
+    assert "(read by the app: it parses, with no syntax error)" in seen
+    assert supervisor.parses(home / "project" / "admin.py")
+    assert not supervisor.parses(tmp_path / "missing.py")

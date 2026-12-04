@@ -163,10 +163,11 @@ PUSHES = {
     "goes_on": "your reply says you are going on with the work, but it called no tool, so nothing more was "
     "done. Make the next step now with a tool call (write_file, edit_file, run_command, ...). Reply in words "
     "when the whole request is done; call ask_user only for a decision only the user can make",
-    # Facts: which steps of its own plan are open. Not "mark them done": only what was done is.
-    "plan_open": "your plan has steps that are not done:\n{steps}\nGo on with the first of them now with a tool "
-    "call, and mark each step done with update_plan when it is done. If a step cannot be done, reply in words "
-    "and say which one and why",
+    # Facts: which steps of its plan are open, and that only update_plan changes it (Gemma 4
+    # 12B, its last step done, wrote the plan with [x] in words, and it stayed open).
+    "plan_open": "your plan has steps not marked done:\n{steps}\nA step that is done is marked done only by "
+    "calling update_plan (a plan written in words changes nothing). A step that is not done: do it now with a "
+    "tool call. A step that cannot be done: reply in words and say which one and why",
 }
 # goes_on: again after each step that did something (a long build stops more than once).
 PUSH_LIMITS = {
@@ -1513,7 +1514,8 @@ class ChatService:
         before = self._stage(chat, "reviewing")
         try:
             async with self._client_factory() as client:
-                found = await supervisor.review(client, base_url, message, unseen, self._language)
+                parsed = frozenset(c.shown for c in changed if supervisor.parses(c.path))
+                found = await supervisor.review(client, base_url, message, unseen, self._language, parsed)
         except (structured.StructuredError, httpx.HTTPError) as exc:
             # Said, never a silent pass: the result was not reviewed.
             self._add_note(chat, answer, Message(role="note", kind="supervisor", detail={"failed": str(exc)[:200]}))

@@ -131,6 +131,10 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
 - **A pass or a failed review is shown, not sent**: the note has no content for the
   model. A review that cannot be read is said ("not reviewed"), never a silent pass.
 - **Files that do not fit** the review's share of the context are named as not shown.
+- **A finding is a claim too.** The app tells the reviewer what it read (each Python file
+  parses, or where it does not); a finding of kind `syntax` in a file the app parsed is
+  dismissed (kept in the form, never sent): Gemma 4 12B reported such a P0 twice, and the
+  model chased it until the same step was refused.
 - Plain answers and questions are not reviewed; a task that only read files is not either.
 
 ## What the model is sent
