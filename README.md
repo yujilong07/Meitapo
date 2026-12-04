@@ -92,13 +92,15 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
 1. ✅ Hardware profile, model catalog, planner
 2. ✅ Model downloads and import, llama.cpp install and serving, benchmark
 3. Desktop app (✅ window, automatic setup, chat), then the agent core: tool
-   calls constrained by JSON schema, file access with permissions, diffs and undo
+   calls constrained by JSON schema, file access with permissions, diffs and undo;
+   ✅ a task plan that outlives the context; the working habits the models get are in
+   docs/practices.md
 4. ✅ Code review: explains a change, finds problems (exact checks first, then
    the model), teaches better practice, suggests fixes to approve
 5. ✅ Web search and reading (Brave Search with your key, DuckDuckGo, Wikipedia; each request
    approved); context help (✅ finished tasks
    compacted, ✅ search in files)
-6. Guard (before actions) and review loop (after tasks)
+6. Guard (before actions) and ✅ review loop (after tasks: the supervisor)
 7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine;
    ✅ tasks on a board, ✅ projects with features (then GitHub and Jira)
 8. Images (understanding and generation) and offline voice
