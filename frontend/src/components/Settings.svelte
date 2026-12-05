@@ -15,11 +15,12 @@
     restartModel,
     setInstructions,
     setSearchKey,
+    setCommandRules,
     setSpeed,
     setThinking,
     setWorkspaces,
   } from "../lib/store.svelte";
-  import type { Speed, Workspace } from "../lib/types";
+  import type { CommandRule, Speed, Workspace } from "../lib/types";
 
   let { onBack, onChangeModel }: { onBack: () => void; onChangeModel: () => void } = $props();
 
@@ -29,6 +30,7 @@
   const chosen = $derived(runtime?.choices.find((c) => c.id === settings?.main_model?.id));
   const busy = $derived(app.tasks.some((task) => !["done", "stopped"].includes(task.stage)));
   const folders = $derived(settings?.workspaces ?? []);
+  const commandRules = $derived(settings?.command_rules ?? []);
 
   // The saved speed differs from the one the running model was planned for.
   const needsRestart = $derived(
@@ -50,7 +52,13 @@
         { id: "instructions", changed: !!settings?.instructions },
       ],
     },
-    { id: "access", rows: [{ id: "folders", changed: folders.length > 0 }] },
+    {
+      id: "access",
+      rows: [
+        { id: "folders", changed: folders.length > 0 },
+        { id: "commands", changed: commandRules.length > 0 },
+      ],
+    },
     { id: "integrations", rows: [{ id: "search", changed: settings?.search_key_set === true }] },
     {
       id: "look",
@@ -112,6 +120,19 @@
     event.preventDefault();
     addPath(typed.trim());
     typed = "";
+  }
+
+  // -- command rules (agent/permissions.py): the core checks each pattern ----------
+
+  const saveCommandRules = (next: CommandRule[]) => run(() => setCommandRules(next));
+  let newRule = $state("");
+  let newEffect = $state<CommandRule["effect"]>("allow");
+  function addRule(event: SubmitEvent) {
+    event.preventDefault();
+    const pattern = newRule.trim();
+    if (!pattern) return;
+    const others = commandRules.filter((r) => !(r.pattern === pattern && r.folder === ""));
+    run(() => setCommandRules([...others, { pattern, effect: newEffect, folder: "" }]).then(() => (newRule = "")));
   }
 
   const INSTRUCTIONS_LENGTH = 4000; // as the core takes them (agent/instructions.py)
@@ -258,6 +279,36 @@
                       <button class="btn small" type="submit" disabled={!typed.trim()}><FolderPlus size={14} /> {t("ws.add")}</button>
                     </form>
                   {/if}
+                {:else if row.id === "commands"}
+                  <div class="list">
+                    {#each commandRules as rule, i (`${rule.folder}\n${rule.pattern}`)}
+                      <div class="folder" title={rule.folder || t("rules.everywhere")}>
+                        <button
+                          class="access"
+                          class:auto={rule.effect === "allow"}
+                          class:deny={rule.effect === "deny"}
+                          title={t("rules.toggle")}
+                          onclick={() =>
+                            saveCommandRules(commandRules.map((r, j) =>
+                              j === i ? { ...r, effect: r.effect === "allow" ? "deny" : "allow" } : r))}
+                        >
+                          {rule.effect === "allow" ? t("rules.allow") : t("rules.deny")}
+                        </button>
+                        <code class="name">{rule.pattern}</code>
+                        <span class="path"><span dir="ltr">{rule.folder || t("rules.everywhere")}</span></span>
+                        <button class="icon-btn" title={t("rules.remove")}
+                          onclick={() => saveCommandRules(commandRules.filter((_, j) => j !== i))}><X size={13} /></button>
+                      </div>
+                    {:else}
+                      <p class="none">{t("rules.empty")}</p>
+                    {/each}
+                  </div>
+                  <form class="key rule-form" onsubmit={addRule}>
+                    <input placeholder={t("rules.placeholder")} spellcheck="false" maxlength="300" bind:value={newRule} />
+                    {@render seg(["allow", "deny"], newEffect, (v) => (v === "allow" ? t("rules.allow") : t("rules.deny")),
+                      (v) => (newEffect = v as CommandRule["effect"]))}
+                    <button class="btn small" type="submit" disabled={!newRule.trim()}>{t("rules.add")}</button>
+                  </form>
                 {:else if row.id === "instructions"}
                   <div class="rules">
                     <textarea
@@ -629,6 +680,16 @@
     color: var(--acid-text);
   }
 
+  .access.deny {
+    border-color: color-mix(in srgb, var(--red) 55%, var(--rule-2));
+    color: var(--red);
+  }
+
+  code.name {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
   .none {
     margin: 0;
     padding: 8px 10px;
@@ -657,6 +718,16 @@
 
   .key input:focus {
     border-color: var(--acid);
+  }
+
+  /* The pattern on its own line: beside the choice and the button it was squeezed to two letters. */
+  .rule-form {
+    flex-wrap: wrap;
+  }
+
+  .rule-form input {
+    flex: 1 1 100%;
+    font-family: var(--mono);
   }
 
   .rules {

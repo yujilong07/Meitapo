@@ -177,6 +177,13 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   reads outside trusted folders ask (once/always); every write is a diff the user
   approves unless the folder is trusted "auto"; every command is approved; secrets and
   Meitapo's own data are never reachable.
+- **Command rules** (`agent/permissions.py`, decision 44) are the user's approval given in
+  advance: `pytest *` runs without asking, a deny rule is never run and the model is told
+  which rule refused it (`RULE_DENIED`). A line runs without asking only when the app reads
+  all of it and every part is allowed; variables, `$(...)`, file redirections, an
+  assignment before the command, or a word naming a secret or Meitapo's data are always
+  shown to the user. "Always allow" on a command card keeps the rules shown on the card,
+  for the chat's project (else the folder it ran in). Only the user makes rules.
 - **Internet** (`agent/web.py`): search goes to the first source that answers: Brave
   Search (if the user saved a key), DuckDuckGo's HTML page, Wikipedia; the results say
   where they came from and which source refused. Pages are read as text. Each request

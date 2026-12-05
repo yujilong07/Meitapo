@@ -6,6 +6,7 @@ import type {
   AppEvent,
   Chat,
   ChatSummary,
+  CommandRule,
   Feature,
   Project,
   Review,
@@ -221,7 +222,7 @@ export async function retry(): Promise<void> {
   await post("/runtime/retry");
 }
 
-export async function decide(callId: string, decision: "approve" | "reject" | "always"): Promise<void> {
+export async function decide(callId: string, decision: "approve" | "reject" | "always" | "rule"): Promise<void> {
   if (app.current) await post(`/chats/${app.current.id}/tools/${callId}`, { decision });
 }
 
@@ -231,6 +232,10 @@ export async function undoChange(changeId: string): Promise<void> {
 
 export async function setWorkspaces(workspaces: Workspace[]): Promise<void> {
   app.settings = await api<Settings>("/workspaces", { method: "PUT", body: JSON.stringify({ workspaces }) });
+}
+
+export async function setCommandRules(rules: CommandRule[]): Promise<void> {
+  app.settings = await api<Settings>("/command-rules", { method: "PUT", body: JSON.stringify({ rules }) });
 }
 
 /** The window's own folder dialog, opened by the core (`app.canPickFolder`: there is a

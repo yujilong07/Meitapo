@@ -115,6 +115,15 @@ export interface CommandView {
   status: "pending" | "running" | "done" | "rejected" | "timeout";
   exit_code: number | null;
   output: string;
+  rules: string[]; // the user's rules that allowed it, or the one that refused it
+  suggest: string[]; // while it waits: the rules "always allow" keeps
+  scope: string; // where those rules count; "" for everywhere
+}
+
+export interface CommandRule {
+  pattern: string;
+  effect: "allow" | "deny";
+  folder: string; // "" for everywhere
 }
 
 export interface WebView {
@@ -237,6 +246,7 @@ export interface Settings {
   search_key_set: boolean; // the key itself is never sent to the interface
   instructions: string; // the user's own instructions, in every chat
   workspaces: Workspace[];
+  command_rules: CommandRule[];
   speed: Speed;
   appearance: Appearance;
   main_model: { id: string; quant: string } | null;

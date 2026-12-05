@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
 from meitapo.paths import data_dir
 from meitapo.planner import SpeedPreference
@@ -43,6 +44,7 @@ class Settings(BaseModel):
     speed: SpeedPreference = SpeedPreference.BALANCED
     thinking: bool = False  # let reasoning models think before answering (slower)
     workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
+    command_rules: tuple[CommandRule, ...] = ()  # commands run without asking, or never (agent/permissions.py)
     search_key: str = ""  # a Brave Search API key; empty: search without an account
     instructions: str = ""  # the user's own instructions to the model, in every chat (agent/instructions.py)
     appearance: Appearance = Appearance()

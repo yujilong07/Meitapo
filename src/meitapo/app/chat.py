@@ -27,7 +27,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web
+from meitapo.agent import permissions
 from meitapo.agent import plan as taskplan
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
@@ -92,6 +93,12 @@ EARLIER_REPLY = "[Meitapo] The reply that ended it, quoted (only the steps above
 CUT_CALL = (
     "Not run: your reply reached the end of the context before this call was complete, so nothing was done. "
     "A long file is better written as several smaller files."
+)
+# A command a rule of the user's refuses (agent/permissions.py). A fact and the way on: the
+# same command will be refused again, so it never says "try again".
+RULE_DENIED = (
+    "Not run: the user's rule `{rule}` forbids this command, so it is never run here. Do the step another "
+    "way, or say in your answer what you could not do and why."
 )
 CUT_ROOM = " The earlier steps are shortened now, to make room."  # said only when they were
 LOOP_CALL = (
@@ -267,6 +274,11 @@ class CommandView(BaseModel):
     status: Literal["pending", "running", "done", "rejected", "timeout"] = "pending"
     exit_code: int | None = None
     output: str = ""
+    rules: list[str] = []  # the user's rules that allowed it, or the one that refused it
+    # While it waits: the rules "always allow" would keep (agent/permissions.py), and where
+    # they count (shown; "" for everywhere).
+    suggest: list[str] = []
+    scope: str = ""
 
 
 class WebView(BaseModel):
@@ -291,7 +303,8 @@ class ToolCall(BaseModel):
     detail: dict[str, str] = {}
 
 
-Decision = Literal["approve", "reject", "always"]
+# "rule": approve, and keep the command's suggested rules (CommandView.suggest).
+Decision = Literal["approve", "reject", "always", "rule"]
 
 
 class Message(BaseModel):
@@ -568,6 +581,8 @@ class ChatService:
         user_instructions: Callable[[], str] = lambda: "",
         context: Callable[[], int] = lambda: 0,
         supervise: bool = False,
+        command_rules: Callable[[], Sequence[permissions.CommandRule]] = lambda: (),
+        keep_rules: Callable[[Sequence[permissions.CommandRule]], None] = lambda rules: None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -575,6 +590,8 @@ class ChatService:
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None)))
         self._policy = policy  # None: no tools at all
         self._trust = trust  # remember a folder the user allowed "always"
+        self._command_rules = command_rules  # the user's rules for commands, read at each command
+        self._keep_rules = keep_rules  # remember rules the user made from a command card
         self._language = language  # the language answers should be in
         self._about = about  # facts about the running model, for the model itself
         self._user_instructions = user_instructions  # the user's own instructions (settings)
@@ -1850,6 +1867,16 @@ class ChatService:
             self._auto_approve.add(chat.id)
         return decision
 
+    def _rule_scope(self, chat: Chat, cwd: Path, policy: Policy) -> Path | None:
+        """Where a rule made from a command card counts: the chat's project, else the folder
+        the command runs in; None (everywhere) only when that is the home folder or outside
+        it, where a rule for one folder means nothing."""
+        found = self._project_of(chat)
+        folder = Path(found[0].path).resolve() if found is not None else cwd
+        if folder == policy.home or not folder.is_relative_to(policy.home):
+            return None
+        return folder
+
     def _finish(self, chat: Chat, answer: Message, call: ToolCall, status: str, output: str) -> None:
         call.status, call.output = status, output  # type: ignore[assignment]
         self._save(chat)
@@ -2228,9 +2255,29 @@ class ChatService:
         if result.command is not None:
             command = result.command
             call.command = CommandView(command=command.command, cwd=command.shown_cwd)
-            if await self._ask(chat, answer, call) == "reject":
-                call.command = call.command.model_copy(update={"status": "rejected"})
-                return self._finish(chat, answer, call, "rejected", "The user did not allow this command.")
+            rules = tuple(self._command_rules())
+            verdict = await asyncio.to_thread(  # its patterns are expanded on disk
+                permissions.judge, command.command, command.cwd, rules, home=policy.home, reachable=policy.reachable
+            )
+            if verdict.decision == "deny":
+                call.command = call.command.model_copy(update={"status": "rejected", "rules": list(verdict.rules)})
+                return self._finish(chat, answer, call, "rejected", RULE_DENIED.format(rule=verdict.rules[0]))
+            if verdict.decision == "allow":
+                call.command = call.command.model_copy(update={"rules": list(verdict.rules)})
+            else:
+                scope = self._rule_scope(chat, command.cwd, policy)
+                call.command = call.command.model_copy(
+                    update={"suggest": list(verdict.suggest), "scope": policy.show(scope) if scope else ""}
+                )
+                decision = await self._ask(chat, answer, call)
+                if decision == "reject":
+                    call.command = call.command.model_copy(update={"status": "rejected", "suggest": []})
+                    return self._finish(chat, answer, call, "rejected", "The user did not allow this command.")
+                if decision == "rule" and verdict.suggest:
+                    folder = str(scope) if scope else ""
+                    self._keep_rules([permissions.CommandRule(pattern=p, folder=folder) for p in verdict.suggest])
+                    call.command = call.command.model_copy(update={"rules": list(verdict.suggest)})
+                call.command = call.command.model_copy(update={"suggest": []})
             call.status = "running"
             call.command = call.command.model_copy(update={"status": "running"})
             self._publish_message(chat, answer)

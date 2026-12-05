@@ -16,7 +16,7 @@
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import Undo2 from "@lucide/svelte/icons/undo-2";
   import X from "@lucide/svelte/icons/x";
-  import { t, toolText } from "../lib/i18n";
+  import { t, tf, toolText } from "../lib/i18n";
   import { decide, notify, undoChange } from "../lib/store.svelte";
   import type { ToolCall } from "../lib/types";
 
@@ -67,6 +67,11 @@
   );
 
   const expandable = $derived(!call.change && !call.command && !!call.output);
+  // "Always allow" keeps these rules (agent/permissions.py); none for a command no rule may allow.
+  const suggest = $derived(call.command?.suggest ?? []);
+  const ruleScope = $derived(
+    call.command?.scope ? tf("tool.rule.here", { folder: call.command.scope }) : t("tool.rule.everywhere"),
+  );
 
   async function act(action: () => Promise<void>) {
     busy = true;
@@ -122,6 +127,14 @@
     <pre class="output">{call.output}</pre>
   {/if}
 
+  {#if awaiting && !askingAccess && suggest.length}
+    <div class="offer">
+      <span>{t("tool.rule.offer")}</span>
+      {#each suggest as rule (rule)}<code>{rule}</code>{/each}
+      <span class="scope">{ruleScope}</span>
+    </div>
+  {/if}
+
   {#if askingAccess}
     <div class="actions">
       <span class="ask">{t("tool.awaiting")}</span>
@@ -146,6 +159,11 @@
       <button class="btn ghost small" title={t("tool.allow_all.hint")} disabled={busy} onclick={() => act(() => decide(call.id, "always"))}>
         {t("tool.allow_all")}
       </button>
+      {#if suggest.length}
+        <button class="btn ghost small" title={t("tool.rule.hint")} disabled={busy} onclick={() => act(() => decide(call.id, "rule"))}>
+          {t("tool.rule.always")}
+        </button>
+      {/if}
       <button class="btn primary small" disabled={busy} onclick={() => act(() => decide(call.id, "approve"))}>
         {#if call.command}<Play size={14} /> {t("tool.run")}{:else}<Check size={14} /> {t("tool.approve")}{/if}
       </button>
@@ -169,12 +187,17 @@
         <span class="label"><LoaderCircle class="spin" size={14} /> {t("tool.command.running")}</span>
       {:else if call.command.status === "timeout"}
         <span class="label warn"><CircleAlert size={14} /> {t("tool.command.timeout")}</span>
+      {:else if call.command.status === "rejected" && call.command.rules?.length}
+        <span class="label"><X size={14} /> {t("tool.rule.denied")} <code>{call.command.rules[0]}</code></span>
       {:else if call.command.status === "rejected"}
         <span class="label"><X size={14} /> {t("tool.command.rejected")}</span>
       {:else}
         <span class="label" class:ok={call.command.exit_code === 0} class:warn={call.command.exit_code !== 0}>
           {t("tool.command.exit")}: {call.command.exit_code}
         </span>
+      {/if}
+      {#if call.command.status !== "rejected" && call.command.rules?.length}
+        <span class="by-rule">{t("tool.rule.allowed")} {#each call.command.rules as rule (rule)}<code>{rule}</code>{/each}</span>
       {/if}
     </div>
   {:else if call.access?.status === "denied"}
@@ -385,5 +408,37 @@
 
   .label.warn {
     color: var(--amber);
+  }
+
+  .actions code {
+    margin-left: 6px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--bright);
+  }
+
+  .by-rule {
+    color: var(--faint);
+  }
+
+  .offer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    padding: 7px 12px;
+    border-top: 1px solid var(--rule);
+    font-size: 12px;
+    color: var(--dim);
+  }
+
+  .offer code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--bright);
+  }
+
+  .offer .scope {
+    color: var(--faint);
   }
 </style>

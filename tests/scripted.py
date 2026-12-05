@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 
 from meitapo.agent.changes import ChangeLog
+from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.app.chat import Chat, ChatService, Decision, Message
 from meitapo.app.events import EventBus
@@ -71,13 +72,15 @@ def run_task(
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
     earlier: Iterable[Message] = (), about: str = "", chat: Callable[[ChatService], Chat] | None = None,
-    instructions: str = "", context: int = 0, supervise: bool = False,
+    instructions: str = "", context: int = 0, supervise: bool = False, rules: list[CommandRule] | None = None,
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
     `chat`: makes the chat to send in (a project's), else a new chat of its own;
     `instructions`: the user's own (settings); `context`: the model's context size;
-    `supervise`: review the work (the app does; off by default, as most tests script no review)."""
+    `supervise`: review the work (the app does; off by default, as most tests script no review);
+    `rules`: the user's command rules (rules kept from a command card are added to it)."""
     model = Model(steps, guided)
+    rules = rules if rules is not None else []
     policy = Policy(
         home=home,
         trusted=tuple(Workspace(path=str(home / p), access=a) for p, a in trusted),
@@ -90,7 +93,7 @@ def run_task(
         auto_decide=lambda call: decide,
         web_client=lambda: httpx.Client(transport=httpx.MockTransport(internet or _offline)),
         about=lambda: about, user_instructions=lambda: instructions, context=lambda: context,
-        supervise=supervise,
+        supervise=supervise, command_rules=lambda: rules, keep_rules=rules.extend,
     )  # fmt: skip
 
     async def scenario() -> Chat:

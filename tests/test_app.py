@@ -954,3 +954,34 @@ def test_every_refusal_code_has_words_in_both_languages():
         key = f'"refusal.{code}"'
         assert key in uk and key in en, code
     assert re.search(r'"refusal\.change\.stale": "[^"]*\{path\}', en)
+
+
+def test_command_rules_are_checked_and_kept(tmp_path: Path):
+    """The user's rules for commands (agent/permissions.py) are set only through the API the
+    window uses; a pattern the app cannot read is refused with a code, never kept."""
+    from meitapo.settings import load_settings
+
+    app, ctx = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    with TestClient(app, base_url=ORIGIN) as client:
+        rules = [
+            {"pattern": " pytest * ", "effect": "allow", "folder": ""},
+            {"pattern": "rm *", "effect": "deny", "folder": str(folder)},
+            {"pattern": "pytest *", "effect": "deny", "folder": ""},  # the same rule again: the last wins
+        ]
+        saved = client.put("/api/command-rules", headers=headers, json={"rules": rules})
+        assert saved.status_code == 200
+        assert saved.json()["command_rules"] == [
+            {"pattern": "pytest *", "effect": "deny", "folder": ""},
+            {"pattern": "rm *", "effect": "deny", "folder": str(folder.resolve())},
+        ]
+        bad = client.put("/api/command-rules", headers=headers, json={"rules": [{"pattern": "pytest; rm *"}]})
+        assert bad.status_code == 400 and bad.json()["code"] == "rule.bad_pattern"
+        assert bad.json()["params"] == {"pattern": "pytest; rm *"}
+        nowhere = client.put(
+            "/api/command-rules", headers=headers, json={"rules": [{"pattern": "ls", "folder": "relative/x"}]}
+        )
+        assert nowhere.json()["code"] == "folder.not_folder"
+    assert [r.pattern for r in load_settings(ctx.settings_path).command_rules] == ["pytest *", "rm *"]

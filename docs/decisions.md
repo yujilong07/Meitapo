@@ -749,3 +749,39 @@ once (`looped`). A call whose arguments went round is not run, and its result sa
 Rejected: a token limit on steps (a long file in one write is legitimate, and the limit
 that fits a 1.7B model on a laptop cuts a 30B model's work); more sentence-end marks
 (commas end clauses in working text too).
+
+## 44. Command rules: the user's approval given in advance (2026-12-05)
+
+Every command waited for the user, so a task that runs its tests twenty times asked twenty
+times. As Claude Code's `permissions.allow` / `deny`, the user can now keep rules
+(`agent/permissions.py`, in the settings): `pytest *` runs without asking, `git push *`
+is never run and the model is told which rule refused it, as a fact (the same command will
+be refused again, so nothing says "try again").
+
+- **A pattern is words, not text.** The command is read as the shell reads its quoting;
+  a last word `*` is any further words. `pytest *` never matches `pytestx` or
+  `pytest; rm -rf ~`.
+- **A line runs without asking only when the app reads all of it** and every simple command
+  in it is allowed (`cd` needs no rule). Variables, `$(...)`, backquotes, subshells, file
+  redirections (`>`, `<`; `2>&1` and `>/dev/null` are fine) and an assignment before the
+  command (`LD_PRELOAD=...`) are always shown to the user: their words are not known, or
+  they write files outside the diffs.
+- **A rule never opens a secret.** A word that names a secret or Meitapo's data, as written
+  or as its pattern expands (`~/.ss*`), sends the command to the user, who still decides.
+- **A deny rule refuses any part**, read the same way, or word by word between operators
+  when the line cannot be read, and wins over an allow rule.
+- **"Always allow" on a command card** keeps the rules the card shows (one per part, its
+  name and subcommands then `*`: `npm run build *`, `python3 -m pytest *`), for the chat's
+  project, else the folder the command ran in (everywhere when that is the home folder). A
+  program that runs any code it is given (`bash -c`, `node -e`, `sudo`) is never offered.
+- **Only the user makes rules**: they live in the settings, which the model can never
+  reach, and the API checks each pattern (`rule.bad_pattern`).
+
+Rejected: rules in the project's own files (as `.claude/settings.json`): the model writes
+those files, so a project could allow itself anything. Matching the command as text
+(`startswith`): `pytest; rm -rf ~` starts with `pytest`.
+
+Not solved by rules: an allowed program runs with the user's rights, so `pytest *` runs
+whatever the tests do, and in a folder trusted "auto" the model writes the tests without
+asking. A rule decides whether to ask, not what the code may touch; that needs a sandboxed
+shell (README roadmap, point 7). Trial runs keep their own card and always ask.

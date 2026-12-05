@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import uvicorn
@@ -25,6 +26,8 @@ from meitapo.engines.server import DEFAULT_HOST, free_port
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.tools import system_language
 from meitapo.review.service import ReviewService
+from meitapo.agent import permissions
+from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.paths import data_dir
 from meitapo.settings import Settings, load_settings, update_settings
@@ -66,6 +69,8 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         lambda: runtime.base_url,
         policy=_policy,
         trust=lambda folder: _trust(bus, folder),
+        command_rules=lambda: load_settings().command_rules,
+        keep_rules=lambda rules: _keep_rules(bus, rules),
         language=language,
         changes=changes,
         search_key=lambda: load_settings().search_key,
@@ -125,6 +130,16 @@ def _trust(bus: EventBus, folder: Path) -> None:
         return settings.model_copy(update={"workspaces": (*settings.workspaces, Workspace(path=str(folder)))})
 
     settings = update_settings(add)
+    bus.publish("settings", settings=settings.view())
+
+
+def _keep_rules(bus: EventBus, rules: Sequence[CommandRule]) -> None:
+    """The user allowed a command "always": remember its rules."""
+    settings = update_settings(
+        lambda current: current.model_copy(
+            update={"command_rules": permissions.with_rules(current.command_rules, rules)}
+        )
+    )
     bus.publish("settings", settings=settings.view())
 
 

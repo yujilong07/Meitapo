@@ -25,6 +25,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meitapo import __version__
 from meitapo.agent.instructions import USER_LENGTH
+from meitapo.agent import permissions
+from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
 from meitapo.review.service import ReviewService
 from meitapo.review.source import Mode, SourceError, Target
@@ -80,6 +82,10 @@ class WorkspacesRequest(BaseModel):
     workspaces: list[Workspace]
 
 
+class CommandRulesRequest(BaseModel):
+    rules: list[CommandRule] = Field(max_length=500)
+
+
 class ReviewRequest(BaseModel):
     folder: str
     mode: Mode = "working"
@@ -91,7 +97,7 @@ class FixDecision(BaseModel):
 
 
 class DecisionRequest(BaseModel):
-    decision: Literal["approve", "reject", "always"]
+    decision: Literal["approve", "reject", "always", "rule"]
 
 
 class PickRequest(BaseModel):
@@ -227,6 +233,28 @@ def create_app(ctx: AppContext) -> FastAPI:
             checked.append(Workspace(path=str(path.resolve()), access=ws.access))
         settings = update_settings(
             lambda current: current.model_copy(update={"workspaces": tuple(checked)}), ctx.settings_path
+        )
+        ctx.bus.publish("settings", settings=settings.view())
+        return settings.view()
+
+    @app.put("/api/command-rules")
+    def set_command_rules(req: CommandRulesRequest) -> dict:
+        """The user's rules for commands, all of them (agent/permissions.py)."""
+        checked: list[CommandRule] = []
+        for rule in req.rules:
+            problem = permissions.pattern_error(rule.pattern)
+            if problem is not None:
+                raise _refuse(400, f"not a rule: {rule.pattern} ({problem})", "rule.bad_pattern", pattern=rule.pattern)
+            folder = ""
+            if rule.folder:
+                path = Path(rule.folder).expanduser()
+                if not path.is_absolute() or not path.is_dir():
+                    raise _refuse(400, f"not a folder: {rule.folder}", "folder.not_folder", path=rule.folder)
+                folder = str(path.resolve())
+            checked.append(rule.model_copy(update={"folder": folder}))
+        settings = update_settings(
+            lambda current: current.model_copy(update={"command_rules": permissions.with_rules((), checked)}),
+            ctx.settings_path,
         )
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
