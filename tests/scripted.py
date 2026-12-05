@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 
 from meitapo.agent.changes import ChangeLog
+from meitapo.agent.mcp import McpHub
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.app.chat import Chat, ChatService, Decision, Message
@@ -73,12 +74,14 @@ def run_task(
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
     earlier: Iterable[Message] = (), about: str = "", chat: Callable[[ChatService], Chat] | None = None,
     instructions: str = "", context: int = 0, supervise: bool = False, rules: list[CommandRule] | None = None,
+    mcp_hub: McpHub | None = None, kept_tools: list[tuple[str, str]] | None = None,
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
     `chat`: makes the chat to send in (a project's), else a new chat of its own;
     `instructions`: the user's own (settings); `context`: the model's context size;
     `supervise`: review the work (the app does; off by default, as most tests script no review);
-    `rules`: the user's command rules (rules kept from a command card are added to it)."""
+    `rules`: the user's command rules (rules kept from a command card are added to it);
+    `mcp_hub`: MCP servers (agent/mcp.py), `kept_tools`: tools the user allows "always" from a card."""
     model = Model(steps, guided)
     rules = rules if rules is not None else []
     policy = Policy(
@@ -93,7 +96,8 @@ def run_task(
         auto_decide=lambda call: decide,
         web_client=lambda: httpx.Client(transport=httpx.MockTransport(internet or _offline)),
         about=lambda: about, user_instructions=lambda: instructions, context=lambda: context,
-        supervise=supervise, command_rules=lambda: rules, keep_rules=rules.extend,
+        supervise=supervise, command_rules=lambda: rules, keep_rules=rules.extend, mcp_hub=mcp_hub,
+        keep_mcp_tool=lambda server, tool: (kept_tools if kept_tools is not None else []).append((server, tool)),
     )  # fmt: skip
 
     async def scenario() -> Chat:

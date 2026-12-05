@@ -27,6 +27,7 @@ from meitapo.agent.changes import ChangeLog
 from meitapo.agent.tools import system_language
 from meitapo.review.service import ReviewService
 from meitapo.agent import permissions
+from meitapo.agent.mcp import McpHub
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.paths import data_dir
@@ -64,6 +65,10 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     runtime = ModelRuntime(bus)
     language = system_language()
     changes = ChangeLog()
+    hub = McpHub(
+        lambda: load_settings().mcp_servers, data_dir() / "logs", on_change=lambda: bus.publish("mcp", servers=hub.status())
+    )
+    threading.Thread(target=hub.refresh, name="meitapo-mcp", daemon=True).start()  # servers start meanwhile
     chats = ChatService(
         bus,
         lambda: runtime.base_url,
@@ -71,6 +76,8 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         trust=lambda folder: _trust(bus, folder),
         command_rules=lambda: load_settings().command_rules,
         keep_rules=lambda rules: _keep_rules(bus, rules),
+        mcp_hub=hub,
+        keep_mcp_tool=lambda server, tool: _keep_mcp_tool(bus, hub, server, tool),
         language=language,
         changes=changes,
         search_key=lambda: load_settings().search_key,
@@ -86,7 +93,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
-            pick_folder=picker if window else None,
+            pick_folder=picker if window else None, mcp=hub,
         )  # fmt: skip
     )
 
@@ -112,6 +119,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     except KeyboardInterrupt:
         pass
     finally:
+        hub.close()
         runtime.stop()
         server.should_exit = True
         thread.join(timeout=5)
@@ -141,6 +149,21 @@ def _keep_rules(bus: EventBus, rules: Sequence[CommandRule]) -> None:
         )
     )
     bus.publish("settings", settings=settings.view())
+
+
+def _keep_mcp_tool(bus: EventBus, hub: McpHub, server: str, tool: str) -> None:
+    """The user allowed an MCP tool "always": it runs without asking from now on."""
+
+    def add(settings: Settings) -> Settings:
+        servers = tuple(
+            s.model_copy(update={"allowed": (*s.allowed, tool)}) if s.name == server and tool not in s.allowed else s
+            for s in settings.mcp_servers
+        )
+        return settings.model_copy(update={"mcp_servers": servers})
+
+    settings = update_settings(add)
+    bus.publish("settings", settings=settings.view())
+    hub.refresh()  # the running server's `allowed` follows
 
 
 def _open_window(url: str, picker: FolderPicker, *, debug: bool) -> None:

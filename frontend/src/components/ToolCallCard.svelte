@@ -10,6 +10,7 @@
   import Globe from "@lucide/svelte/icons/globe";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pencil from "@lucide/svelte/icons/pencil";
+  import Plug from "@lucide/svelte/icons/plug";
   import Play from "@lucide/svelte/icons/play";
   import Newspaper from "@lucide/svelte/icons/newspaper";
   import Search from "@lucide/svelte/icons/search";
@@ -37,12 +38,22 @@
     web_search: Globe,
     read_page: Newspaper,
   };
-  const Icon = $derived(icons[call.name as keyof typeof icons] ?? FileText);
+  // A tool of an MCP server the user added (agent/mcp.py): mcp__SERVER__TOOL.
+  const isMcp = $derived(call.name.startsWith("mcp__"));
+  const Icon = $derived(isMcp ? Plug : (icons[call.name as keyof typeof icons] ?? FileText));
+  const mcpArgs = $derived.by(() => {
+    try {
+      return JSON.stringify(JSON.parse(call.arguments || "{}"), null, 2);
+    } catch {
+      return call.arguments;
+    }
+  });
   const awaiting = $derived(call.status === "awaiting");
   // An access request is shown while it waits; afterwards the card is about the action itself.
   const askingAccess = $derived(awaiting && call.access?.status === "pending");
 
   const subject = $derived.by(() => {
+    if (isMcp) return call.mcp ? `${call.mcp.server} · ${call.mcp.tool}` : call.name.slice(5).replace("__", " · ");
     try {
       const args = JSON.parse(call.arguments || "{}");
       if (args.command) return "";
@@ -87,7 +98,7 @@
 <div class="call status-{call.status}">
   <button class="head" onclick={() => (open = !open)} disabled={!expandable}>
     <span class="icon"><Icon size={13} /></span>
-    <span class="what">{toolText(call.name)}</span>
+    <span class="what">{isMcp ? t("tool.mcp") : toolText(call.name)}</span>
     <span class="subject">{subject}</span>
     {#if call.change}
       <span class="counts">
@@ -115,6 +126,10 @@
     {#if call.command.output}
       <pre class="output">{call.command.output}</pre>
     {/if}
+  {/if}
+
+  {#if call.mcp && mcpArgs && mcpArgs !== "{}"}
+    <pre class="command">{mcpArgs}</pre>
   {/if}
 
   {#if call.change}
@@ -159,6 +174,11 @@
       <button class="btn ghost small" title={t("tool.allow_all.hint")} disabled={busy} onclick={() => act(() => decide(call.id, "always"))}>
         {t("tool.allow_all")}
       </button>
+      {#if call.mcp}
+        <button class="btn ghost small" title={t("tool.mcp.always.hint")} disabled={busy} onclick={() => act(() => decide(call.id, "rule"))}>
+          {t("tool.mcp.always")}
+        </button>
+      {/if}
       {#if suggest.length}
         <button class="btn ghost small" title={t("tool.rule.hint")} disabled={busy} onclick={() => act(() => decide(call.id, "rule"))}>
           {t("tool.rule.always")}
@@ -199,6 +219,19 @@
       {#if call.command.status !== "rejected" && call.command.rules?.length}
         <span class="by-rule">{t("tool.rule.allowed")} {#each call.command.rules as rule (rule)}<code>{rule}</code>{/each}</span>
       {/if}
+    </div>
+  {:else if call.mcp && call.mcp.status !== "pending"}
+    <div class="actions">
+      {#if call.mcp.status === "running"}
+        <span class="label"><LoaderCircle class="spin" size={14} /> {t("tool.command.running")}</span>
+      {:else if call.mcp.status === "rejected"}
+        <span class="label"><X size={14} /> {t("tool.command.rejected")}</span>
+      {:else if call.mcp.status === "error"}
+        <span class="label warn"><CircleAlert size={14} /> {t("tool.mcp.failed")}</span>
+      {:else}
+        <span class="label ok"><Check size={14} /> {t("tool.mcp.done")}</span>
+      {/if}
+      {#if call.mcp.allowed}<span class="by-rule">{t("tool.mcp.allowed")}</span>{/if}
     </div>
   {:else if call.access?.status === "denied"}
     <div class="actions"><span class="label"><X size={14} /> {t("tool.access.denied")}</span></div>

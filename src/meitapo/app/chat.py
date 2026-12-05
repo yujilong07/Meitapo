@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -38,7 +39,7 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web
-from meitapo.agent import permissions
+from meitapo.agent import mcp, permissions
 from meitapo.agent import plan as taskplan
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
@@ -281,6 +282,15 @@ class CommandView(BaseModel):
     scopes: list[str] = []
 
 
+class McpView(BaseModel):
+    """A call to a tool of an MCP server the user added (agent/mcp.py)."""
+
+    server: str
+    tool: str  # its name on the server
+    status: Literal["pending", "running", "done", "rejected", "error"] = "pending"
+    allowed: bool = False  # run without asking: the user allowed this tool "always"
+
+
 class WebView(BaseModel):
     """A search or page read: what goes out to the internet."""
 
@@ -299,6 +309,7 @@ class ToolCall(BaseModel):
     access: AccessView | None = None
     command: CommandView | None = None
     web: WebView | None = None
+    mcp: McpView | None = None
     # For the interface, as the app read the call: "plan" (update_plan): the plan as kept, JSON.
     detail: dict[str, str] = {}
 
@@ -583,6 +594,8 @@ class ChatService:
         supervise: bool = False,
         command_rules: Callable[[], Sequence[permissions.CommandRule]] = lambda: (),
         keep_rules: Callable[[Sequence[permissions.CommandRule]], None] = lambda rules: None,
+        mcp_hub: mcp.McpHub | None = None,
+        keep_mcp_tool: Callable[[str, str], None] = lambda server, tool: None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -592,6 +605,11 @@ class ChatService:
         self._trust = trust  # remember a folder the user allowed "always"
         self._command_rules = command_rules  # the user's rules for commands, read at each command
         self._keep_rules = keep_rules  # remember rules the user made from a command card
+        self._mcp_hub = mcp_hub  # the MCP servers the user added (agent/mcp.py)
+        self._keep_mcp_tool = keep_mcp_tool  # remember a tool the user allowed "always"
+        # chat id -> the MCP tools its task was started with, by the name the model calls:
+        # the same set for the whole task (the tools are in the prompt the cache keys on).
+        self._mcp: dict[str, dict[str, mcp.McpTool]] = {}
         self._language = language  # the language answers should be in
         self._about = about  # facts about the running model, for the model itself
         self._user_instructions = user_instructions  # the user's own instructions (settings)
@@ -982,6 +1000,7 @@ class ChatService:
             self._starts[chat.id] = folder  # relative paths start in the folder the request is about
         self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
         self._rules[chat.id] = self._read_rules(chat)
+        self._mcp[chat.id] = await self._mcp_tools()
         self._carry_plan(chat)
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
@@ -1692,7 +1711,7 @@ class ChatService:
             "stream_options": {"include_usage": True},
         }
         if policy:
-            payload["tools"] = STEP_SPECS
+            payload["tools"] = STEP_SPECS + [tool.spec() for tool in self._mcp.get(chat.id, {}).values()]
             if choice:
                 payload["tool_choice"] = choice
         if choice == "none" or not policy:
@@ -1849,7 +1868,7 @@ class ChatService:
         commands, "always" means: allow everything else in this task without asking."""
         if self._auto_decide is not None:
             return self._auto_decide(call)
-        acting = call.change is not None or call.command is not None or call.web is not None
+        acting = call.change is not None or call.command is not None or call.web is not None or call.mcp is not None
         if acting and chat.id in self._auto_approve:
             return "approve"
         call.status = "awaiting"
@@ -2208,10 +2227,65 @@ class ChatService:
                 call.access = call.access.model_copy(update={"status": "denied"})
             if call.command and call.command.status == "pending":
                 call.command = call.command.model_copy(update={"status": "rejected"})
+            if call.mcp and call.mcp.status in ("pending", "running"):
+                call.mcp = call.mcp.model_copy(update={"status": "rejected"})
             self._finish(chat, answer, call, "rejected", "The user stopped the task.")
             raise
 
+    async def _mcp_tools(self) -> dict[str, mcp.McpTool]:
+        """The MCP tools a task starts with: of the servers that are ready (waiting a little
+        for those starting), by the name the model calls; the first of two that would
+        have the same name."""
+        if self._mcp_hub is None or self._policy is None:
+            return {}
+        tools = await asyncio.to_thread(self._mcp_hub.tools)
+        found: dict[str, mcp.McpTool] = {}
+        for tool in tools:
+            found.setdefault(tool.function, tool)
+        return found
+
+    async def _run_mcp(self, chat: Chat, answer: Message, call: ToolCall, tool: mcp.McpTool) -> None:
+        """A call to an MCP server's tool: approved by the user (or allowed "always" for
+        this tool), run, its result marked as information from a program."""
+        assert self._mcp_hub is not None
+        try:
+            arguments = json.loads(call.arguments or "{}")
+        except ValueError:
+            arguments = None
+        if not isinstance(arguments, dict):
+            return self._finish(chat, answer, call, "error", "Error: the arguments must be a JSON object.")
+        allowed = self._mcp_hub.allowed(tool)
+        call.mcp = McpView(server=tool.server, tool=tool.name, allowed=allowed)
+        if not allowed:
+            decision = await self._ask(chat, answer, call)
+            if decision == "reject":
+                call.mcp = call.mcp.model_copy(update={"status": "rejected"})
+                return self._finish(chat, answer, call, "rejected", "The user did not allow this call.")
+            if decision == "rule":
+                self._keep_mcp_tool(tool.server, tool.name)
+                call.mcp = call.mcp.model_copy(update={"allowed": True})
+        call.status = "running"
+        call.mcp = call.mcp.model_copy(update={"status": "running"})
+        self._publish_message(chat, answer)
+        cancel = threading.Event()
+        try:
+            result = await asyncio.to_thread(self._mcp_hub.call, tool, arguments, cancel)
+        except asyncio.CancelledError:
+            cancel.set()  # the server is told the request is cancelled
+            raise
+        call.mcp = call.mcp.model_copy(update={"status": "error" if result.failed else "done"})
+        return self._finish(chat, answer, call, "error" if result.failed else "done", result.text)
+
     async def _run_tool(self, chat: Chat, answer: Message, call: ToolCall) -> None:
+        tool = self._mcp.get(chat.id, {}).get(call.name)
+        if tool is not None:
+            return await self._run_mcp(chat, answer, call, tool)
+        if call.name.startswith(mcp.PREFIX):
+            names = ", ".join(self._mcp.get(chat.id, {})) or "none"
+            return self._finish(
+                chat, answer, call, "error",
+                f"Error: there is no tool {call.name} in this task. The MCP tools it has: {names}.",
+            )  # fmt: skip
         while True:
             policy = self._policy_for(chat.id)
             assert policy is not None
@@ -2365,6 +2439,12 @@ def _listing(root: Path) -> list[str]:
 
 
 _KNOWN_TOOLS = {spec["function"]["name"] for spec in TOOL_SPECS} | CONTROL_TOOLS | {taskplan.TOOL}
+
+
+def _known_tool(name: str) -> bool:
+    """One of Meitapo's tools, or an MCP server's (whether the task has it is said when run)."""
+    return name in _KNOWN_TOOLS or name.startswith(mcp.PREFIX)
+
 _THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
 # A tool call written as text, in the formats models use. Hermes/Qwen: <tool_call>{json}
 # </tool_call>; Gemma 4: <|tool_call>call:NAME{key:<|"|>text<|"|>}<tool_call|>; and bare
@@ -2436,7 +2516,7 @@ def _written_calls(text: str) -> list[tuple[int, int, str, dict]]:
         except ValueError:
             continue
         call = _json_call(value)
-        if call is not None and call[0] in _KNOWN_TOOLS:
+        if call is not None and _known_tool(call[0]):
             found.append((match.start(), end, *call))
             taken.append((match.start(), end))
     return sorted(found)
@@ -2498,7 +2578,7 @@ def _leaked_call(text: str) -> tuple[str, dict] | None:
     if len(calls) != 1:
         return None
     start, end, name, arguments = calls[0]
-    if (text[:start] + text[end:]).strip() or name == "answer" or name not in _KNOWN_TOOLS:
+    if (text[:start] + text[end:]).strip() or name == "answer" or not _known_tool(name):
         return None
     return name, arguments
 

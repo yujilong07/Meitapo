@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from meitapo.agent.mcp import McpServer
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
 from meitapo.paths import data_dir
@@ -45,6 +46,7 @@ class Settings(BaseModel):
     thinking: bool = False  # let reasoning models think before answering (slower)
     workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
     command_rules: tuple[CommandRule, ...] = ()  # commands run without asking, or never (agent/permissions.py)
+    mcp_servers: tuple[McpServer, ...] = ()  # MCP servers the user added (agent/mcp.py)
     search_key: str = ""  # a Brave Search API key; empty: search without an account
     instructions: str = ""  # the user's own instructions to the model, in every chat (agent/instructions.py)
     appearance: Appearance = Appearance()
@@ -68,10 +70,27 @@ class Settings(BaseModel):
                     kept.append(CommandRule(pattern=item["pattern"], effect="deny", folder=folder if isinstance(folder, str) else ""))
         return kept
 
+    @field_validator("mcp_servers", mode="before")
+    @classmethod
+    def _servers_one_by_one(cls, value: object) -> object:
+        """Each server read on its own, as the rules: one this version cannot read is left
+        out, never all the settings."""
+        if not isinstance(value, (list, tuple)):
+            return ()
+        kept = []
+        for item in value:
+            try:
+                kept.append(McpServer.model_validate(item))
+            except ValidationError:
+                continue
+        return kept
+
     def view(self) -> dict:
-        """What the interface is sent: everything but the key (only whether one is set)."""
-        data = self.model_dump(mode="json", exclude={"search_key"})
+        """What the interface is sent: everything but the secrets (the search key: only
+        whether one is set; an MCP server's environment: only its names)."""
+        data = self.model_dump(mode="json", exclude={"search_key", "mcp_servers"})
         data["search_key_set"] = bool(self.search_key)
+        data["mcp_servers"] = [server.view() for server in self.mcp_servers]
         return data
 
 

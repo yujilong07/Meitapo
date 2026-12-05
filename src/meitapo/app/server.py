@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
+import re
 import secrets
+import shlex
 from contextlib import asynccontextmanager
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +29,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from meitapo import __version__
 from meitapo.agent.instructions import USER_LENGTH
 from meitapo.agent import permissions
+from meitapo.agent.mcp import McpHub, McpServer
+from meitapo.agent.mcp import name_error as mcp_name_error
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
 from meitapo.review.service import ReviewService
@@ -58,6 +63,7 @@ class AppContext:
     reviews: ReviewService | None = None
     # The window's folder dialog (start folder -> chosen folder or None); None without a window.
     pick_folder: Callable[[str], str | None] | None = None
+    mcp: McpHub | None = None  # the MCP servers the user added, running
 
 
 class SendRequest(BaseModel):
@@ -90,6 +96,25 @@ class CommandRuleRequest(BaseModel):
     pattern: str = Field(max_length=permissions.PATTERN_CHARS + 50)
     effect: permissions.Effect = "allow"
     folder: str = ""
+
+
+class McpServerRequest(BaseModel):
+    """An MCP server as the window sends it: the command as typed, the environment as
+    KEY=VALUE lines."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(max_length=32)
+    command: str = Field(max_length=2000)
+    env: str = Field(default="", max_length=20000)
+
+
+class McpNameRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    enabled: bool | None = None  # for /enable
+    tool: str = ""  # for /forget: a tool no longer allowed "always"
 
 
 class RemoveRuleRequest(BaseModel):
@@ -212,6 +237,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "projects": ctx.chats.project_views(),
             "reviews": ctx.reviews.list() if ctx.reviews else [],
             "settings": settings.view(),
+            "mcp": ctx.mcp.status() if ctx.mcp else [],
             "can_pick_folder": ctx.pick_folder is not None,
         }
 
@@ -284,6 +310,72 @@ def create_app(ctx: AppContext) -> FastAPI:
         )
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
+
+    # -- MCP servers (agent/mcp.py): only the user adds them, here ---------------------
+
+    def _servers_changed(settings: Settings) -> dict:
+        ctx.bus.publish("settings", settings=settings.view())
+        if ctx.mcp is not None:
+            ctx.mcp.refresh()
+        return settings.view()
+
+    def _change_server(name: str, change: Callable[[McpServer], McpServer | None]) -> dict:
+        def apply(current: Settings) -> Settings:
+            if not any(server.name == name for server in current.mcp_servers):
+                raise _refuse(404, f"no MCP server {name}", "mcp.missing", name=name)
+            servers = [change(server) if server.name == name else server for server in current.mcp_servers]
+            return current.model_copy(update={"mcp_servers": tuple(s for s in servers if s is not None)})
+
+        return _servers_changed(update_settings(apply, ctx.settings_path))
+
+    @app.post("/api/mcp-servers")
+    def add_mcp_server(req: McpServerRequest) -> dict:
+        name = req.name.strip()
+        if mcp_name_error(name):
+            raise _refuse(400, f"not a server name: {name}", "mcp.bad_name", name=name)
+        try:
+            command = tuple(shlex.split(req.command, posix=os.name == "posix"))
+        except ValueError as exc:  # no `from exc`: the Refusal is the cause the window reads
+            raise _refuse(400, f"the command cannot be read: {exc}", "mcp.no_command")  # noqa: B904
+        if not command:
+            raise _refuse(400, "no command", "mcp.no_command")
+        env: dict[str, str] = {}
+        for line in req.env.splitlines():
+            if not line.strip():
+                continue
+            key, equals, value = line.strip().partition("=")
+            if not equals or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key.strip()):
+                raise _refuse(400, f"not KEY=VALUE: {key}", "mcp.bad_env", line=key.strip()[:40])
+            env[key.strip()] = value
+        server = McpServer(name=name, command=command, env=env)
+
+        def apply(current: Settings) -> Settings:
+            if any(s.name == name for s in current.mcp_servers):
+                raise _refuse(409, f"an MCP server is already named {name}", "mcp.exists", name=name)
+            return current.model_copy(update={"mcp_servers": (*current.mcp_servers, server)})
+
+        return _servers_changed(update_settings(apply, ctx.settings_path))
+
+    @app.post("/api/mcp-servers/remove")
+    def remove_mcp_server(req: McpNameRequest) -> dict:
+        return _change_server(req.name, lambda server: None)
+
+    @app.post("/api/mcp-servers/enable")
+    def enable_mcp_server(req: McpNameRequest) -> dict:
+        return _change_server(req.name, lambda server: server.model_copy(update={"enabled": bool(req.enabled)}))
+
+    @app.post("/api/mcp-servers/forget")
+    def forget_mcp_tool(req: McpNameRequest) -> dict:
+        """A tool allowed "always" is asked about again."""
+        return _change_server(
+            req.name, lambda server: server.model_copy(update={"allowed": tuple(t for t in server.allowed if t != req.tool)})
+        )
+
+    @app.post("/api/mcp-servers/restart")
+    def restart_mcp_server(req: McpNameRequest) -> dict:
+        if ctx.mcp is not None:
+            ctx.mcp.restart(req.name)
+        return {"mcp": ctx.mcp.status() if ctx.mcp else []}
 
     # -- model runtime ------------------------------------------------------------
 

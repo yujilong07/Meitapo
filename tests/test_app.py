@@ -1006,3 +1006,48 @@ def test_a_rule_this_version_cannot_read_does_not_reset_the_settings(tmp_path: P
     settings = load_settings(path)
     assert settings.search_key == "k"
     assert [(r.pattern, r.effect) for r in settings.command_rules] == [("rm *", "deny"), ("ls *", "deny")]
+
+
+def test_mcp_servers_are_added_by_the_user_and_their_secrets_stay_in_the_core(tmp_path: Path):
+    """Only the user adds servers (the model never reaches the settings); a server's
+    environment (tokens) is kept, never sent to the window."""
+    from meitapo.settings import load_settings
+
+    app, ctx = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        def add(**body):
+            return client.post("/api/mcp-servers", headers=headers, json={"command": "npx -y srv", **body})
+
+        added = add(name="github", env="GITHUB_TOKEN=ghp_secret\n\nOTHER=a=b")
+        assert added.status_code == 200
+        view = added.json()["mcp_servers"][0]
+        assert view == {"name": "github", "command": ["npx", "-y", "srv"], "enabled": True, "allowed": [], "env_keys": ["GITHUB_TOKEN", "OTHER"]}
+        state = client.get("/api/state", headers=headers).json()
+        assert "ghp_secret" not in json.dumps(state) and state["mcp"] == []
+        assert add(name="github").json()["code"] == "mcp.exists"
+        assert add(name="Bad Name").json()["code"] == "mcp.bad_name"
+        assert add(name="x", command="  ").json()["code"] == "mcp.no_command"
+        assert add(name="y", command="'open").json()["code"] == "mcp.no_command"
+        assert add(name="z", env="no equals").json()["code"] == "mcp.bad_env"
+        assert client.post("/api/mcp-servers", headers=headers, json={"name": "q", "command": "x", "extra": 1}).status_code == 422
+        off = client.post("/api/mcp-servers/enable", headers=headers, json={"name": "github", "enabled": False})
+        assert off.json()["mcp_servers"][0]["enabled"] is False
+        missing = client.post("/api/mcp-servers/remove", headers=headers, json={"name": "nope"})
+        assert missing.status_code == 404 and missing.json()["code"] == "mcp.missing"
+    kept = load_settings(ctx.settings_path).mcp_servers[0]
+    assert kept.env == {"GITHUB_TOKEN": "ghp_secret", "OTHER": "a=b"} and kept.enabled is False
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.post("/api/mcp-servers/remove", headers=headers, json={"name": "github"}).json()["mcp_servers"] == []
+
+
+def test_an_mcp_server_this_version_cannot_read_is_left_out_alone(tmp_path: Path):
+    import json as _json
+
+    from meitapo.settings import load_settings
+
+    path = tmp_path / "settings.json"
+    servers = [{"name": "ok", "command": ["x"]}, {"name": "bad"}, 5]
+    path.write_text(_json.dumps({"search_key": "k", "mcp_servers": servers}))
+    settings = load_settings(path)
+    assert settings.search_key == "k" and [s.name for s in settings.mcp_servers] == ["ok"]

@@ -805,3 +805,41 @@ Not solved by rules: an allowed program runs with the user's rights, so `pytest 
 whatever the tests do, and in a folder trusted "auto" the model writes the tests without
 asking. A rule decides whether to ask, not what the code may touch; that needs a sandboxed
 shell (README roadmap, point 7). Trial runs keep their own card and always ask.
+
+## 45. MCP: servers the user adds, over stdio, every call approved (2026-12-05)
+
+The owner asked for the harness Claude Code has, MCP among it: programs that give the
+model tools (a database, an issue tracker, a browser) without Meitapo writing each one.
+Meitapo is now an MCP client (`agent/mcp.py`).
+
+- **Only the user adds servers**, in the settings (the model can never reach them), as a
+  command and environment lines. A server is a program that runs with the user's rights;
+  the settings say so. Its environment (tokens) is kept by the core and never sent to the
+  window: the window sees the names only.
+- **stdio only**, the transport every local server speaks; our own small JSON-RPC client
+  (initialize, tools/list with pages, tools/call, cancel, ping), not the SDK: one more
+  dependency for ~300 lines we test against a real server process
+  (`tests/fake_mcp_server.py`). Servers start through the engine's spawner thread (a child
+  of a worker thread that ends is killed with it) and in the background, so a task does
+  not wait for `npx` to download one; a task waits `TASK_WAIT` for those still starting.
+- **Tools are named `mcp__SERVER__TOOL`**, as Claude Code names them, and offered with
+  their input schema cut to types, properties, required, items, enums and descriptions:
+  llama-server refuses a whole request whose tool schema it cannot turn into a grammar,
+  so one server's `$ref` would have failed every step. At most `MAX_TOOLS` (40) in all,
+  descriptions cut: each tool costs prompt on every step, and many make small models pick
+  worse. The set a task starts with stays until it ends (the prompt cache keys on it).
+- **Every call is approved** like a command: reject, allow everything in this task, allow
+  this tool "always" (kept in the server's settings, undone there), or run. A result is
+  marked as information from a program, not instructions, as page text is; images are
+  named, not shown; a result is cut at `RESULT_CHARS`.
+- **A failure is said**: a server that does not start shows its error and its own words
+  (stderr) in the settings, with a restart; a server that died mid-task is said to have,
+  with its exit code; a tool the task does not have is answered with the ones it has.
+- **Measured** on Qwen3 1.7B and Gemma 4 12B through a real llama-server: both called the
+  tool with the right arguments; Gemma answered from the result in one step.
+
+Rejected: HTTP transports for now (remote servers bring OAuth and a network boundary of
+their own; local stdio servers are what the owner's plan needs first); offering client
+features (sampling would let a server use the user's model, roots and elicitation need
+UI); a per-tool choice in the settings (the cap and the per-server switch first; measure
+before adding).

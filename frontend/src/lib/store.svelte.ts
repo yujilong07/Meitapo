@@ -8,6 +8,7 @@ import type {
   ChatSummary,
   CommandRule,
   Feature,
+  McpStatus,
   Project,
   Review,
   ReviewMode,
@@ -35,6 +36,7 @@ interface AppState {
   review: Review | null; // the open review; null shows the "new review" form
   notice: string | null; // a transient error to show the user
   canPickFolder: boolean; // the window can show its folder dialog (not in a browser tab)
+  mcp: McpStatus[]; // the MCP servers, as they run now
 }
 
 export const app: AppState = $state({
@@ -53,6 +55,7 @@ export const app: AppState = $state({
   review: null,
   notice: null,
   canPickFolder: false,
+  mcp: [],
 });
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -80,7 +83,9 @@ async function refresh(): Promise<void> {
     reviews: ReviewSummary[];
     projects: Project[];
     can_pick_folder: boolean;
+    mcp: McpStatus[];
   }>("/state");
+  app.mcp = state.mcp;
   app.canPickFolder = state.can_pick_folder;
   app.projects = state.projects;
   app.runtime = state.runtime;
@@ -107,6 +112,9 @@ function handle(event: AppEvent): void {
       break;
     case "settings":
       app.settings = event.settings;
+      break;
+    case "mcp":
+      app.mcp = event.servers;
       break;
     case "projects":
       app.projects = event.projects;
@@ -237,6 +245,28 @@ export async function setWorkspaces(workspaces: Workspace[]): Promise<void> {
 /** One rule at a time, on the rules as saved: a rule kept from a command card meanwhile stays. */
 export async function addCommandRule(rule: CommandRule): Promise<void> {
   app.settings = await post<Settings>("/command-rules", rule);
+}
+
+// -- MCP servers (only the user adds them) -------------------------------------------
+
+export async function addMcpServer(name: string, command: string, env: string): Promise<void> {
+  app.settings = await post<Settings>("/mcp-servers", { name, command, env });
+}
+
+export async function removeMcpServer(name: string): Promise<void> {
+  app.settings = await post<Settings>("/mcp-servers/remove", { name });
+}
+
+export async function setMcpEnabled(name: string, enabled: boolean): Promise<void> {
+  app.settings = await post<Settings>("/mcp-servers/enable", { name, enabled });
+}
+
+export async function forgetMcpTool(name: string, tool: string): Promise<void> {
+  app.settings = await post<Settings>("/mcp-servers/forget", { name, tool });
+}
+
+export async function restartMcpServer(name: string): Promise<void> {
+  app.mcp = (await post<{ mcp: McpStatus[] }>("/mcp-servers/restart", { name })).mcp;
 }
 
 export async function removeCommandRule(rule: CommandRule): Promise<void> {

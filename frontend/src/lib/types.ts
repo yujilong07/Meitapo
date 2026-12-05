@@ -126,6 +126,30 @@ export interface CommandRule {
   folder: string; // "" for everywhere
 }
 
+/** A call to a tool of an MCP server the user added. */
+export interface McpView {
+  server: string;
+  tool: string; // its name on the server
+  status: "pending" | "running" | "done" | "rejected" | "error";
+  allowed: boolean; // the user allowed this tool "always"
+}
+
+/** An MCP server as the settings keep it, and how it runs now. */
+export interface McpServerView {
+  name: string;
+  command: string[];
+  env_keys: string[]; // the values never reach the window
+  enabled: boolean;
+  allowed: string[]; // tools allowed "always"
+}
+
+export interface McpStatus extends McpServerView {
+  state: "off" | "starting" | "ready" | "error";
+  error: string;
+  tools: string[];
+  offered: number; // of them, offered to the model (at most 40 in all)
+}
+
 export interface WebView {
   kind: "search" | "page";
   target: string;
@@ -142,6 +166,7 @@ export interface ToolCall {
   access: AccessView | null;
   command: CommandView | null;
   web: WebView | null;
+  mcp?: McpView | null;
   detail?: Record<string, string>; // as the app read the call: "plan" (update_plan), the plan kept, JSON
 }
 
@@ -247,6 +272,7 @@ export interface Settings {
   instructions: string; // the user's own instructions, in every chat
   workspaces: Workspace[];
   command_rules: CommandRule[];
+  mcp_servers: McpServerView[];
   speed: Speed;
   appearance: Appearance;
   main_model: { id: string; quant: string } | null;
@@ -314,4 +340,5 @@ export type AppEvent =
   | { type: "chat"; chat: Chat }
   | { type: "delta"; chat_id: string; message_id: string; content: string; reasoning: string }
   | { type: "message"; chat_id: string; message: Message }
-  | { type: "settings"; settings: Settings };
+  | { type: "settings"; settings: Settings }
+  | { type: "mcp"; servers: McpStatus[] };

@@ -2,12 +2,13 @@
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Folder from "@lucide/svelte/icons/folder";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
+  import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import X from "@lucide/svelte/icons/x";
   import { onMount, tick } from "svelte";
   import { ACCENTS, DEFAULT_LOOK, SIZES, look, setLook as saveLook } from "../lib/appearance.svelte";
   import type { Accent, Appearance, Density, Language, Theme } from "../lib/appearance.svelte";
   import { memory } from "../lib/format";
-  import { t, tx } from "../lib/i18n";
+  import { t, tf, tx } from "../lib/i18n";
   import {
     app,
     notify,
@@ -16,6 +17,11 @@
     setInstructions,
     setSearchKey,
     addCommandRule,
+    addMcpServer,
+    forgetMcpTool,
+    removeMcpServer,
+    restartMcpServer,
+    setMcpEnabled,
     removeCommandRule,
     setSpeed,
     setThinking,
@@ -32,6 +38,13 @@
   const busy = $derived(app.tasks.some((task) => !["done", "stopped"].includes(task.stage)));
   const folders = $derived(settings?.workspaces ?? []);
   const commandRules = $derived(settings?.command_rules ?? []);
+  // The servers as the settings keep them, with how each runs now (app.mcp, from the core).
+  const servers = $derived(
+    (settings?.mcp_servers ?? []).map((server) => ({
+      ...server,
+      run: app.mcp.find((m) => m.name === server.name),
+    })),
+  );
 
   // The saved speed differs from the one the running model was planned for.
   const needsRestart = $derived(
@@ -60,7 +73,13 @@
         { id: "commands", changed: commandRules.length > 0 },
       ],
     },
-    { id: "integrations", rows: [{ id: "search", changed: settings?.search_key_set === true }] },
+    {
+      id: "integrations",
+      rows: [
+        { id: "search", changed: settings?.search_key_set === true },
+        { id: "mcp", changed: servers.length > 0 },
+      ],
+    },
     {
       id: "look",
       rows: [
@@ -131,6 +150,20 @@
     event.preventDefault();
     const pattern = newRule.trim();
     if (pattern) run(() => addCommandRule({ pattern, effect: newEffect, folder: "" }).then(() => (newRule = "")));
+  }
+
+  // -- MCP servers --------------------------------------------------------------------
+
+  let mcpName = $state("");
+  let mcpCommand = $state("");
+  let mcpEnv = $state("");
+  function addServer(event: SubmitEvent) {
+    event.preventDefault();
+    run(() =>
+      addMcpServer(mcpName.trim(), mcpCommand.trim(), mcpEnv).then(() => {
+        mcpName = mcpCommand = mcpEnv = "";
+      }),
+    );
   }
 
   const INSTRUCTIONS_LENGTH = 4000; // as the core takes them (agent/instructions.py)
@@ -334,6 +367,56 @@
                     </form>
                     <span class="auto">{t("search.key.hint")}</span>
                   {/if}
+                {:else if row.id === "mcp"}
+                  <div class="list">
+                    {#each servers as server (server.name)}
+                      {@const state = server.enabled ? (server.run?.state ?? "starting") : "off"}
+                      <div class="server">
+                        <div class="server-head">
+                          <i class="dot {state}" aria-hidden="true"></i>
+                          <span class="name">{server.name}</span>
+                          <span class="path"><span dir="ltr">{server.command.join(" ")}</span></span>
+                          <button class="access" class:auto={state === "ready"} class:deny={state === "error"}
+                            title={server.enabled ? t("mcp.disable") : t("mcp.enable")}
+                            onclick={() => run(() => setMcpEnabled(server.name, !server.enabled))}>
+                            {tx(`mcp.state.${state}`)}
+                          </button>
+                          {#if state === "error"}
+                            <button class="icon-btn" title={t("mcp.restart")} onclick={() => run(() => restartMcpServer(server.name))}><RotateCcw size={13} /></button>
+                          {/if}
+                          <button class="icon-btn" title={t("mcp.remove")} onclick={() => run(() => removeMcpServer(server.name))}><X size={13} /></button>
+                        </div>
+                        {#if state === "ready" && server.run}
+                          <div class="server-line">
+                            {tf("mcp.tools", { count: String(server.run.tools.length) })}
+                            {#if server.run.offered < server.run.tools.length}
+                              · {tf("mcp.offered", { offered: String(server.run.offered), count: String(server.run.tools.length) })}
+                            {/if}
+                            {#if server.env_keys.length}· {tf("mcp.env.kept", { keys: server.env_keys.join(", ") })}{/if}
+                          </div>
+                        {/if}
+                        {#if state === "error" && server.run?.error}
+                          <pre class="server-error">{server.run.error}</pre>
+                        {/if}
+                        {#if server.allowed.length}
+                          <div class="server-line">
+                            {t("mcp.allowed")}
+                            {#each server.allowed as tool (tool)}
+                              <button class="chip" title={t("mcp.forget")} onclick={() => run(() => forgetMcpTool(server.name, tool))}>{tool} <X size={11} /></button>
+                            {/each}
+                          </div>
+                        {/if}
+                      </div>
+                    {:else}
+                      <p class="none">{t("mcp.empty")}</p>
+                    {/each}
+                  </div>
+                  <form class="key rule-form" onsubmit={addServer}>
+                    <input placeholder={t("mcp.name")} spellcheck="false" maxlength="32" bind:value={mcpName} />
+                    <input placeholder={t("mcp.command")} spellcheck="false" bind:value={mcpCommand} />
+                    <textarea class="env" rows="2" placeholder={t("mcp.env")} spellcheck="false" bind:value={mcpEnv}></textarea>
+                    <button class="btn small" type="submit" disabled={!mcpName.trim() || !mcpCommand.trim()}>{t("mcp.add")}</button>
+                  </form>
                 {:else if row.id === "theme"}
                   {@render seg(THEMES, look.theme, (v) => tx(`settings.theme.${v}`), (v) => setLook("theme", v as Theme))}
                 {:else if row.id === "accent"}
@@ -679,6 +762,82 @@
   .access.deny {
     border-color: color-mix(in srgb, var(--red) 55%, var(--rule-2));
     color: var(--red);
+  }
+
+  .server {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .server:last-child {
+    border-bottom: 0;
+  }
+
+  .server-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .server-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    color: var(--faint);
+    font-size: 11.5px;
+  }
+
+  .server-error {
+    margin: 0;
+    max-height: 120px;
+    overflow: auto;
+    white-space: pre-wrap;
+    font: 11px/1.5 var(--mono);
+    color: var(--red);
+  }
+
+  .dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    background: var(--faint);
+  }
+
+  .dot.ready {
+    background: var(--acid);
+  }
+
+  .dot.starting {
+    background: var(--amber);
+  }
+
+  .dot.error {
+    background: var(--red);
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px;
+    border: 1px solid var(--rule-2);
+    font: 11px var(--mono);
+    color: var(--dim);
+  }
+
+  .rule-form textarea.env {
+    flex: 1 1 100%;
+    min-width: 0;
+    border: 1px solid var(--rule-2);
+    background: none;
+    padding: 5px 10px;
+    outline: none;
+    resize: vertical;
+    font: 12px var(--mono);
   }
 
   code.name {

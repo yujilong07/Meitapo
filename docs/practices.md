@@ -58,7 +58,7 @@ Status: **done** (in the app, with tests), **part** (some of it), **next** (agre
 | Secrets and the app's own data never reachable; no local addresses | `agent/workspace.py`, `agent/web.py` | done |
 | Permission rules (allow / deny command patterns) | `agent/permissions.py`: the user's rules in the settings or from "always allow" on a command; a line runs without asking only when every part is allowed and nothing in it is unread or secret (decision 44) | done |
 | Hooks (run a check after a write, before a commit) | — | next |
-| MCP tools the user adds | — | next |
+| MCP tools the user adds | `agent/mcp.py`: stdio servers from the settings, tools named `mcp__SERVER__TOOL`, every call approved or the tool allowed "always", results marked as information (decision 45) | done |
 | Skills and commands | — | next |
 | Project memory across chats | — | next |
 | Split a big spec into features, each with a fresh context | the orchestrator | next |

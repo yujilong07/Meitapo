@@ -73,8 +73,8 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
 - The local API is a security boundary (it will edit files): 127.0.0.1 only,
   session token on every request, Host and Origin checks, strict CSP.
 - The model's access (files, commands, internet) follows Claude Code's model: every
-  write, command and web request is approved (a command may be approved in advance by a
-  rule only the user makes, decision 44); secrets and Meitapo's own data are never
+  write, command, web request and MCP call is approved (a command may be approved in advance
+  by a rule only the user makes, decision 44; an MCP tool allowed "always", decision 45); secrets and Meitapo's own data are never
   reachable; local addresses are never opened. Details: docs/agent-loop.md.
 - The agent loop is app-led and a task never stops silently (result, honest report,
   or one precise question). Generated projects are checked from the outside, the same

@@ -184,6 +184,13 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   assignment before the command, or a word naming a secret or Meitapo's data are always
   shown to the user. "Always allow" on a command card keeps the rules shown on the card,
   for the chat's project (else the folder it ran in). Only the user makes rules.
+- **MCP servers** (`agent/mcp.py`, decision 45): programs the user adds in the settings
+  (the model never can), started in the background over stdio. Their tools are offered as
+  `mcp__SERVER__TOOL` with their schemas cut to what a grammar can hold, at most
+  `MAX_TOOLS` in all; the set a task starts with stays until it ends (the prompt cache).
+  Every call is approved like a command, or runs at once when the user allowed that tool
+  "always"; its result reaches the model marked as information from a program, not
+  instructions. A server's environment (tokens) never reaches the window.
 - **Internet** (`agent/web.py`): search goes to the first source that answers: Brave
   Search (if the user saved a key), DuckDuckGo's HTML page, Wikipedia; the results say
   where they came from and which source refused. Pages are read as text. Each request
