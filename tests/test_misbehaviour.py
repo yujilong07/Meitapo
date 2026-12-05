@@ -21,6 +21,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes line breaks as \\n (outside strings)    read as line breaks where the file then parses; said
     searches a folder for a path naming that       the pattern also matches the end of the whole
     folder ("src/app.py" in src/)                  path: the file is found
+    sends the same old_text and new_text for a     told the text is not there, and what is
+    line the file does not have
     reads a file that is not there                 lists what is there, suggests the close name
     "fixes" with a change that changes nothing     not applied; the model debugs with its tools
     leaks <think> tags                             cut from the answer
@@ -260,6 +262,16 @@ def test_finds_a_file_by_a_path_that_names_the_folder_it_searched(home: Path, tm
     chat, model = run_task(home, tmp_path, "що в проекті?", [sse(search), sse(absolute), sse(call("answer", {})), words("Ок.")])
     assert model.stepped[1]["messages"][-1]["content"] == "~/project/src/app.py"
     assert model.stepped[2]["messages"][-1]["content"] == "~/project/src/app.py"
+
+
+def test_sends_the_same_text_for_a_line_the_file_does_not_have(home: Path, tmp_path: Path):
+    """Qwen3 1.7B (py-multi-part): old_text and new_text both "def load_items():", a line
+    the file does not have; told only "the same as old_text", it sent it three times. It is
+    told the text is not there, and what is."""
+    same = call("edit_file", {"path": "~/project/src/app.py", "old_text": "def hello(name):", "new_text": "def hello(name):"})
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(same), sse(call("answer", {})), words("Ок.")])
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert "not found" in told and "def hello():" in told
 
 def test_reads_a_file_that_is_not_there(home: Path, tmp_path: Path):
     guess = call("read_file", {"path": "~/project/src/apps.py"})

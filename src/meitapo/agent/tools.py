@@ -437,7 +437,10 @@ class Toolbox:
         if count == 1:
             new_text, note = _with_breaks(target, new_text, lambda text: current.replace(old_text, text, 1), "new_text")
             notes += note
-        if old_text == new_text:
+        # Whether old_text is there is said first: Qwen3 1.7B sent the same text in both
+        # for a line the file does not have (`def load_items():`, the file's has `path`),
+        # and "the same as old_text" told it nothing about the file.
+        if old_text == new_text and (count == 1 or self.owner_of(target, old_text) is not None):
             raise ValueError("new_text is the same as old_text, so nothing would change: put the corrected code in new_text")
         if count == 0 and (owner := self.owner_of(target, old_text)) is not None:
             # Small models mix up which file a line is in (Qwen3 1.7B: the line it meant
