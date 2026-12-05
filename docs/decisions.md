@@ -835,6 +835,13 @@ Meitapo is now an MCP client (`agent/mcp.py`).
 - **A failure is said**: a server that does not start shows its error and its own words
   (stderr) in the settings, with a restart; a server that died mid-task is said to have,
   with its exit code; a tool the task does not have is answered with the ones it has.
+  The window gets a code (`mcp.error.*`, translated) and the server's words, not English.
+- **A tool acts outside the files**: an MCP call that succeeded counts as work (no "not
+  done" push after a fix made through one), and after it the same call is not a repeat
+  (a page looked at again after a click is a new page); right after itself it still is.
+- **A server ends with what it started**: it runs in a process group of its own, and
+  closing it signals the group (`npx`, `uvx` and shells start the real server as a child).
+  A name cut to 64 characters ends in a short hash, so two long names stay two.
 - **Measured** on Qwen3 1.7B and Gemma 4 12B through a real llama-server: both called the
   tool with the right arguments; Gemma answered from the result in one step.
 

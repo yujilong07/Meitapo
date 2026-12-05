@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import html
-import os
 import re
 import secrets
-import shlex
 from contextlib import asynccontextmanager
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,6 +29,7 @@ from meitapo.agent.instructions import USER_LENGTH
 from meitapo.agent import permissions
 from meitapo.agent.mcp import McpHub, McpServer
 from meitapo.agent.mcp import name_error as mcp_name_error
+from meitapo.agent.mcp import split_command
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
 from meitapo.review.service import ReviewService
@@ -334,7 +333,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         if mcp_name_error(name):
             raise _refuse(400, f"not a server name: {name}", "mcp.bad_name", name=name)
         try:
-            command = tuple(shlex.split(req.command, posix=os.name == "posix"))
+            command = tuple(split_command(req.command))
         except ValueError as exc:  # no `from exc`: the Refusal is the cause the window reads
             raise _refuse(400, f"the command cannot be read: {exc}", "mcp.no_command")  # noqa: B904
         if not command:

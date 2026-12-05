@@ -145,7 +145,9 @@ export interface McpServerView {
 
 export interface McpStatus extends McpServerView {
   state: "off" | "starting" | "ready" | "error";
-  error: string;
+  error_code: "" | "mcp.error.spawn" | "mcp.error.ended" | "mcp.error.timeout" | "mcp.error.failed" | "mcp.error.stopped";
+  error: string; // the OS's or the server's own words, as they were
+  exit_code: number | null;
   tools: string[];
   offered: number; // of them, offered to the model (at most 40 in all)
 }

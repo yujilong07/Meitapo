@@ -395,8 +395,11 @@
                             {#if server.env_keys.length}· {tf("mcp.env.kept", { keys: server.env_keys.join(", ") })}{/if}
                           </div>
                         {/if}
-                        {#if state === "error" && server.run?.error}
-                          <pre class="server-error">{server.run.error}</pre>
+                        {#if state === "error" && server.run?.error_code}
+                          <div class="server-line">
+                            {tf(`refusal.${server.run.error_code}`, { program: server.command[0] ?? "", code: String(server.run.exit_code ?? "—") })}
+                          </div>
+                          {#if server.run.error}<pre class="server-error">{server.run.error}</pre>{/if}
                         {/if}
                         {#if server.allowed.length}
                           <div class="server-line">

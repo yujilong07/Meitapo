@@ -3,13 +3,16 @@
 Tools: echo (returns its text), fail (isError), slow (sleeps `seconds`), crash (exits),
 env (returns the variable `name`), shaped (a schema with $ref and oneOf), and with
 `--many N` that many more, listed two to a page. `--noise` prints a line that is not
-JSON-RPC first and asks the client for a ping; `--hang` never answers initialize.
+JSON-RPC first and asks the client for a ping; `--hang` never answers initialize;
+`--mute` closes its stdout after initialize but goes on running a while; `--stubborn`
+starts a child (tool `child` gives its pid) and goes on after its stdin ends.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -21,6 +24,7 @@ TOOLS = [
     {"name": "slow", "description": "Sleeps.", "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number"}}}},
     {"name": "crash", "description": "Exits.", "inputSchema": {"type": "object"}},
     {"name": "env", "description": "A variable.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}}},
+    {"name": "child", "description": "The pid of a child it started.", "inputSchema": {"type": "object"}},
     {
         "name": "shaped.tool",
         "description": "A schema with parts a grammar cannot hold.",
@@ -53,6 +57,7 @@ def text(value: str, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": value}], "isError": error}
 
 
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) if "--stubborn" in args else None
 sys.stderr.write("fake server starting\n")
 sys.stderr.flush()
 if "--noise" in args:
@@ -69,6 +74,11 @@ for line in sys.stdin:
         if "--noise" in args:
             send({"jsonrpc": "2.0", "id": "p1", "method": "ping"})
         result(number, {"protocolVersion": params.get("protocolVersion"), "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}})
+        if "--mute" in args:
+            sys.stdout.close()
+            os.close(1)
+            time.sleep(20)
+            sys.exit(0)
     elif method == "tools/list":
         start = int(params.get("cursor") or 0)
         page = TOOLS[start : start + 2]
@@ -87,7 +97,11 @@ for line in sys.stdin:
             sys.exit(3)
         elif name == "env":
             result(number, text(os.environ.get(str(arguments.get("name")), "(unset)")))
+        elif name == "child":
+            result(number, text(str(child.pid if child else 0)))
         else:
             send({"jsonrpc": "2.0", "id": number, "error": {"code": -32602, "message": f"no tool {name}"}})
     elif number is not None:
         send({"jsonrpc": "2.0", "id": number, "error": {"code": -32601, "message": "no such method"}})
+if "--stubborn" in args:
+    time.sleep(60)  # stdin ended, and it does not care

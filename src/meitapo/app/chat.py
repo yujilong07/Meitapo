@@ -1000,7 +1000,7 @@ class ChatService:
             self._starts[chat.id] = folder  # relative paths start in the folder the request is about
         self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
         self._rules[chat.id] = self._read_rules(chat)
-        self._mcp[chat.id] = await self._mcp_tools()
+        self._mcp[chat.id] = {}  # filled in the `try`: a stop while servers start ends the task as stopped
         self._carry_plan(chat)
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
@@ -1020,6 +1020,7 @@ class ChatService:
         plan_updates = 0  # update_plan calls in a row, with no other step between
         plan_armed = True  # a plan_open push may come: none yet, or work was done since the last
         try:
+            self._mcp[chat.id] = await self._mcp_tools()
             if self._policy is not None and self._wants_build(chat, request):
                 try:
                     result = await self._guided(chat, answer, request)
@@ -1253,19 +1254,24 @@ class ChatService:
                     await self._run_one(chat, answer, call)
                     self._mark_seen(chat, call)
                     done[key] = _clip(call.output, EARLIER_CHARS)
-                    worked = worked or (call.command is not None and call.command.status == "done") or (
-                        call.change is not None and call.change.status == "applied"
+                    # An MCP tool acts outside the files (an issue, a page, a database), so
+                    # it counts as work, and after it the same call may give something new.
+                    did = (
+                        (call.command is not None and call.command.status == "done")
+                        or (call.change is not None and call.change.status == "applied")
+                        or (call.mcp is not None and call.mcp.status == "done")
                     )
+                    worked = worked or did
                     failures = failures + 1 if call.status == "error" else 0
                     last_failed = call.status == "error"
                     if not last_failed:
                         pushed.pop("goes_on", None)  # it did something: the next stop may be pushed again
-                    if (call.command is not None and call.command.status == "done") or (
-                        call.change is not None and call.change.status == "applied"
-                    ):
+                    if did:
                         plan_armed = True  # work since the last plan_open push
                     if last_failed:
                         last_error = done[key]
+                    if call.mcp is not None and call.mcp.status == "done":
+                        done = {key: done[key]}  # only this very call again is a repeat
                     if call.change is not None and call.change.status == "applied":
                         # The files changed: running the same check or reading the same file
                         # again is progress now, not a repeat.

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -20,6 +22,7 @@ from meitapo.agent.mcp import (
     McpServer,
     McpTool,
     simple_schema,
+    split_command,
 )
 
 FAKE = str(Path(__file__).with_name("fake_mcp_server.py"))
@@ -41,7 +44,7 @@ def test_a_server_is_started_asked_and_called(connected: Connection):
     """Its lines that are not JSON-RPC are skipped, its ping is answered, its tools come in
     pages, and the user's environment for it reaches it."""
     assert connected.protocol == "2025-06-18"
-    assert [t.name for t in connected.tools] == ["echo", "fail", "slow", "crash", "env", "shaped.tool"]
+    assert [t.name for t in connected.tools] == ["echo", "fail", "slow", "crash", "env", "child", "shaped.tool"]
     assert connected.call("echo", {"text": "hi"}).text == "echo: hi"
     assert connected.call("env", {"name": "MY_KEY"}).text == "s3cret"
     failed = connected.call("fail", {})
@@ -112,6 +115,96 @@ def test_a_tool_is_named_by_its_server_and_kept_short():
     assert spec["description"].startswith("[gh] x x") and len(spec["description"]) < 320
     long = McpTool(server="s", name="n" * 100, description="", schema={})
     assert len(long.function) == 64
+    other = McpTool(server="s", name="n" * 99 + "m", description="", schema={})
+    assert len(other.function) == 64 and other.function != long.function  # cut, still two
+
+
+def test_a_command_line_is_split_as_its_system_reads_it():
+    assert split_command("npx -y '@a/b c'", windows=False) == ["npx", "-y", "@a/b c"]
+    typed = '"C:\\Program Files\\nodejs\\npx.cmd" -y srv --root "C:\\My Docs"'
+    assert split_command(typed, windows=True) == ["C:\\Program Files\\nodejs\\npx.cmd", "-y", "srv", "--root", "C:\\My Docs"]
+    with pytest.raises(ValueError):
+        split_command("'open", windows=False)
+
+
+def test_a_server_whose_output_ended_is_not_waited_for(tmp_path: Path):
+    """It closed stdout while still running: the request fails at once, with its words."""
+    connection = Connection(server("fake", "--mute"), tmp_path / "m.log")
+    began = time.monotonic()
+    with pytest.raises(McpError) as caught:
+        connection.start(30)
+    connection.close()
+    assert time.monotonic() - began < 5 and caught.value.code == "mcp.error.ended"
+    assert "fake server starting" in caught.value.detail
+
+
+def test_a_call_on_a_server_being_closed_is_an_error_not_a_crash(connected: Connection):
+    assert connected._process is not None and connected._process.stdin is not None
+    connected._process.stdin.close()  # as `close()` does from another thread
+    result = connected.call("echo", {"text": "x"})
+    assert result.failed and "not running" in result.text
+
+
+def _gone(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0]
+    except OSError:
+        return True
+    return state == "Z"  # ended, waiting for init to collect it
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_closing_a_server_ends_what_it_started(tmp_path: Path):
+    """A launcher (npx, uvx, a shell) runs the real server as its child: it ends too."""
+    connection = Connection(server("fake", "--stubborn"), tmp_path / "s.log")
+    connection.start(10)
+    pid = int(connection.call("child", {}).text)
+    assert pid and not _gone(pid)
+    connection.close()
+    deadline = time.monotonic() + 5
+    while not _gone(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _gone(pid) and not connection.alive
+
+
+def test_an_older_refresh_does_not_undo_a_newer_one(tmp_path: Path):
+    """Refreshes run from several threads (a task start, the API, startup): the settings one
+    read are acted on before another reads them."""
+    old, new = McpServer(name="a", command=("old",), enabled=False), McpServer(name="a", command=("new",), enabled=False)
+    first_read, release = threading.Event(), threading.Event()
+    reads = iter([[old], [new]])
+
+    def servers():
+        found = next(reads)
+        if found == [old]:
+            first_read.set()
+            release.wait(5)  # read, then slow: a newer change comes meanwhile
+        return found
+
+    hub = McpHub(servers, tmp_path / "logs")
+    slow = threading.Thread(target=hub.refresh)
+    slow.start()
+    first_read.wait(5)
+    fast = threading.Thread(target=hub.refresh)
+    fast.start()
+    time.sleep(0.2)
+    release.set()
+    slow.join(5)
+    fast.join(5)
+    assert hub._entries["a"].server.command == ("new",)
+
+
+def test_tools_that_get_the_same_name_are_offered_once_and_counted_so(tmp_path: Path):
+    hub = _hub(tmp_path, [server("a")])
+    try:
+        hub.tools(wait=10)
+        connection = hub._entries["a"].connection
+        assert connection is not None
+        connection.tools = connection.tools + [McpTool(server="a", name="shaped/tool", description="", schema={})]
+        names = [t.function for t in hub.tools(wait=10)]
+        assert len(names) == len(set(names)) and hub.status()[0]["offered"] == len(names)
+    finally:
+        hub.close()
 
 
 def _hub(tmp_path: Path, servers: list[McpServer], **kwargs) -> McpHub:
@@ -125,9 +218,9 @@ def test_the_hub_runs_what_the_settings_name(tmp_path: Path):
     try:
         tools = hub.tools(wait=10)
         assert {t.server for t in tools} == {"a"}
-        states = {s["name"]: (s["state"], s["error"]) for s in hub.status()}
-        assert states["a"] == ("ready", "") and states["b"][0] == "off"
-        assert states["c"][0] == "error" and "could not start" in states["c"][1]
+        states = {s["name"]: (s["state"], s["error_code"], s["error"]) for s in hub.status()}
+        assert states["a"] == ("ready", "", "") and states["b"][0] == "off"
+        assert states["c"][:2] == ("error", "mcp.error.spawn") and states["c"][2]  # the OS's words
         assert changes  # the window is told
         echo = next(t for t in tools if t.name == "echo")
         result = hub.call(echo, {"text": "hi"})
@@ -152,7 +245,7 @@ def test_the_hub_offers_at_most_its_share_of_tools(tmp_path: Path):
     hub = _hub(tmp_path, [server("a", "--many", "50")])
     try:
         assert len(hub.tools(wait=10)) == MAX_TOOLS
-        assert hub.status()[0]["offered"] == MAX_TOOLS and len(hub.status()[0]["tools"]) == 56
+        assert hub.status()[0]["offered"] == MAX_TOOLS and len(hub.status()[0]["tools"]) == 57
     finally:
         hub.close()
 
@@ -245,6 +338,76 @@ def test_a_tool_the_task_does_not_have_is_said_with_the_ones_it_has(home: Path, 
         hub.close()
     made = _mcp_calls(chat)[0]
     assert made.status == "error" and "no tool mcp__other__thing" in made.output and "mcp__fake__echo" in made.output
+
+
+def test_the_same_mcp_call_after_another_is_made_again(home: Path, tmp_path: Path):
+    """An MCP tool acts outside the files (a page, an issue): after another call the same
+    one may give something new. Right after itself it is a repeat."""
+    hub = _hub(tmp_path, [server("fake")])
+    try:
+        look, act = call("mcp__fake__echo", {"text": "page"}), call("mcp__fake__env", {"name": "X"})
+        steps = [sse(look), sse(act), sse(look), sse(look), words("Готово.")]
+        chat, _ = run_task(home, tmp_path, "Подивись, натисни, подивись.", steps, guided=[DONE], mcp_hub=hub)
+    finally:
+        hub.close()
+    made = _mcp_calls(chat)
+    assert [c.status for c in made] == ["done", "done", "done", "error"]
+    assert made[3].output.startswith("Not run again")
+
+
+def test_a_repair_done_through_an_mcp_tool_counts_as_work(home: Path, tmp_path: Path):
+    """The fix was made outside the files (an issue, a database): its words are not pushed
+    back with "not done"."""
+    hub = _hub(tmp_path, [server("fake")])
+    try:
+        fix = call("mcp__fake__echo", {"text": "fixed"})
+        steps = [sse(fix), words("Виправлено через сервер."), words("Так, виправлено.")]
+        chat, _ = run_task(home, tmp_path, "Виправ помилку в записі через сервер.", steps, guided=[DONE, DONE], mcp_hub=hub)
+    finally:
+        hub.close()
+    assert _mcp_calls(chat)[0].status == "done"
+    assert [m.detail.get("reason") for m in chat.messages if m.kind == "push"] == []
+
+
+class _Starting(McpHub):
+    """A hub whose servers take long to start."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        super().__init__(lambda: [], tmp_path / "logs")
+
+    def tools(self, wait: float = 10) -> list[McpTool]:
+        time.sleep(2)  # still starting when the user stops
+        return []
+
+
+def test_a_stop_while_servers_start_ends_the_task_as_stopped(home: Path, tmp_path: Path):
+    from scripted import Model
+    from meitapo.app.chat import ChatService
+    from meitapo.app.events import EventBus
+    from meitapo.agent.changes import ChangeLog
+    from meitapo.agent.workspace import Policy, Workspace
+    import httpx
+
+    model = Model([words("Так.")], [DONE])
+    policy = Policy(home=home, trusted=(Workspace(path=str(home / "project"), access="auto"),), private=())
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+        policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
+        mcp_hub=_Starting(tmp_path),
+    )  # fmt: skip
+
+    async def scenario():
+        chat = service.create()
+        service.send(chat.id, "Привіт.")
+        await asyncio.sleep(0.3)
+        service.stop(chat.id)
+        await asyncio.wait_for(service.wait(chat.id), 15)
+        return chat
+
+    chat = asyncio.run(scenario())
+    assert chat.messages[-1].status == "stopped"
+    assert (tmp_path / "chats" / f"{chat.id}.json").exists()  # saved
 
 
 def test_a_tool_call_written_as_text_reaches_the_server(home: Path, tmp_path: Path):
