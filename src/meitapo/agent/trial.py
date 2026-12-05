@@ -447,11 +447,19 @@ def _wait_for_server(
     return None
 
 
+_LOOPBACK_OR_ANY = {"127.0.0.1", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1"}
+
+
 def _busy_ports() -> set[int]:
-    """The ports something listens on now: every one where the system tells (Linux,
-    Windows), else the common ones probed (macOS lists other users' sockets only to root)."""
+    """The ports something listens on now where the trial probes (loopback, or every
+    address): every one where the system tells (Linux, Windows), else the common ones
+    probed (macOS lists other users' sockets only to root). A port held on a LAN address
+    does not stop the program from serving it on 127.0.0.1."""
     try:
-        listening = {c.laddr.port for c in psutil.net_connections("inet") if c.status == psutil.CONN_LISTEN}
+        listening = {
+            c.laddr.port for c in psutil.net_connections("inet")
+            if c.status == psutil.CONN_LISTEN and c.laddr.ip in _LOOPBACK_OR_ANY
+        }  # fmt: skip
     except (psutil.Error, OSError):
         listening = set()
     return listening | {p for p in COMMON_PORTS if _host(p)}

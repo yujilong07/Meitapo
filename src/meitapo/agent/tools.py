@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from meitapo.agent import codecheck, facts, plan, web
-from meitapo.agent.changes import Change, ChangeLog
+from meitapo.agent.changes import Change, ChangeError, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
 MAX_FILE_BYTES = 1_000_000
@@ -229,7 +229,7 @@ class Toolbox:
             if name not in {spec["function"]["name"] for spec in TOOL_SPECS} or handler is None:
                 raise ValueError(f"unknown tool {name}")
             return handler(**args)
-        except (PathError, ValueError, TypeError, OSError) as exc:
+        except (PathError, ValueError, TypeError, OSError, ChangeError) as exc:
             return ToolResult(f"Error: {exc}", failed=True)
 
     def _readable(self, path: str) -> Path | ToolResult:
@@ -513,4 +513,7 @@ def _text(path: Path) -> str:
     data = path.read_bytes()
     if b"\0" in data[:8192]:
         raise ValueError(f"{path.name} is a binary file")
-    return data.decode("utf-8", errors="replace")
+    # Lines end in "\n", as everywhere the app reads a file (changes._read): the model
+    # reads a CRLF file as lines, and its old_text spanning lines must match. The file
+    # keeps its own line endings when written (changes._write).
+    return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")

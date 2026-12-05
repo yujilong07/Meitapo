@@ -267,7 +267,8 @@ export interface FileReview {
   skipped: string | null;
   summary: string;
   findings: Finding[];
-  error: string | null;
+  error: string | null; // the detail, in English
+  error_code: string | null; // what to say: refusal.<code>
 }
 
 export interface Review {
@@ -279,7 +280,8 @@ export interface Review {
   created: number;
   overview: string;
   files: FileReview[];
-  error: string | null;
+  error: string | null; // the detail, in English
+  error_code: string | null; // what to say: refusal.<code>
 }
 
 export interface ReviewSummary {

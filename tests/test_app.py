@@ -944,7 +944,10 @@ def test_every_refusal_code_has_words_in_both_languages():
             at = 2 if name == "_refuse" else 1 if name.endswith(("Error", "Busy", "Refusal")) else None
             if at is not None and len(node.args) > at and isinstance(node.args[at], ast.Constant):
                 codes.add(node.args[at].value)
-    assert {"model.not_ready", "change.stale", "folder.not_folder"} <= codes
+    # Codes set where a review stops (review/service.py's _failure), not raised.
+    service = (root / "src" / "meitapo" / "review" / "service.py").read_text(encoding="utf-8")
+    codes |= set(re.findall(r'"(review\.[a-z_]+)"', service))
+    assert {"model.not_ready", "change.stale", "folder.not_folder", "review.failed"} <= codes
     text = (root / "frontend" / "src" / "lib" / "i18n.ts").read_text(encoding="utf-8")
     uk, en = text.split("\nconst en", 1) if "\nconst en" in text else (text, text)
     for code in sorted(codes):

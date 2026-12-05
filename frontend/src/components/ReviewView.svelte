@@ -7,7 +7,7 @@
   import Undo2 from "@lucide/svelte/icons/undo-2";
   import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
   import X from "@lucide/svelte/icons/x";
-  import { t, tx } from "../lib/i18n";
+  import { refusalText, t, tx } from "../lib/i18n";
   import { renderMarkdown } from "../lib/markdown";
   import { app, decideFix, notify, proposeFix, stopReview, undoFix } from "../lib/store.svelte";
   import type { FileReview, Finding } from "../lib/types";
@@ -64,7 +64,7 @@
   </header>
 
   {#if review.error}
-    <div class="error"><CircleAlert size={16} /> {review.error}</div>
+    <div class="error" title={review.error}><CircleAlert size={16} /> {refusalText(review.error_code ?? "", {}, review.error)}</div>
   {/if}
 
   {#if review.overview}
@@ -86,7 +86,7 @@
       </div>
 
       {#if file.summary}<p class="summary">{file.summary}</p>{/if}
-      {#if file.error}<div class="error"><CircleAlert size={15} /> {file.error}</div>{/if}
+      {#if file.error}<div class="error" title={file.error}><CircleAlert size={15} /> {refusalText(file.error_code ?? "", {}, file.error)}</div>{/if}
 
       {#each file.findings as finding (finding.id)}
         <div class="finding sev-{finding.severity}">

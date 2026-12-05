@@ -16,6 +16,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     edits the wrong file (the text is in another  made in the one file that has the text; told
     file, even after being told so)                which; in several files, told all of them
     then overwrites the file it named, unread      refused: only the file written counts as seen
+    (the app) a change's record is gone after      the file the call named counts as changed:
+    the write                                      the project is still checked
     reads a file that is not there                 lists what is there, suggests the close name
     "fixes" with a change that changes nothing     not applied; the model debugs with its tools
     leaks <think> tags                             cut from the answer
@@ -660,6 +662,30 @@ def test_a_check_that_cannot_be_planned_still_runs(home: Path, tmp_path: Path):
     assert [m.kind for m in chat.messages if m.role == "note"] == ["unchecked"]
     assert "Do not say that it runs" in model.stepped[-1]["messages"][-1]["content"]
 
+
+
+def test_a_change_whose_record_is_gone_is_still_checked(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The change record cannot be read back after the write (deleted, corrupt): the file
+    the call named still counts as changed, so the project is still checked."""
+    import sys
+
+    from meitapo.agent.changes import ChangeError, ChangeLog
+
+    real_get = ChangeLog.get
+
+    def get(self, change_id):  # type: ignore[no-untyped-def]
+        if sys._getframe(1).f_globals.get("__name__") == "meitapo.app.chat":
+            raise ChangeError(f"no change {change_id}", "change.missing")
+        return real_get(self, change_id)
+
+    monkeypatch.setattr(ChangeLog, "get", get)
+    edit = call("edit_file", {"path": "~/project/src/app.py", "old_text": "'hi'", "new_text": "'hello'"})
+    chat, model = run_task(
+        home, tmp_path, "заміни привітання в ~/project на hello",
+        steps=[sse(edit), sse(call("answer", {})), words("Замінив привітання.")],
+        guided=[cut(content='{"command": "')],
+    )  # fmt: skip
+    assert [m.kind for m in chat.messages if m.role == "note"] == ["unchecked"]
 
 def test_a_specification_that_mentions_errors_is_not_a_repair(home: Path, tmp_path: Path):
     """Seen in the app: a project spec ("Errors: a consistent error schema", "if credits are

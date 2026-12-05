@@ -259,3 +259,38 @@ def test_a_name_that_answers_a_local_address_when_connecting_is_never_sent_to(mo
     finally:
         server.shutdown()
     assert seen == []
+
+
+def test_pages_go_through_the_proxy_the_system_names(monkeypatch):
+    """A network that reaches the internet only through a proxy: the web client uses it
+    (httpx drops the environment's proxies when given a transport; they are mounted)."""
+    import http.server
+    import threading
+
+    asked: list[str] = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - a proxy is asked for the whole address
+            asked.append(self.path)
+            body = b"through the proxy"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # type: ignore[no-untyped-def]
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{server.server_address[1]}")
+    try:
+        with web.client() as client:
+            page = web.read_page(client, "http://example.org/x", resolve=lambda host: ["93.184.216.34"])
+    finally:
+        server.shutdown()
+    assert asked == ["http://example.org/x"] and "through the proxy" in page

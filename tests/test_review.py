@@ -232,6 +232,8 @@ def test_an_answer_of_the_wrong_shape_never_leaves_a_review_running(repo: Path, 
     review = run_review(svc, "~/proj")
     assert review.status == "done"
     assert all(f.state in ("done", "error") for f in review.files)
+    # A file that failed says why as a code the interface has words for, the detail kept.
+    assert all(f.error_code == "review.bad_answer" and f.error for f in review.files if f.state == "error")
 
 def test_a_stale_fix_is_refused(repo: Path, tmp_path: Path):
     (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")

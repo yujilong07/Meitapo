@@ -16,6 +16,7 @@ import httpx
 from meitapo.agent import structured
 from meitapo.review.checks import CheckFinding
 from meitapo.review.diff import FileDiff
+from meitapo.errors import Refusal
 
 SEVERITIES = ["bug", "security", "performance", "style", "suggestion"]
 LANGUAGE_REMINDERS = {"Ukrainian": "Пиши summary, title та explanation українською мовою."}
@@ -81,7 +82,7 @@ class FileVerdict:
     findings: list[ModelFinding]
 
 
-class ReviewError(RuntimeError):
+class ReviewError(Refusal):
     pass
 
 
@@ -89,13 +90,13 @@ async def _ask(client: httpx.AsyncClient, base_url: str, messages: list[dict], s
     try:
         content = await structured.ask_json(client, base_url, messages, max_tokens, schema)
     except structured.StructuredError as exc:
-        raise ReviewError(str(exc)) from exc
+        raise ReviewError(str(exc), "review.model_failed") from exc
     try:
         data = json.loads(content)
     except ValueError:
-        raise ReviewError("the model's answer was not valid JSON") from None
+        raise ReviewError("the model's answer was not valid JSON", "review.bad_answer") from None
     if not isinstance(data, dict):
-        raise ReviewError("the model's answer was not a JSON object")
+        raise ReviewError("the model's answer was not a JSON object", "review.bad_answer")
     return data
 
 

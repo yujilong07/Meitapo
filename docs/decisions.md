@@ -662,7 +662,9 @@ RuntimeBusy are refusals. The server's error handler adds `code` and `params` to
 answer when a refusal is the cause (walking the chain, so a ChatError raised from a
 ChangeError keeps the change's code); `notify` in the interface says `refusal.<code>`
 in the user's language, or the English text for a code it has no words for. A test reads
-every code the core raises and checks both languages have words for it.
+every code the core raises and checks both languages have words for it. Stored failures
+the interface shows later (a review's or a file's `error`) keep the English detail and
+add an `error_code` beside it; the interface says the code and shows the detail on hover.
 
 Rejected: translating the English messages in the interface (they change with the
 wording and carry values); a code on every HTTPException call site (thirty places to
@@ -691,8 +693,9 @@ already been sent by then, and that behind a system proxy every page was refused
 The web client (`web.client()`) connects through a network backend that resolves the
 name, refuses it unless every address is public, and connects to a checked address
 (TLS still names the host). Nothing reaches a local address, not even a TCP connection.
-Proxies are httpx's own (environment and system settings, NO_PROXY included): the proxy
-resolves the name, and check_url's check still applies.
+Proxies are read as httpx reads them (environment and system settings, NO_PROXY
+included) and mounted on the client, since httpx drops them when a transport is given:
+the proxy resolves the name, and check_url's check still applies.
 
 The interface's Referrer-Policy is "same-origin", not "no-referrer": under no-referrer
 the Fetch standard makes a same-origin POST send `Origin: null`, which the API's Origin

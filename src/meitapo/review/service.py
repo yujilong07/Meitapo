@@ -33,6 +33,15 @@ from meitapo.review.source import SourceError, Target, diff_text, repo_root
 
 log = logging.getLogger(__name__)
 
+
+def _failure(exc: Exception) -> tuple[str, str]:
+    """Why a review stopped: the English detail, and the code the interface says."""
+    if isinstance(exc, reviewer.ReviewError) and exc.code:
+        return str(exc), exc.code
+    if isinstance(exc, httpx.HTTPError):
+        return f"{type(exc).__name__}: {exc}", "review.model_unreachable"
+    return f"{type(exc).__name__}: {exc}", "review.failed"
+
 Severity = Literal["bug", "security", "performance", "style", "suggestion"]
 
 
@@ -63,7 +72,8 @@ class FileReview(BaseModel):
     skipped: str | None = None  # why it was not reviewed
     summary: str = ""
     findings: list[Finding] = []
-    error: str | None = None
+    error: str | None = None  # in English: the detail, and the fallback
+    error_code: str | None = None  # what the interface says (refusal.<code>)
 
 
 class Review(BaseModel):
@@ -75,7 +85,8 @@ class Review(BaseModel):
     created: float = Field(default_factory=time.time)
     overview: str = ""
     files: list[FileReview] = []
-    error: str | None = None
+    error: str | None = None  # in English: the detail, and the fallback
+    error_code: str | None = None  # what the interface says (refusal.<code>)
 
     def summary(self) -> dict:
         return {
@@ -249,7 +260,7 @@ class ReviewService:
                 for file in todo:
                     base_url = self._base_url()
                     if base_url is None:
-                        raise reviewer.ReviewError("the model stopped")
+                        raise reviewer.ReviewError("the model stopped", "review.model_stopped")
                     file.state = "reviewing"
                     self._save(review)
                     mine = [c for c in checks if c.path == file.path]
@@ -273,11 +284,11 @@ class ReviewService:
                                 )  # fmt: skip
                             )
                         file.state = "done"
-                    except (httpx.HTTPError, reviewer.ReviewError) as exc:
-                        file.state, file.error = "error", str(exc)
                     except Exception as exc:  # noqa: BLE001 - one file's failure ends that file, not the review
-                        log.exception("reviewing %s failed", file.path)
-                        file.state, file.error = "error", f"{type(exc).__name__}: {exc}"
+                        if not isinstance(exc, (httpx.HTTPError, reviewer.ReviewError)):
+                            log.exception("reviewing %s failed", file.path)
+                        file.state = "error"
+                        file.error, file.error_code = _failure(exc)
                     self._save(review)
                 summaries = [(f.path, f.summary) for f in review.files if f.summary]
                 if len(summaries) > 1 and (base_url := self._base_url()):  # one file: its summary says it all
@@ -285,11 +296,11 @@ class ReviewService:
             review.status = "done"
         except asyncio.CancelledError:
             review.status = "stopped"
-        except (httpx.HTTPError, reviewer.ReviewError) as exc:
-            review.status, review.error = "error", str(exc)
         except Exception as exc:  # noqa: BLE001 - a review never stays "running" with nothing running
-            log.exception("review %s failed", review.id)
-            review.status, review.error = "error", f"{type(exc).__name__}: {exc}"
+            if not isinstance(exc, (httpx.HTTPError, reviewer.ReviewError)):
+                log.exception("review %s failed", review.id)
+            review.status = "error"
+            review.error, review.error_code = _failure(exc)
         finally:
             for file in review.files:
                 if file.state in ("waiting", "reviewing"):
@@ -339,9 +350,11 @@ class ReviewService:
         try:
             change = self.changes.apply(finding.change.id) if approve else self.changes.reject(finding.change.id)
         except ChangeError as exc:
-            change = self.changes.get(finding.change.id)
-            finding.change = view(change)
-            self._save(review)
+            try:
+                finding.change = view(self.changes.get(finding.change.id))
+                self._save(review)
+            except ChangeError:
+                pass  # the record is gone: the finding keeps the change as it was shown
             raise SourceError(str(exc)) from exc
         finding.change = view(change)
         self._save(review)

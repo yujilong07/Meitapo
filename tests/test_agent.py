@@ -208,6 +208,9 @@ def test_a_change_keeps_the_files_line_endings(home: Path, tmp_path: Path):
     assert change.summary()["added"] == 1
     log.undo(change.id)
     assert windows.read_bytes() == b"one\r\ntwo\r\nthree\r\n"
+    batch = home / "project" / "run.bat"
+    log.apply(log.propose("c", batch, "~/project/run.bat", "@echo off\r\ngoto end\r\n:end\r\n").id)
+    assert batch.read_bytes() == b"@echo off\r\ngoto end\r\n:end\r\n"  # a new file as written
     pasted = log.apply(log.propose("c", windows, "~/project/win.txt", "one\r\ntwo\r\nfour\r\n").id)
     assert windows.read_bytes() == b"one\r\ntwo\r\nfour\r\n"  # not "\r\r\n"
     log.undo(pasted.id)
@@ -215,6 +218,48 @@ def test_a_change_keeps_the_files_line_endings(home: Path, tmp_path: Path):
     unix.write_bytes(b"a\nb\n")
     log.apply(log.propose("c", unix, "~/project/unix.txt", "a\nB\n").id)
     assert unix.read_bytes() == b"a\nB\n"
+
+
+def test_an_edit_across_lines_of_a_windows_file(home: Path, tmp_path: Path):
+    """The model reads a CRLF file as lines and edits several of them: the text matches,
+    and the file stays CRLF."""
+    box = toolbox(home, tmp_path, ("project", "auto"))
+    target = home / "project" / "win.py"
+    target.write_bytes(b"def f():\r\n    return 1\r\n\r\nprint(f())\r\n")
+    box.run("read_file", '{"path": "~/project/win.py"}')
+    done = box.run("edit_file", json.dumps({"path": "~/project/win.py", "old_text": "def f():\n    return 1", "new_text": "def f():\n    return 2"}))
+    assert not done.failed, done.output
+    assert target.read_bytes() == b"def f():\r\n    return 2\r\n\r\nprint(f())\r\n"
+
+
+def test_a_change_that_cannot_be_written_is_a_refusal_not_a_crash(home: Path, tmp_path: Path):
+    """A read-only file, a file no longer UTF-8, a change record gone: each is a
+    ChangeError with a code (the API answers it; the model reads it), never an OSError."""
+    import os
+
+    log = ChangeLog(tmp_path / "changes")
+    folder = home / "project" / "locked"
+    folder.mkdir()
+    target = folder / "a.txt"
+    target.write_text("one\n")
+    change = log.propose("c", target, "~/project/locked/a.txt", "two\n")
+    os.chmod(folder, 0o500)  # the folder cannot take the new file
+    try:
+        with pytest.raises(ChangeError) as refused:
+            log.apply(change.id)
+    finally:
+        os.chmod(folder, 0o700)
+    assert refused.value.code == "change.io_failed" and refused.value.params["path"] == "~/project/locked/a.txt"
+    binary = home / "project" / "b.txt"
+    binary.write_text("x\n")
+    later = log.propose("c", binary, "~/project/b.txt", "y\n")
+    binary.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ChangeError, match="not UTF-8"):
+        log.apply(later.id)
+    (tmp_path / "changes" / f"{later.id}.json").write_text("{broken")
+    with pytest.raises(ChangeError) as gone:
+        log.get(later.id)
+    assert gone.value.code == "change.missing"
 
 # --- the agent loop -----------------------------------------------------------------------------
 
@@ -921,3 +966,30 @@ def test_searches_never_reach_secrets_or_meitapos_data_inside_the_folder(home: P
     assert box.run("search_files", '{"text": "PRIVATE", "path": "~/project"}').output == "no matches"
     assert "key.txt" not in box.run("find_files", '{"pattern": "*.txt", "path": "~/project"}').output
     assert "settings.json" not in box.run("find_files", '{"pattern": "*.json", "path": "~/.local/share"}').output
+
+
+def test_inside_compares_whole_folder_names():
+    from meitapo.agent.workspace import _inside
+
+    assert _inside(Path("/home/a/b/c.py"), Path("/home/a/b")) and _inside(Path("/home/a/b"), Path("/home/a/b"))
+    assert not _inside(Path("/home/a/bc"), Path("/home/a/b"))  # a name that starts the same
+    assert _inside(Path("/etc/x"), Path("/")) and not _inside(Path("/home/a"), Path("/home/a/b"))
+
+
+def test_a_port_held_only_on_a_lan_address_is_not_busy_for_a_trial():
+    import socket
+
+    from meitapo.agent.trial import _busy_ports
+
+    try:
+        lan = next(a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+                   if not a[4][0].startswith("127."))  # fmt: skip
+    except (OSError, StopIteration):
+        pytest.skip("this machine has no LAN address")
+    with socket.socket() as held, socket.socket() as local:
+        held.bind((lan, 0))
+        held.listen()
+        local.bind(("127.0.0.1", 0))
+        local.listen()
+        busy = _busy_ports()
+        assert held.getsockname()[1] not in busy and local.getsockname()[1] in busy

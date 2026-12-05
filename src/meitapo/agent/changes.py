@@ -10,8 +10,9 @@ from __future__ import annotations
 import difflib
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -19,6 +20,7 @@ from meitapo.errors import Refusal
 from meitapo.paths import data_dir
 
 Status = Literal["pending", "applied", "rejected", "undone"]
+T = TypeVar("T")
 
 
 class ChangeError(Refusal):
@@ -79,12 +81,28 @@ def _write(path: Path, text: str) -> None:
 
 
 def _newline(path: Path) -> str:
+    """The line ending most of the file's lines have. A file with mixed endings is written
+    all in that one: the diff the user approved shows the lines that changed, but the
+    other lines' endings change too, and undo writes them in that ending as well."""
     try:
         raw = path.read_bytes()
     except OSError:
         return "\n"
     crlf = raw.count(b"\r\n")
     return "\r\n" if crlf and crlf * 2 >= raw.count(b"\n") else "\n"
+
+
+def _io(change: Change, action: Callable[..., T], *args: object) -> T:
+    """A read or write of the change's file; failing (read-only, disk full, no longer
+    UTF-8 text), a ChangeError that says so, never an error the caller does not expect."""
+    try:
+        return action(*args)
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
+        reason = getattr(exc, "strerror", None) or ("not UTF-8 text" if isinstance(exc, UnicodeError) else str(exc))
+        raise ChangeError(
+            f"{change.shown_path} could not be read or written: {reason}", "change.io_failed",
+            path=change.shown_path, reason=reason,
+        ) from exc  # fmt: skip
 
 
 class ChangeLog:
@@ -102,28 +120,31 @@ class ChangeLog:
     def get(self, change_id: str) -> Change:
         try:
             return Change.model_validate_json(self._file(change_id).read_text())
-        except FileNotFoundError:
+        except (OSError, ValueError):  # gone, unreadable, or not a change any more
             raise ChangeError(f"no change {change_id}", "change.missing") from None
 
     def propose(self, chat_id: str, path: Path, shown_path: str, after: str) -> Change:
-        # Lines end in "\n", as _read gives `before`: "\r\n" the model pasted would show
-        # every line changed, and the file gets its own line ending when written (_write).
-        after = after.replace("\r\n", "\n")
-        return self.save(Change(chat_id=chat_id, path=str(path), shown_path=shown_path, before=_read(path), after=after))
+        before = _read(path)
+        if before is not None:
+            # Lines end in "\n", as _read gives `before`: "\r\n" the model pasted would
+            # show every line changed; the file gets its own line ending when written
+            # (_write). A new file is written as the model wrote it (a .bat needs CRLF).
+            after = after.replace("\r\n", "\n")
+        return self.save(Change(chat_id=chat_id, path=str(path), shown_path=shown_path, before=before, after=after))
 
     def apply(self, change_id: str) -> Change:
         change = self.get(change_id)
         if change.status != "pending":
             raise ChangeError(f"this change is already {change.status}", "change.decided")
         path = Path(change.path)
-        if _read(path) != change.before:
+        if _io(change, _read, path) != change.before:
             change.status = "rejected"
             self.save(change)
             raise ChangeError(
                 f"{change.shown_path} changed after the proposal was made; nothing was written",
                 "change.stale", path=change.shown_path,
             )
-        _write(path, change.after)
+        _io(change, _write, path, change.after)
         change.status = "applied"
         return self.save(change)
 
@@ -139,15 +160,15 @@ class ChangeLog:
         if change.status != "applied":
             raise ChangeError("only applied changes can be undone", "change.not_applied")
         path = Path(change.path)
-        if _read(path) != change.after:
+        if _io(change, _read, path) != change.after:
             raise ChangeError(
                 f"{change.shown_path} was edited after this change; undo would lose that edit",
                 "change.edited_since", path=change.shown_path,
             )
         if change.before is None:
-            path.unlink()
+            _io(change, Path.unlink, path)
         else:
-            _write(path, change.before)
+            _io(change, _write, path, change.before)
         change.status = "undone"
         return self.save(change)
 

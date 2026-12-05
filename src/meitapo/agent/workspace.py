@@ -19,7 +19,9 @@ sidebar); they persist in settings.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
@@ -109,7 +111,17 @@ class Policy:
         return not self._secret(real) and not self._private(real)
 
     def _private(self, real: Path) -> bool:
-        return any(real == private or real.is_relative_to(private) for private in self.private)
+        return any(_inside(real, private) for private in self._private_roots)
+
+    # Resolved once per policy: a search checks every file it walks (`reachable`), and
+    # resolving the 21 secret places for each one made a search over 20k files take 11 s.
+    @cached_property
+    def _secret_roots(self) -> tuple[Path, ...]:
+        return tuple((self.home / place).resolve() for place in SECRET_PLACES)
+
+    @cached_property
+    def _private_roots(self) -> tuple[Path, ...]:
+        return tuple(dict.fromkeys([*self.private, *(p.resolve() for p in self.private)]))
 
     def check_read(self, real: Path) -> AccessNeeded | None:
         if self._trusted(real) is not None or any(_inside(real, g) for g in self.granted_once):
@@ -139,8 +151,12 @@ class Policy:
         return max(matches, key=lambda ws: len(ws.root.parts), default=None)  # the most specific
 
     def _secret(self, real: Path) -> bool:
-        return any(_inside(real, (self.home / place).resolve()) for place in SECRET_PLACES)
+        return any(_inside(real, root) for root in self._secret_roots)
 
 
 def _inside(path: Path, folder: Path) -> bool:
-    return path == folder or path.is_relative_to(folder)
+    """`path` is `folder` or inside it. Compared as text (case folded where the system
+    folds it): Path.is_relative_to took ~20 µs, and a search checks every file it walks
+    against every secret place."""
+    inner, outer = os.path.normcase(str(path)), os.path.normcase(str(folder))
+    return inner == outer or inner.startswith(outer.rstrip("\\/") + os.sep)

@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import httpcore
 import httpx
+from httpx._utils import get_environment_proxies  # what httpx.Client(trust_env=True) uses
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
 # Meitapo says what it is: sites ask programs to (Wikipedia answers 429 to a program
@@ -446,10 +447,24 @@ class _Transport(httpx.HTTPTransport):
 
 def client(timeout: float = 20.0) -> httpx.Client:
     """The client for searches and pages: direct connections reach public addresses only
-    (_PublicOnly). Through a proxy (the environment's or the system's, as httpx reads
-    them, NO_PROXY included) the proxy resolves the name and connects; check_url's check
-    of the address still applies."""
-    return httpx.Client(transport=_Transport(), timeout=httpx.Timeout(timeout), follow_redirects=False)
+    (_PublicOnly). Proxies are the environment's or the system's, read as httpx reads
+    them (NO_PROXY included); httpx drops them when a transport is given, so they are
+    mounted here. Through a proxy the proxy resolves the name and connects; check_url's
+    check of the address still applies."""
+    return httpx.Client(
+        transport=_Transport(), mounts=_proxies(), timeout=httpx.Timeout(timeout), follow_redirects=False
+    )
+
+
+def _proxies() -> dict[str, httpx.BaseTransport | None]:
+    """URL pattern -> the proxy's transport (None: no proxy, the guarded transport)."""
+    mounts: dict[str, httpx.BaseTransport | None] = {}
+    for pattern, url in get_environment_proxies().items():
+        try:
+            mounts[pattern] = httpx.HTTPTransport(proxy=url) if url else None
+        except (ValueError, ImportError, httpx.InvalidURL):
+            continue  # a proxy httpx cannot use (a bad URL, SOCKS without socksio): not used
+    return mounts
 
 
 def read_page(

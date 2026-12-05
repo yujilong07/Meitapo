@@ -35,7 +35,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field
 
-from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView
+from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web
 from meitapo.agent import plan as taskplan
@@ -1220,14 +1220,17 @@ class ChatService:
                             self._publish_projects()  # the project view shows the file it has now
                         # The file really written: an edit whose text was in another file
                         # changed that one (Toolbox.owner_of), not the path the call named.
+                        record: Change | None
                         try:
-                            written = self.changes.get(call.change.id)
-                        except ChangeError:
-                            written = None
+                            record = self.changes.get(call.change.id)
+                            written = Path(record.path)
+                        except ChangeError:  # the record is gone: the path as shown on the call
+                            record, written = None, self._located(chat, call.change.path)
                         if written is not None:
-                            changed.append(Path(written.path))
-                            if changed[-1].suffix in facts.CODE_SUFFIXES and changed[-1] not in touched:
-                                touched[changed[-1]] = written.before
+                            changed.append(written)
+                            if written.suffix in facts.CODE_SUFFIXES and written not in touched:
+                                # Without the text before, the file is reviewed whole, as a new one.
+                                touched[written] = record.before if record is not None else None
                 if failures >= MAX_FAILURES:
                     stuck = stuck or "failures"
                 if stuck or step == MAX_STEPS - 2:
@@ -1421,6 +1424,13 @@ class ChatService:
         names = facts.top_level_names(text)
         shown = ", ".join(names[:20]) + (", …" if len(names) > 20 else "") if names else "no top-level names"
         return UNREAD.format(path=policy.show(path), lines=len(text.splitlines()), names=shown)
+
+    def _located(self, chat: Chat, path: str) -> Path | None:
+        policy = self._policy_for(chat.id)
+        try:
+            return policy.locate(path) if policy is not None else None
+        except PathError:
+            return None
 
     def _mark_seen(self, chat: Chat, call: ToolCall) -> None:
         """The file a finished read or write left in front of the model, as it is now."""
@@ -2177,7 +2187,10 @@ class ChatService:
                 call.change = _view(applied)
                 return self._finish(chat, answer, call, "done", applied_message(applied, self._policy_for(chat.id)))
             except ChangeError as exc:
-                call.change = _view(self.changes.get(result.change.id))
+                try:
+                    call.change = _view(self.changes.get(result.change.id))
+                except ChangeError:
+                    pass  # the record is gone: the call keeps the change as it was shown
                 return self._finish(chat, answer, call, "error", f"Error: {exc}")
 
         if result.command is not None:
