@@ -110,6 +110,15 @@ class Policy:
             return False
         return not self._secret(real) and not self._private(real)
 
+    def encloses(self, path: Path) -> bool:
+        """`path` (a folder) holds a secret or Meitapo's own data somewhere inside it: a
+        command's rule never covers it (`grep -r key ~` reads ~/.ssh; agent/permissions.py)."""
+        try:
+            real = path.resolve()
+        except (OSError, RuntimeError):
+            return True
+        return any(_inside(root, real) for root in (*self._secret_roots, *self._private_roots))
+
     def _private(self, real: Path) -> bool:
         return any(_inside(real, private) for private in self._private_roots)
 

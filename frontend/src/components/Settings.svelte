@@ -15,7 +15,8 @@
     restartModel,
     setInstructions,
     setSearchKey,
-    setCommandRules,
+    addCommandRule,
+    removeCommandRule,
     setSpeed,
     setThinking,
     setWorkspaces,
@@ -124,15 +125,12 @@
 
   // -- command rules (agent/permissions.py): the core checks each pattern ----------
 
-  const saveCommandRules = (next: CommandRule[]) => run(() => setCommandRules(next));
   let newRule = $state("");
   let newEffect = $state<CommandRule["effect"]>("allow");
   function addRule(event: SubmitEvent) {
     event.preventDefault();
     const pattern = newRule.trim();
-    if (!pattern) return;
-    const others = commandRules.filter((r) => !(r.pattern === pattern && r.folder === ""));
-    run(() => setCommandRules([...others, { pattern, effect: newEffect, folder: "" }]).then(() => (newRule = "")));
+    if (pattern) run(() => addCommandRule({ pattern, effect: newEffect, folder: "" }).then(() => (newRule = "")));
   }
 
   const INSTRUCTIONS_LENGTH = 4000; // as the core takes them (agent/instructions.py)
@@ -281,23 +279,21 @@
                   {/if}
                 {:else if row.id === "commands"}
                   <div class="list">
-                    {#each commandRules as rule, i (`${rule.folder}\n${rule.pattern}`)}
+                    {#each commandRules as rule (`${rule.folder}\n${rule.pattern}`)}
                       <div class="folder" title={rule.folder || t("rules.everywhere")}>
                         <button
                           class="access"
                           class:auto={rule.effect === "allow"}
                           class:deny={rule.effect === "deny"}
                           title={t("rules.toggle")}
-                          onclick={() =>
-                            saveCommandRules(commandRules.map((r, j) =>
-                              j === i ? { ...r, effect: r.effect === "allow" ? "deny" : "allow" } : r))}
+                          onclick={() => run(() => addCommandRule({ ...rule, effect: rule.effect === "allow" ? "deny" : "allow" }))}
                         >
                           {rule.effect === "allow" ? t("rules.allow") : t("rules.deny")}
                         </button>
                         <code class="name">{rule.pattern}</code>
                         <span class="path"><span dir="ltr">{rule.folder || t("rules.everywhere")}</span></span>
                         <button class="icon-btn" title={t("rules.remove")}
-                          onclick={() => saveCommandRules(commandRules.filter((_, j) => j !== i))}><X size={13} /></button>
+                          onclick={() => run(() => removeCommandRule(rule))}><X size={13} /></button>
                       </div>
                     {:else}
                       <p class="none">{t("rules.empty")}</p>

@@ -92,10 +92,11 @@ class CommandRuleRequest(BaseModel):
     folder: str = ""
 
 
-class CommandRulesRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class RemoveRuleRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-    rules: list[CommandRuleRequest] = Field(max_length=500)
+    pattern: str
+    folder: str = ""
 
 
 class ReviewRequest(BaseModel):
@@ -249,26 +250,36 @@ def create_app(ctx: AppContext) -> FastAPI:
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
 
-    @app.put("/api/command-rules")
-    def set_command_rules(req: CommandRulesRequest) -> dict:
-        """The user's rules for commands, all of them (agent/permissions.py)."""
-        # A folder already kept stays as it is, there or not: a project folder removed since
-        # must not stop the user from changing the other rules (the window sends them all).
-        kept_folders = {rule.folder for rule in load_settings(ctx.settings_path).command_rules}
-        checked: list[CommandRule] = []
-        for rule in req.rules:
-            problem = permissions.pattern_error(rule.pattern)
-            if problem is not None:
-                raise _refuse(400, f"not a rule: {rule.pattern} ({problem})", "rule.bad_pattern", pattern=rule.pattern)
-            folder = rule.folder
-            if folder and folder not in kept_folders:
-                path = Path(folder).expanduser()
-                if not path.is_absolute() or not path.is_dir():
-                    raise _refuse(400, f"not a folder: {folder}", "folder.not_folder", path=folder)
-                folder = str(path.resolve())
-            checked.append(CommandRule(pattern=rule.pattern.strip(), effect=rule.effect, folder=folder))
+    # The user's rules for commands (agent/permissions.py), one at a time: each change is
+    # made on the rules as saved, so a rule kept from a command card meanwhile is never
+    # lost to a list the settings page sent before it saw it.
+    @app.post("/api/command-rules")
+    def add_command_rule(rule: CommandRuleRequest) -> dict:
+        """Add a rule, or change the effect of the one with the same pattern and folder."""
+        problem = permissions.pattern_error(rule.pattern)
+        if problem is not None:
+            raise _refuse(400, f"not a rule: {rule.pattern} ({problem})", "rule.bad_pattern", pattern=rule.pattern)
+        folder = rule.folder
+        # A folder already kept stays as it is, there or not (a project removed since).
+        if folder and folder not in {kept.folder for kept in load_settings(ctx.settings_path).command_rules}:
+            path = Path(folder).expanduser()
+            if not path.is_absolute() or not path.is_dir():
+                raise _refuse(400, f"not a folder: {folder}", "folder.not_folder", path=folder)
+            folder = str(path.resolve())
+        new = CommandRule(pattern=rule.pattern.strip(), effect=rule.effect, folder=folder)
         settings = update_settings(
-            lambda current: current.model_copy(update={"command_rules": permissions.with_rules((), checked)}),
+            lambda current: current.model_copy(update={"command_rules": permissions.with_rules(current.command_rules, [new])}),
+            ctx.settings_path,
+        )
+        ctx.bus.publish("settings", settings=settings.view())
+        return settings.view()
+
+    @app.post("/api/command-rules/remove")
+    def remove_command_rule(req: RemoveRuleRequest) -> dict:
+        settings = update_settings(
+            lambda current: current.model_copy(
+                update={"command_rules": permissions.without_rule(current.command_rules, req.pattern, req.folder)}
+            ),
             ctx.settings_path,
         )
         ctx.bus.publish("settings", settings=settings.view())

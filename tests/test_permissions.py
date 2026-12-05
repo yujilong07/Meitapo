@@ -24,7 +24,7 @@ def home(tmp_path: Path) -> Path:
 
 def verdict(home: Path, command: str, *rules: CommandRule, cwd: str = "project"):
     policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
-    return judge(command, home / cwd, rules, home=home, reachable=policy.reachable)
+    return judge(command, home / cwd, rules, home=home, reachable=policy.reachable, encloses=policy.encloses)
 
 
 def allow(pattern: str, folder: str = "") -> CommandRule:
@@ -127,6 +127,9 @@ def test_a_rule_for_a_folder_counts_only_there(home: Path):
         ("python3 report.py items.csv", "python3 report.py *"),
         (".venv/bin/pytest -x", ".venv/bin/pytest *"),
         ("cargo test --release", "cargo test *"),
+        ("rm build", "rm build"),  # `rm build *` would allow `rm build -rf ~`
+        ("touch a.txt", "touch a.txt"),
+        ("make", "make"),
         ("bash -c 'ls'", None),  # the code is in the words
         ("node -e 'x'", None),
         ("node", None),  # `node *` would allow node -e
@@ -234,13 +237,14 @@ def test_on_windows_an_offered_rule_reads_back(monkeypatch: pytest.MonkeyPatch):
     from meitapo.agent import permissions
 
     monkeypatch.setattr(permissions, "_POSIX", False)
-    assert suggestion([r"C:\venv\Scripts\pytest.exe", "tests"]) == r"C:\venv\Scripts\pytest.exe tests *"
+    assert suggestion([r"C:\venv\Scripts\pytest.exe", "tests"]) == r"C:\venv\Scripts\pytest.exe *"
     spaced = suggestion([r"C:\My Tools\make.exe", "all"])
     assert spaced == r'"C:\My Tools\make.exe" all *' and pattern_error(spaced) is None
 
 
 def test_a_command_waiting_is_offered_the_rules_its_parts_lack(home: Path):
-    assert verdict(home, "cd src && pytest -q && npm test", allow("npm test *")).suggest == ("pytest *",)
+    found = verdict(home, "cd src && pytest -q && npm test", allow("npm test *"))
+    assert found.suggest == ("pytest *",) and found.places == (home / "project" / "src",)
     assert verdict(home, "pytest && sudo rm x").suggest == ()  # no rule may allow all of it
 
 
@@ -273,8 +277,10 @@ def _commands(chat):
     return [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
 
 
-def _task(home: Path, tmp_path: Path, command: str, rules: list[CommandRule], decide: str = "reject"):
-    step = call("run_command", {"command": command, "cwd": "~/project"})
+def _task(
+    home: Path, tmp_path: Path, command: str, rules: list[CommandRule], decide: str = "reject", cwd: str = "~/project"
+):
+    step = call("run_command", {"command": command, "cwd": cwd})
     return run_task(
         home, tmp_path, "Запусти.", [sse(step), words("Готово.")], guided=[DONE], trusted=(), decide=decide,
         rules=rules,
@@ -300,13 +306,15 @@ def test_a_forbidden_command_is_never_run_and_the_model_is_told_why(home: Path, 
 
 def test_always_allow_keeps_the_rule_for_the_folder_and_runs(home: Path, tmp_path: Path):
     rules: list[CommandRule] = []
-    chat, _ = _task(home, tmp_path, "touch made.txt && touch made.txt", rules, decide="rule")
+    chat, _ = _task(home, tmp_path, "touch made.txt && ls", rules, decide="rule")
     ran = _commands(chat)[0]
     assert (home / "project" / "made.txt").exists() and ran.status == "done"
-    assert rules == [CommandRule(pattern="touch *", effect="allow", folder=str(home / "project"))]
-    assert ran.command.rules == ["touch *"] and ran.command.suggest == []
-    again, _ = _task(home, tmp_path / "again", "touch other.txt", rules)  # now without asking
-    assert _commands(again)[0].status == "done" and (home / "project" / "other.txt").exists()
+    folder = str(home / "project")
+    assert rules == [CommandRule(pattern="touch made.txt", folder=folder), CommandRule(pattern="ls *", folder=folder)]
+    assert ran.command.rules == ["touch made.txt", "ls *"] and ran.command.suggest == []
+    (home / "project" / "made.txt").unlink()
+    again, _ = _task(home, tmp_path / "again", "touch made.txt && ls -la", rules)  # now without asking
+    assert _commands(again)[0].status == "done" and (home / "project" / "made.txt").exists()
 
 
 def test_a_command_no_rule_allows_is_still_asked(home: Path, tmp_path: Path):
@@ -318,7 +326,77 @@ def test_a_command_no_rule_allows_is_still_asked(home: Path, tmp_path: Path):
 
 def test_always_allow_keeps_each_rule_for_where_its_part_ran(home: Path, tmp_path: Path):
     rules: list[CommandRule] = []
-    _task(home, tmp_path, "cd ../other && touch x.txt", rules, decide="rule")
-    assert rules == [CommandRule(pattern="touch *", effect="allow", folder=str(home / "other"))]
-    again, _ = _task(home, tmp_path / "again", "cd ../other && touch y.txt", rules)
+    _task(home, tmp_path, "cd ../other && ls", rules, decide="rule")
+    assert rules == [CommandRule(pattern="ls *", effect="allow", folder=str(home / "other"))]
+    again, _ = _task(home, tmp_path / "again", "cd ../other && ls -a", rules)
     assert _commands(again)[0].status == "done"
+
+
+
+# -- the second review ------------------------------------------------------------------
+
+
+def test_a_cd_counts_only_when_it_surely_runs_before(home: Path):
+    """`cd x & y` runs cd in the background, `cd x | y` in a subshell, `a || cd x; y` may
+    skip it: y runs where the line started."""
+    rule = allow("ls *", folder=str(home / "project"))
+    for line in ("cd ~/project & ls", "cd ~/project | ls", "ls || cd ~/project; ls"):
+        assert verdict(home, line, rule, cwd="other").decision == "ask", line
+    assert verdict(home, "cd ~/project && ls; ls", rule, cwd="other").decision == "allow"
+    assert verdict(home, "cd ~/project\nls", rule, cwd="other").decision == "allow"
+
+
+def test_a_runner_inside_a_runner_is_judged_as_a_runner():
+    import shlex
+
+    assert suggestion(shlex.split("uv run python report.py")) == "uv run python report.py *"
+    assert suggestion(shlex.split("uv run python -c 'x'")) is None
+    assert suggestion(shlex.split("npx vite build")) == "npx vite build"  # vite is no known tool: exact
+    assert suggestion(shlex.split("npx pytest -q")) == "npx pytest *"
+
+
+def test_on_windows_a_slash_switch_is_an_option_and_cmd_c_is_looked_into(home: Path, monkeypatch: pytest.MonkeyPatch):
+    from meitapo.agent import permissions
+
+    monkeypatch.setattr(permissions, "_POSIX", False)
+    assert suggestion(["cmd", "/c", "del", "x"]) is None  # `cmd /c *` would allow every command
+    assert verdict(home, "cmd /c del x", deny("del *")).decision == "deny"
+    assert verdict(home, "npm.cmd install", deny("npm *")).decision == "deny"  # a .cmd shim is npm
+
+
+@pytest.mark.parametrize("line", ["bash -lc 'rm -rf x'", "sh -ec 'rm x'", "{ rm -rf x; }", "r[m] -rf x", "'r'm x"])
+def test_a_deny_rule_sees_through_spellings(home: Path, line: str):
+    assert verdict(home, line, deny("rm *")).decision == "deny"
+
+
+def test_a_program_named_by_a_pattern_is_never_allowed_or_offered(home: Path):
+    found = verdict(home, "l[s] -la", allow("ls *"))
+    assert found.decision == "ask" and found.suggest == ()
+
+
+def test_a_cd_in_an_unread_line_still_counts_for_a_folder_deny_rule(home: Path):
+    rule = deny("rm *", folder=str(home / "project"))
+    assert verdict(home, "cd ~/project; echo $X; rm x", rule, cwd="other").decision == "deny"
+
+
+def test_an_exact_offer_is_not_dropped_for_another_exact_one(home: Path):
+    found = verdict(home, "git -C src && git -C src status")
+    assert set(found.suggest) == {"git -C src", "git -C src status"}
+
+
+def test_a_rule_never_covers_a_folder_that_holds_a_secret(home: Path):
+    """`grep -r key ~` reads ~/.ssh; `ls ..` from a project lists the home folder."""
+    rules = (allow("grep *"), allow("ls *"))
+    for line in ("grep -r key ~", "grep -r key ..", "ls ~/.local", "ls ..", "grep -r key /"):
+        assert verdict(home, line, *rules).decision == "ask", line
+    assert verdict(home, "grep -r key", *rules, cwd="").decision == "ask"  # run in the home folder
+    assert verdict(home, "grep -r key src", *rules).decision == "allow"
+
+
+def test_a_rule_kept_outside_the_home_folder_counts_only_there(home: Path, tmp_path: Path):
+    """Approved in /tmp/scratch, `ls *` must not count in every project."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    rules: list[CommandRule] = []
+    _task(home, tmp_path / "a", "ls", rules, decide="rule", cwd=str(scratch))
+    assert rules == [CommandRule(pattern="ls *", folder=str(scratch.resolve()))]

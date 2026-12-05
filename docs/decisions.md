@@ -762,32 +762,40 @@ be refused again, so nothing says "try again").
   a last word `*` is any further words. `pytest *` never matches `pytestx` or
   `pytest; rm -rf ~`.
 - **A line runs without asking only when the app reads all of it** and every simple command
-  in it is allowed (`cd` needs no rule). Variables, `$(...)`, backquotes, subshells, file
+  in it is allowed (`cd` needs no rule, when it surely runs before the next part: joined by
+  `&&`, `;` or a line break; `cd x & y` runs cd in the background, `cd x | y` in a subshell). Variables, `$(...)`, backquotes, subshells, file
   redirections (`>`, `<`; `2>&1` and `>/dev/null` are fine) and an assignment before the
   command (`LD_PRELOAD=...`) are always shown to the user: their words are not known, or
   they write files outside the diffs.
 - **A rule never opens a secret.** A word that names a secret or Meitapo's data, as written,
   as its pattern expands (`~/.ss*`) or after `=` and `:` where bash expands `~` too
-  (`dd if=~/.ssh/id`), sends the command to the user, who still decides. `>&2file` writes
+  (`dd if=~/.ssh/id`), or a folder that holds one (`grep -r key ~`, `ls ..` from a project,
+  a command run in the home folder), sends the command to the user, who still decides. `>&2file` writes
   a file and is asked; only `>&N` alone is a stream.
 - **A deny rule is wider than an allow rule, on purpose**: it refuses any part, matches
-  the program however it is named (`/bin/rm`, `RM.EXE`), looks past wrappers and shell
-  keywords (`time rm`, `sudo -u x rm`, `xargs rm`, `if …; then rm`), into `bash -c '…'`,
+  the program however it is named (`/bin/rm`, `RM.EXE`, `npm.cmd`, `r[m]`), looks past
+  wrappers and shell keywords (`time rm`, `sudo -u x rm`, `xargs rm`, `if …; then rm`,
+  `{ rm x; }`), into the code a shell is given (`bash -lc '…'`, `cmd /c`, `pwsh -c`),
   and its words may have options between them (`git -C . push` is `git push *`). A line
   the app cannot read is still refused by its plain words. It wins over an allow rule.
   Refusing what it meant to allow costs a step; running what it meant to refuse costs more.
-- **"Always allow" on a command card** keeps the rules the card shows: one per part, its
-  name and subcommands then `*` (`npm run build *`, `python3 -m pytest *`, `go run main.go *`),
-  each for the folder its part ran in (after any `cd`), or the chat's project when it ran
-  in it; everywhere only when that is the home folder. Never wider than the command's own
-  code: the exact command when options come before what may be a subcommand (`git -C x
-  status`: `git *` would allow `git -c alias.x=!cmd x`) or the program's words can hold code
-  (`find -exec`, `awk`, `sed`); nothing for a program that runs what it is given (`bash -c`,
-  `node -e`, `python3.12 -c`, `sudo`, `time`), or for a rule a deny rule covers. A `cd` to a
+- **"Always allow" on a command card** keeps the rules the card shows, one per part, each
+  for the folder its part ran in (after any `cd`; in or out of the home folder), or the
+  chat's project when it ran in it; everywhere only for the home folder or the disk's root.
+  Never wider than the command's own code: `prog *` only for programs whose words choose
+  what they look at or test (`pytest *`, `ls *`, `grep *`), `tool sub *` for tools with
+  subcommands (`git status *`, `npm run build *`), the script for a runner (`python3
+  report.py *`, `python3 -m pytest *`, `go run main.go *`, `uv run python x.py *`, judged
+  again for what a runner runs), else the exact command (`rm build`, never `rm build *`;
+  `git -C x status`, never `git *`; `find`, `awk`, `sed` whose words hold code). Nothing
+  for a program that runs what it is given (`bash -c`, `node -e`, `cmd /c`, `sudo`,
+  `time`), a program named by a pattern (`r[m]`), or a rule a deny rule covers. A `cd` to a
   folder that is not there is asked: the next command would run where it was.
 - **Only the user makes rules**: they live in the settings, which the model can never
-  reach, and the API takes them strictly and checks each pattern (`rule.bad_pattern`). A
-  kept rule whose folder was removed since does not block changing the others.
+  reach. The API changes one rule at a time on the rules as saved (a rule kept from a
+  card meanwhile is never lost to an older list), takes it strictly and checks its pattern
+  (`rule.bad_pattern`). Settings read rules one by one: a rule this version cannot read
+  never resets the others, and one whose effect it does not know is kept as a deny rule.
 
 Rejected: rules in the project's own files (as `.claude/settings.json`): the model writes
 those files, so a project could allow itself anything. Matching the command as text

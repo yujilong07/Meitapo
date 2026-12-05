@@ -1869,12 +1869,13 @@ class ChatService:
 
     def _rule_scope(self, chat: Chat, place: Path, policy: Policy) -> Path | None:
         """Where a rule made from a command card counts: the chat's project when the command
-        ran in it, else the folder it ran in (after any `cd`); None (everywhere) only when
-        that is the home folder or outside it, where a rule for one folder means nothing."""
+        ran in it, else the folder it ran in (after any `cd`), in the home folder or not
+        (/tmp/scratch); None (everywhere) only for the home folder or the disk's root, where a
+        rule for one folder would mean every folder anyway."""
         found = self._project_of(chat)
         project = Path(found[0].path).resolve() if found is not None else None
         folder = project if project is not None and (place == project or project in place.parents) else place
-        if folder == policy.home or not folder.is_relative_to(policy.home):
+        if folder == policy.home or folder == Path(folder.anchor):
             return None
         return folder
 
@@ -2258,8 +2259,9 @@ class ChatService:
             call.command = CommandView(command=command.command, cwd=command.shown_cwd)
             rules = tuple(self._command_rules())
             verdict = await asyncio.to_thread(  # its patterns are expanded on disk
-                permissions.judge, command.command, command.cwd, rules, home=policy.home, reachable=policy.reachable
-            )
+                permissions.judge, command.command, command.cwd, rules,
+                home=policy.home, reachable=policy.reachable, encloses=policy.encloses,
+            )  # fmt: skip
             if verdict.decision == "deny":
                 call.command = call.command.model_copy(update={"status": "rejected", "rules": list(verdict.rules)})
                 return self._finish(chat, answer, call, "rejected", RULE_DENIED.format(rule=verdict.rules[0]))

@@ -12,22 +12,27 @@ too). Words are compared after the shell's quoting is read, so `pytest *` matche
 The command the model sends is a whole shell line. It runs without asking only when the
 app can read all of it, and every simple command in it is allowed:
 
-    `a && b`, `a; b`, `a | b`, `a || b`     each part must be allowed (`cd DIR` needs no rule)
+    `a && b`, `a; b`, `a | b`, `a || b`     each part must be allowed (`cd DIR` needs no rule,
+                                           when it surely runs before the next part)
     `$VAR`, `$(...)`, backquotes, `(...)`  never without asking: the words are not known
     `> file`, `< file`, `<<`               never without asking: they write and read files
                                            outside the diffs (`2>&1`, `>/dev/null` are fine)
     `NAME=value cmd`                       never without asking (`PATH=...`, `LD_PRELOAD=...`)
-    a word that names a secret or          never without asking: a rule never opens what
-    Meitapo's own data (`~/.ssh/...`)      the model may not read (the user still decides)
+    a word or folder that names or holds   never without asking: a rule never opens what
+    a secret or Meitapo's own data         the model may not read (the user still decides);
+    (`~/.ssh/...`, `~`, `..` from a project) `grep -r key ~` would read ~/.ssh
 
 On Windows the line goes to cmd, which reads it differently: `\\` is part of a path, `'`
-quotes nothing, `%VAR%` and `!VAR!` expand, `^` escapes. There `'`, `%`, `!` and `^` make
-a line unread (asked), and `\\` is an ordinary character.
+quotes nothing, `%VAR%` and `!VAR!` expand, `^` escapes, `/c` is a switch. There `'`, `%`,
+`!` and `^` make a line unread (asked), and `\\` is an ordinary character.
 
-A deny rule refuses a command when any part of it matches, read the same way or, when
-the line cannot be read, word by word between its operators; past wrappers (`time rm`,
-`sudo rm`), into `bash -c '...'`, the program however it is named (`/bin/rm`). A rule with
-a folder counts only for commands that run in it (after any `cd`).
+A deny rule is wider than an allow rule, on purpose: refusing a command it meant to allow
+costs a step, running one it meant to refuse costs more. It refuses a command when any
+part matches, read the same way or, when the line cannot be read, word by word between
+its operators; the program however it is named (`/bin/rm`, `RM.EXE`, `r[m]`), past
+wrappers (`time rm`, `sudo -u x rm`, `{ rm x; }`), into `bash -lc '...'` and `cmd /c`,
+with options between its words (`git -C . push` is `git push *`). A rule with a folder
+counts only for commands that run in it (after any `cd`).
 
 What a rule does not do: an allowed program still runs with the user's rights, so
 `pytest *` runs whatever the tests do. Rules decide whether to ask, not what the code may
@@ -38,6 +43,7 @@ Pure: text and paths in, a verdict out (the paths are resolved and globbed, neve
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import os
 import re
@@ -51,41 +57,59 @@ from pydantic import BaseModel, ConfigDict
 Effect = Literal["allow", "deny"]
 PATTERN_CHARS = 300
 ANY = "*"
-# Programs that run the code their next words name: a rule for the bare name would allow
-# any code, so the suggestion keeps the script or module (`python3 report.py *`,
-# `python3 -m pytest *`, `go run main.go *`), and none when the code is in the words
-# (`bash -c`, `node -e`). Versioned and Windows names count too (python3.12, py.exe).
+
+# -- what "always allow" offers (never wider than the command's own code) -------------
+#
+# Programs whose words only choose what they look at or test: `prog *`.
+WIDE = {
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "tree", "file", "stat", "du", "df", "pwd", "echo",
+    "which", "whoami", "date", "diff", "pytest", "jest", "vitest", "mypy", "pyright", "tsc", "eslint",
+    "flake8", "pylint",
+}  # fmt: skip
+# Programs with subcommands: `git status *`, `npm run build *`. Any other program gets the
+# exact command: `rm build *` would allow `rm build -rf ~`.
+SUBCOMMANDS = {
+    "git", "npm", "pnpm", "yarn", "docker", "podman", "kubectl", "pip", "pip3", "poetry", "gradle", "mvn",
+    "make", "gh", "terraform", "helm", "flutter", "dart", "mix", "bundle", "rake", "composer", "rustup", "conda",
+}  # fmt: skip
+_RUN_NAMES = {"npm", "pnpm", "yarn", "bun"}  # `npm run build`: the script's name is kept too
+# Programs that run the code their next words name: the suggestion keeps the script or
+# module (`python3 report.py *`, `python3 -m pytest *`, `go run main.go *`), none when the
+# code is in the words (`bash -c`, `node -e`, `cmd /c`). Versioned names count (python3.12).
 _RUNNER = re.compile(
     r"^(?:python|pypy|py|ruby|perl|php|node|nodejs|lua|luajit|julia|rscript|tclsh|osascript|pwsh|powershell"
     r"|cmd|bash|sh|zsh|dash|ksh|fish|deno|bun|npx|pnpx|bunx|uv|uvx|pipx|java|go|cargo|dotnet|busybox)[0-9.]*$"
 )
-_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}  # `-c CODE`: a deny rule looks into CODE
-# Programs that run the command in the words after them (and shell keywords before one):
-# never suggested, and a deny rule looks past them (`time rm`, `xargs rm`, `if rm ...`).
+_LAUNCHERS = {"npx", "pnpx", "bunx", "uvx"}  # they run the program in their next words
+_RUN_WORDS = {"run", "exec", "x"}  # `uv run X`, `go run X`, `bun x X`: X is what runs
+# Programs that run the command in the words after them, and shell keywords before one:
+# never offered, and a deny rule looks past them (`time rm`, `xargs rm`, `if …; then rm`).
 WRAPPERS = {
     "env", "xargs", "nohup", "time", "timeout", "nice", "ionice", "stdbuf", "command", "builtin", "exec",
     "sudo", "doas", "su", "pkexec", "chroot", "setsid", "taskset", "flock", "watch", "strace", "parallel",
-    "if", "then", "elif", "else", "do", "while", "until", "!",
+    "if", "then", "elif", "else", "do", "while", "until", "!", "{", "}",
 }  # fmt: skip
-# Never suggested: they run anything.
 NEVER_SUGGESTED = WRAPPERS | {"eval", "source", "."}
-# Their words can hold code (`find -exec`, awk's system(), sed's `e`): only the exact
-# command is offered.
+# Their words can hold code (`find -exec`, awk's system(), sed's `e`): the exact command.
 CODE_IN_WORDS = {"find", "awk", "gawk", "mawk", "nawk", "sed", "gsed", "perl"}
-SUGGESTED_WORDS = 3
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+
 _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:@+-]*$")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _GLOB = re.compile(r"[*?\[]")
-_SEPARATORS = re.compile(r"&&|\|\||[;&|\n()`]|\$\(")
+_SEPARATORS = re.compile(r"&&|\|\||[;&|\n()`{}]|\$\(")
+# A `cd` changes the folder of the next part only between these (`cd x & y` runs cd in the
+# background, `cd x | y` in a subshell, `a || cd x; y` may skip it).
+_SEQUENCE = {"", "&&", ";", "\n"}
 GLOB_LIMIT = 2000  # paths a word's pattern is checked against; past it: ask
 _POSIX = os.name == "posix"  # bash reads the line (agent/tools.py run_command); else cmd
 _CMD_UNREAD = "'%!^"
 
 
 class CommandRule(BaseModel):
-    """One rule, as the settings keep it. Read leniently (`extra="ignore"`): settings must
-    load whatever a newer version wrote; the API takes rules strictly (server.py). A
-    pattern the app cannot read allows nothing; as a deny rule it is matched word by word."""
+    """One rule, as the settings keep it (settings.py reads them one by one, leniently);
+    the API takes rules strictly (server.py). A pattern the app cannot read allows nothing;
+    as a deny rule it is matched word by word."""
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
@@ -128,34 +152,40 @@ def judge(
     *,
     home: Path,
     reachable: Callable[[Path], bool],
+    encloses: Callable[[Path], bool] = lambda path: False,
 ) -> Verdict:
     """What to do with `command`, run in `cwd`: allowed, denied or asked (with the rules
-    that would allow it)."""
-    parts = _lex(command)
-    denied = _denied(command, parts, cwd, rules, home)
+    that would allow it). `reachable`: the model may open this path; `encloses`: this
+    folder holds something it may not (a secret, Meitapo's data)."""
+    split = _split(command)
+    denied = _denied(command, split, cwd, rules, home)
     if denied:
         return Verdict("deny", (denied,))
-    if parts is None:
+    if split is None:
         return Verdict("ask")
     allowing: list[str] = []
     offers: list[tuple[str, Path]] = []
     readable = True
     where = cwd
-    for words in parts:
+    before = ""  # the operator before this part
+    for words, after in split:
         if words[0] == "cd":
             moved = _cd(words, where, home)
-            if moved is None or not reachable(moved):
+            if moved is None or before not in _SEQUENCE or after not in _SEQUENCE or not reachable(moved):
                 return Verdict("ask")
-            where = moved
+            where, before = moved, after
             continue
-        if _ASSIGNMENT.match(words[0]) or not _paths_ok(words, where, home, reachable):
+        before = after
+        if _ASSIGNMENT.match(words[0]) or _GLOB.search(words[0]):
+            return Verdict("ask")
+        if encloses(where) or not _paths_ok(words, where, home, reachable, encloses):
             return Verdict("ask")
         rule = _matching(words, where, rules, "allow")
         if rule is not None:
             allowing.append(rule.pattern)
             continue
         hint = suggestion(words)
-        if hint is None or _forbidden(hint, where, rules):
+        if hint is None or _forbidden(hint, where, rules, home):
             readable = False  # no rule may allow this part: none is offered for the others
         elif (hint, where) not in offers:
             offers.append((hint, where))
@@ -169,52 +199,82 @@ def judge(
 
 def _widest(offers: Sequence[tuple[str, Path]]) -> list[tuple[str, Path]]:
     """Without the patterns another one for the same folder covers (`touch *` covers
-    `touch made *`)."""
+    `touch a *` and `touch a`); an exact pattern covers nothing but itself."""
     words = {pattern: (_lex(pattern) or [[]])[0] for pattern, _ in offers}
-    return [
-        (p, w) for p, w in offers if not any(q != p and v == w and _fits(words[q], words[p][:-1]) for q, v in offers)
-    ]
+
+    def covers(q: str, p: str) -> bool:
+        wide, narrow = words[q], words[p]
+        if q == p or not wide or wide[-1] != ANY:
+            return False
+        return _fits(wide, narrow[:-1] if narrow and narrow[-1] == ANY else narrow)
+
+    return [(p, w) for p, w in offers if not any(v == w and covers(q, p) for q, v in offers)]
 
 
 def suggestion(words: Sequence[str]) -> str | None:
-    """The rule offered for one simple command: its name and subcommands, then `*`
-    (`pytest -q x.py` -> `pytest *`, `npm run build` -> `npm run build *`). The exact
-    command when options come before what may be a subcommand (`git -C x status`: `git *`
-    would allow `git -c alias.x=!cmd x`) or its words can hold code (`find`, `awk`). None
-    for a program that runs anything (`sudo`, `bash -c`)."""
+    """The rule offered for one simple command, never wider than the command's own code:
+    `prog *` for a program whose words only choose what it looks at (`pytest *`, `ls *`),
+    `tool sub *` for one with subcommands (`git status *`, `npm run build *`), the script
+    for a runner (`python3 report.py *`), else the exact command (`rm build`). None for a
+    program that runs anything (`sudo`, `time`, `bash -c`)."""
+    if not words:
+        return None
     name = program(words[0])
     rest = list(words[1:])
-    if name in NEVER_SUGGESTED:
+    if name in NEVER_SUGGESTED or _GLOB.search(words[0]):
         return None
     if name in CODE_IN_WORDS:
         return _pattern(words)
     if _RUNNER.match(name):
-        if not rest:
-            return None  # `node` alone: `node *` would allow node -e
-        first = rest[0]
+        return _runner_rule(words, name)
+    if rest and _option(rest[0]):
+        # Options before what may be a subcommand (`git -C x status`: `git *` would allow
+        # `git -c alias.x=!cmd x`).
+        return _pattern([words[0], ANY]) if name in WIDE else _pattern(words)
+    if name in WIDE:
+        return _pattern([words[0], ANY])
+    if name in SUBCOMMANDS and rest and _NAME.match(rest[0]) and "." not in rest[0]:
+        kept = [words[0], rest[0]]
+        if name in _RUN_NAMES and rest[0] == "run" and len(rest) > 1 and _NAME.match(rest[1]):
+            kept.append(rest[1])
+        return _pattern([*kept, ANY])
+    return _pattern(words)
+
+
+def _runner_rule(words: Sequence[str], name: str) -> str | None:
+    rest = list(words[1:])
+    if not rest:
+        return None  # `node` alone: `node *` would allow node -e
+    first = rest[0]
+    if _option(first):
         if first == "-m" and len(rest) > 1 and _NAME.match(rest[1]):
             return _pattern([words[0], "-m", rest[1], ANY])  # python3 -m pytest
-        if first.startswith("-"):
-            return None  # bash -c '...', node -e '...': the code is in the words
-        if first in ("run", "exec", "x") and len(rest) > 1 and not rest[1].startswith("-"):
-            return _pattern([words[0], first, rest[1], ANY])  # go run main.go, uv run pytest
-        return _pattern([words[0], first, ANY])  # the script or the tool it runs
-    if rest and rest[0].startswith("-"):
-        if any(not w.startswith("-") and _NAME.match(w) and "." not in w for w in rest):
-            return _pattern(words)  # a bare word after options may be a subcommand
-        return _pattern([words[0], ANY])
-    kept = [words[0]]
-    for word in rest[: SUGGESTED_WORDS - 1]:
-        if word.startswith("-") or not _NAME.match(word) or "." in word:
-            break
-        kept.append(word)
-    return _pattern([*kept, ANY])
+        return None  # bash -c '...', node -e '...', cmd /c: the code is in the words
+    if name in _LAUNCHERS or first in _RUN_WORDS:
+        prefix = [words[0]] if name in _LAUNCHERS else [words[0], first]
+        inner = rest if name in _LAUNCHERS else rest[1:]
+        if not inner:
+            return _pattern(prefix)  # `cargo run`: exactly that
+        if not _option(inner[0]) and ("." in inner[0] or "/" in inner[0] or "\\" in inner[0]):
+            return _pattern([*prefix, inner[0], ANY])  # a script: go run main.go *
+        sub = suggestion(inner)  # `uv run python x.py`: what runs is judged the same way
+        sub_words = _lex(sub) if sub is not None else None
+        return _pattern([*prefix, *sub_words[0]]) if sub_words else None
+    return _pattern([words[0], first, ANY])  # the script, or a subcommand: cargo test *
 
 
 def program(word: str) -> str:
-    """A command's program as rules compare it: `/bin/rm`, `RM.EXE` -> `rm`."""
+    """A command's program as rules compare it: `/bin/rm`, `RM.EXE` -> `rm` (on Windows
+    `npm.cmd` -> `npm` too)."""
     name = re.split(r"[\\/]", word)[-1].lower()
-    return name[:-4] if name.endswith(".exe") else name
+    for ending in (".exe",) if _POSIX else (".exe", ".cmd", ".bat", ".com"):
+        if name.endswith(ending):
+            return name[: -len(ending)]
+    return name
+
+
+def _option(word: str) -> bool:
+    return word.startswith("-") or (not _POSIX and word.startswith("/"))
 
 
 def _pattern(words: Sequence[str]) -> str | None:
@@ -251,15 +311,17 @@ def _fits(pattern: Sequence[str], words: Sequence[str]) -> bool:
 
 def _forbids(pattern: Sequence[str], words: Sequence[str]) -> bool:
     """A deny pattern matches `words` when the program is the same, however it is named
-    (`/bin/rm`), and its other words come in that order, options or not between them
-    (`git -C . push` is `git push *`). Wider than an allow rule on purpose: refusing a
-    command it meant to allow costs a step, running one it meant to refuse costs more."""
-    if not pattern or not words or program(pattern[0]) != program(words[0]):
+    (`/bin/rm`; a pattern in the name, `r[m]`, may be it), and its other words come in
+    that order, options or not between them (`git -C . push` is `git push *`)."""
+    if not pattern or not words:
+        return False
+    named, wanted_name = program(words[0]), program(pattern[0])
+    if named != wanted_name and not (_GLOB.search(named) and fnmatch.fnmatchcase(wanted_name, named)):
         return False
     if pattern[-1] != ANY:
         return list(pattern[1:]) == list(words[1:])
-    wanted = iter(words[1:])
-    return all(any(word == need for word in wanted) for need in pattern[1:-1])
+    rest = iter(words[1:])
+    return all(any(word == need for word in rest) for need in pattern[1:-1])
 
 
 def _in_scope(rule: CommandRule, where: Path) -> bool:
@@ -270,29 +332,37 @@ def _in_scope(rule: CommandRule, where: Path) -> bool:
 
 
 def _denied(
-    command: str, parts: list[list[str]] | None, cwd: Path, rules: Sequence[CommandRule], home: Path
+    command: str,
+    split: list[tuple[list[str], str]] | None,
+    cwd: Path,
+    rules: Sequence[CommandRule],
+    home: Path,
 ) -> str | None:
     """The deny rule any part of the command matches. Read as the shell would when it can;
     else word by word between operators: a line the app cannot read is still refused by
-    the words it plainly holds (`echo $X; rm -rf build`). Past wrappers (`time rm`,
-    `xargs rm`, `if rm ...`) and into `bash -c '...'`."""
+    the words it plainly holds (`echo $X; rm -rf build`). A folder rule counts in every
+    folder a `cd` of the line may lead to."""
     if not any(rule.effect == "deny" for rule in rules):
         return None
-    pieces: list[tuple[list[str], Path]] = []
-    where = cwd
-    for words in parts or ():
+    if split is not None:
+        lines = [words for words, _ in split]
+    else:
+        lines = [[_plain(word) for word in piece.split()] for piece in _SEPARATORS.split(command)]
+    places = [cwd]
+    pieces: list[list[str]] = []
+    for words in lines:
+        if not words:
+            continue
         if words[0] == "cd":
-            where = _cd(words, where, home) or where
+            moved = _cd(words, places[-1], home)
+            if moved is not None:
+                places.append(moved)
         else:
-            pieces.append((words, where))
-    for piece in _SEPARATORS.split(command) if parts is None else ():
-        words = [word.strip("'\"") for word in piece.split()]
-        if words:
-            pieces.append((words, cwd))
-    for words, where in pieces:
+            pieces.append(words)
+    for words in pieces:
         for candidate in _commands_in(words):
             for rule in rules:
-                if rule.effect != "deny" or not _in_scope(rule, where):
+                if rule.effect != "deny" or not any(_in_scope(rule, place) for place in places):
                     continue
                 pattern = _lex(rule.pattern.strip())
                 head = pattern[0] if pattern is not None and len(pattern) == 1 else rule.pattern.split()
@@ -300,10 +370,16 @@ def _denied(
                     return rule.pattern
         code = _shell_code(words)
         if code is not None:
-            found = _denied(code, _lex(code), where, rules, home)
-            if found:
-                return found
+            for place in places:
+                found = _denied(code, _split(code), place, rules, home)
+                if found:
+                    return found
     return None
+
+
+def _plain(word: str) -> str:
+    """A word of a line the app cannot read, without its quotes and escapes (`"r"m` -> rm)."""
+    return re.sub(r"[\"'\\]|^\$", "", word)
 
 
 def _commands_in(words: Sequence[str]) -> list[list[str]]:
@@ -323,19 +399,25 @@ def _commands_in(words: Sequence[str]) -> list[list[str]]:
 
 
 def _shell_code(words: Sequence[str]) -> str | None:
-    """The code a shell is given with -c (`bash -c 'rm -rf x'`), or None."""
+    """The code a shell is given (`bash -lc 'rm -rf x'`, `cmd /c del x`, `pwsh -c ...`)."""
     for at, word in enumerate(words):
-        if program(word) in _SHELLS and "-c" in words[at + 1 :]:
-            index = list(words).index("-c", at + 1)
-            return words[index + 1] if index + 1 < len(words) else None
+        name = program(word)
+        for index in range(at + 1, len(words)):
+            flag = words[index]
+            if name in _SHELLS and re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", flag):
+                return words[index + 1] if index + 1 < len(words) else None
+            if (name == "cmd" and flag.lower() in ("/c", "/k")) or (
+                name in ("pwsh", "powershell") and flag.lower() in ("-c", "-command")
+            ):
+                return " ".join(words[index + 1 :]) or None
     return None
 
 
-def _forbidden(pattern: str, where: Path, rules: Sequence[CommandRule]) -> bool:
-    """A deny rule covers what `pattern` would allow: it is never offered (`/bin/rm *`
-    against the user's `rm *`)."""
+def _forbidden(pattern: str, where: Path, rules: Sequence[CommandRule], home: Path) -> bool:
+    """A deny rule covers what `pattern` would allow: it is never offered (`git push *`
+    against the user's exact `git push`)."""
     words = [w for w in (_lex(pattern) or [[]])[0] if w != ANY]
-    return bool(words) and _denied(" ".join(_quoted(w) for w in words), [words], where, rules, where) is not None
+    return bool(words) and _denied(pattern, [(words, "")], where, rules, home) is not None
 
 
 def _cd(words: Sequence[str], where: Path, home: Path) -> Path | None:
@@ -355,11 +437,17 @@ def _cd(words: Sequence[str], where: Path, home: Path) -> Path | None:
     return target
 
 
-def _paths_ok(words: Sequence[str], where: Path, home: Path, reachable: Callable[[Path], bool]) -> bool:
-    """No word names a place the model may not reach (a secret, Meitapo's data), as it is
-    written, as its pattern expands, or after `=` and `:` where the shell expands `~` too
-    (`--key=~/.ssh/id`, `dd if=~/.ssh/id`, `X=a:~/.ssh`). Words that are not paths name
-    nothing that exists there, and pass."""
+def _paths_ok(
+    words: Sequence[str],
+    where: Path,
+    home: Path,
+    reachable: Callable[[Path], bool],
+    encloses: Callable[[Path], bool],
+) -> bool:
+    """No word names a place the model may not reach (a secret, Meitapo's data) or a folder
+    that holds one (`grep -r key ~`), as it is written, as its pattern expands, or after
+    `=` and `:` where the shell expands `~` too (`dd if=~/.ssh/id`, `X=a:~/.ssh`). Words that
+    are not paths name nothing that exists there, and pass."""
     for word in words:
         values = [word]
         if "=" in word:
@@ -371,12 +459,12 @@ def _paths_ok(words: Sequence[str], where: Path, home: Path, reachable: Callable
             path = _path(value, where, home)
             if path is None:
                 continue
-            if not reachable(path):
+            if not reachable(path) or encloses(path):
                 return False
             if _GLOB.search(value):
                 matches = glob.iglob(str(path), include_hidden=True)
                 for count, match in enumerate(matches):
-                    if count >= GLOB_LIMIT or not reachable(Path(match)):
+                    if count >= GLOB_LIMIT or not reachable(Path(match)) or encloses(Path(match)):
                         return False
     return True
 
@@ -390,15 +478,23 @@ def _path(word: str, where: Path, home: Path) -> Path | None:
 
 
 def _lex(command: str) -> list[list[str]] | None:
-    """The simple commands of a shell line, each as its words after quoting is read; None
+    """The simple commands of a shell line, each as its words; None when the app cannot read
+    the line (see `_split`)."""
+    split = _split(command)
+    return None if split is None else [words for words, _ in split]
+
+
+def _split(command: str) -> list[tuple[list[str], str]] | None:
+    """The simple commands of a shell line, each as its words after quoting is read and the
+    operator after it (`&&`, `||`, `|`, `|&`, `&`, `;`, a line break; "" at the end); None
     when the line holds what the app does not read (expansions, subshells, file
-    redirections, an open quote). Operators `&&`, `||`, `;`, `|`, `&` and line breaks
-    separate the commands; `2>&1` and `>/dev/null` are dropped; a `#` comment ends a line."""
+    redirections, an open quote). `2>&1` and `>/dev/null` are dropped; a `#` comment ends
+    a line."""
     if not _POSIX:
         if any(ch in command for ch in _CMD_UNREAD):
             return None
         command = command.replace("\\", "\x00")  # a path's separator: kept as written
-    parts: list[list[str]] = []
+    parts: list[tuple[list[str], str]] = []
     words: list[str] = []
     word: str | None = None  # None: no word started (an empty '' is a word)
     quote = ""
@@ -410,11 +506,11 @@ def _lex(command: str) -> list[list[str]] | None:
             words.append(word)
             word = None
 
-    def end_part() -> None:
+    def end_part(operator: str) -> None:
         nonlocal words
         end_word()
         if words:
-            parts.append(words)
+            parts.append((words, operator))
         words = []
 
     while i < n:
@@ -461,7 +557,11 @@ def _lex(command: str) -> list[list[str]] | None:
             i = skipped
             continue
         elif ch in ";&|\n":
-            end_part()
+            pair = command[i : i + 2]
+            operator = pair if pair in ("&&", "||", "|&", ";;") else ch
+            end_part(operator)
+            i += len(operator)
+            continue
         elif ch in "$`(){}<":
             return None
         else:
@@ -469,9 +569,9 @@ def _lex(command: str) -> list[list[str]] | None:
         i += 1
     if quote:
         return None
-    end_part()
+    end_part("")
     if not _POSIX:
-        parts = [[w.replace("\x00", "\\") for w in part] for part in parts]
+        parts = [([w.replace("\x00", "\\") for w in part], op) for part, op in parts]
     return parts
 
 
@@ -495,3 +595,7 @@ def with_rules(rules: Sequence[CommandRule], new: Sequence[CommandRule]) -> tupl
         else:
             kept.append(rule)
     return tuple(kept)
+
+
+def without_rule(rules: Sequence[CommandRule], pattern: str, folder: str) -> tuple[CommandRule, ...]:
+    return tuple(rule for rule in rules if (rule.pattern, rule.folder) != (pattern.strip(), folder))

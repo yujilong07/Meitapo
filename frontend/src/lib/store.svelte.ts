@@ -234,8 +234,13 @@ export async function setWorkspaces(workspaces: Workspace[]): Promise<void> {
   app.settings = await api<Settings>("/workspaces", { method: "PUT", body: JSON.stringify({ workspaces }) });
 }
 
-export async function setCommandRules(rules: CommandRule[]): Promise<void> {
-  app.settings = await api<Settings>("/command-rules", { method: "PUT", body: JSON.stringify({ rules }) });
+/** One rule at a time, on the rules as saved: a rule kept from a command card meanwhile stays. */
+export async function addCommandRule(rule: CommandRule): Promise<void> {
+  app.settings = await post<Settings>("/command-rules", rule);
+}
+
+export async function removeCommandRule(rule: CommandRule): Promise<void> {
+  app.settings = await post<Settings>("/command-rules/remove", { pattern: rule.pattern, folder: rule.folder });
 }
 
 /** The window's own folder dialog, opened by the core (`app.canPickFolder`: there is a

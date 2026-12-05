@@ -956,37 +956,53 @@ def test_every_refusal_code_has_words_in_both_languages():
     assert re.search(r'"refusal\.change\.stale": "[^"]*\{path\}', en)
 
 
-def test_command_rules_are_checked_and_kept(tmp_path: Path):
-    """The user's rules for commands (agent/permissions.py) are set only through the API the
-    window uses; a pattern the app cannot read is refused with a code, never kept."""
-    from meitapo.settings import load_settings
+def test_command_rules_are_checked_and_kept_one_at_a_time(tmp_path: Path):
+    """The user's rules for commands (agent/permissions.py) are changed one at a time on the
+    rules as saved, so a rule kept from a command card meanwhile is never lost; a pattern
+    the app cannot read is refused with a code, never kept."""
+    from meitapo.agent.permissions import CommandRule
+    from meitapo.settings import load_settings, update_settings
 
     app, ctx = _app(tmp_path)
     headers = {TOKEN_HEADER: "secret"}
     folder = tmp_path / "proj"
     folder.mkdir()
     with TestClient(app, base_url=ORIGIN) as client:
-        rules = [
-            {"pattern": " pytest * ", "effect": "allow", "folder": ""},
-            {"pattern": "rm *", "effect": "deny", "folder": str(folder)},
-            {"pattern": "pytest *", "effect": "deny", "folder": ""},  # the same rule again: the last wins
-        ]
-        saved = client.put("/api/command-rules", headers=headers, json={"rules": rules})
-        assert saved.status_code == 200
-        assert saved.json()["command_rules"] == [
+        def add(rule: dict):
+            return client.post("/api/command-rules", headers=headers, json=rule)
+
+        assert add({"pattern": " pytest * ", "effect": "allow"}).status_code == 200
+        assert add({"pattern": "rm *", "effect": "deny", "folder": str(folder)}).status_code == 200
+        # A rule kept from a command card while the settings page was open:
+        update_settings(lambda s: s.model_copy(update={"command_rules": (*s.command_rules, CommandRule(pattern="ls *"))}), ctx.settings_path)
+        toggled = add({"pattern": "pytest *", "effect": "deny"})  # the same rule: its effect changes
+        assert toggled.json()["command_rules"] == [
             {"pattern": "pytest *", "effect": "deny", "folder": ""},
             {"pattern": "rm *", "effect": "deny", "folder": str(folder.resolve())},
+            {"pattern": "ls *", "effect": "allow", "folder": ""},
         ]
-        bad = client.put("/api/command-rules", headers=headers, json={"rules": [{"pattern": "pytest; rm *"}]})
+        bad = add({"pattern": "pytest; rm *"})
         assert bad.status_code == 400 and bad.json()["code"] == "rule.bad_pattern"
         assert bad.json()["params"] == {"pattern": "pytest; rm *"}
-        nowhere = client.put(
-            "/api/command-rules", headers=headers, json={"rules": [{"pattern": "ls", "folder": "relative/x"}]}
-        )
-        assert nowhere.json()["code"] == "folder.not_folder"
-        typo = client.put("/api/command-rules", headers=headers, json={"rules": [{"pattern": "rm *", "efect": "deny"}]})
-        assert typo.status_code == 422  # never kept as an allow rule
-        folder.rmdir()  # a kept rule's folder removed: the others can still be changed
-        again = client.put("/api/command-rules", headers=headers, json={"rules": [*saved.json()["command_rules"], {"pattern": "ls *"}]})
-        assert again.status_code == 200, again.json()
-    assert [r.pattern for r in load_settings(ctx.settings_path).command_rules] == ["pytest *", "rm *", "ls *"]
+        assert add({"pattern": "ls", "folder": "relative/x"}).json()["code"] == "folder.not_folder"
+        assert add({"pattern": "rm *", "efect": "deny"}).status_code == 422  # never kept as an allow rule
+        folder.rmdir()  # a kept rule's folder removed: it can still be changed and removed
+        assert add({"pattern": "rm *", "effect": "allow", "folder": str(folder.resolve())}).status_code == 200
+        removed = client.post("/api/command-rules/remove", headers=headers, json={"pattern": "rm *", "folder": str(folder.resolve())})
+        assert removed.status_code == 200
+    assert [r.pattern for r in load_settings(ctx.settings_path).command_rules] == ["pytest *", "ls *"]
+
+
+def test_a_rule_this_version_cannot_read_does_not_reset_the_settings(tmp_path: Path):
+    """load_settings falls back to the defaults on any error: one rule from a newer version
+    (or a typo) took the deny rules, the folders and the key with it."""
+    import json as _json
+
+    from meitapo.settings import load_settings
+
+    path = tmp_path / "settings.json"
+    rules = [{"pattern": "rm *", "effect": "deny"}, {"pattern": "ls *", "effect": "ask"}, {"effect": "allow"}, "x"]
+    path.write_text(_json.dumps({"search_key": "k", "command_rules": rules}))
+    settings = load_settings(path)
+    assert settings.search_key == "k"
+    assert [(r.pattern, r.effect) for r in settings.command_rules] == [("rm *", "deny"), ("ls *", "deny")]

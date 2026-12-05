@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
@@ -48,6 +48,25 @@ class Settings(BaseModel):
     search_key: str = ""  # a Brave Search API key; empty: search without an account
     instructions: str = ""  # the user's own instructions to the model, in every chat (agent/instructions.py)
     appearance: Appearance = Appearance()
+
+    @field_validator("command_rules", mode="before")
+    @classmethod
+    def _rules_one_by_one(cls, value: object) -> object:
+        """Each rule read on its own: one this version cannot read must not reset all the
+        settings (load_settings falls back to the defaults on any error, and the next save
+        would keep them). An effect it does not know is kept as "deny": a rule that cannot
+        be understood never allows; a rule with no pattern is dropped."""
+        if not isinstance(value, (list, tuple)):
+            return ()
+        kept = []
+        for item in value:
+            try:
+                kept.append(CommandRule.model_validate(item))
+            except ValidationError:
+                if isinstance(item, dict) and isinstance(item.get("pattern"), str):
+                    folder = item.get("folder")
+                    kept.append(CommandRule(pattern=item["pattern"], effect="deny", folder=folder if isinstance(folder, str) else ""))
+        return kept
 
     def view(self) -> dict:
         """What the interface is sent: everything but the key (only whether one is set)."""
