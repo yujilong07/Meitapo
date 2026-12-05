@@ -730,3 +730,22 @@ times; the lines show the missing bracket and the copy of the code its edit left
 Rejected: a sentence in the tool description (the model already writes breaks right in
 write_file); decoding every `\n` (it breaks `print("a\nb")`); per-language parsers for
 strings (quotes are the same in the languages the models write).
+
+## 43. A loop is caught by its characters, not only its sentences (2026-12-05)
+
+Qwen3 1.7B, at the first step of py-multi-part, wrote "то якщо він існує, то якщо він не
+існує, …" with no full stop: 59,000 characters, 20 minutes, until the context ended. The
+loop check (`_looping`) compares finished sentences and never ran; a step with tools has
+no token limit (a whole file may be written in one call), so nothing stopped it.
+
+Every growing text of a reply (its words, its reasoning, each call's arguments) is also
+checked as it grows past each 256 characters: when its last 240 characters are in it
+three times, it is going round, and it is cut after their first appearance (`_repeating`).
+Measured on real text: code, an HTML table of 300 rows and a long prose answer do not
+trip it. Words that went round in a step are not an answer: the model is pushed back
+once (`looped`). A call whose arguments went round is not run, and its result says why
+(LOOP_CALL), as a call cut at the end of the context is.
+
+Rejected: a token limit on steps (a long file in one write is legitimate, and the limit
+that fits a 1.7B model on a laptop cuts a 30B model's work); more sentence-end marks
+(commas end clauses in working text too).

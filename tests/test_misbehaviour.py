@@ -23,6 +23,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     folder ("src/app.py" in src/)                  path: the file is found
     sends the same old_text and new_text for a     told the text is not there, and what is
     line the file does not have
+    goes round with no sentence end (in words, in  cut as it goes round (by characters); a call
+    reasoning, inside a call's arguments)          cut so is not run, and it is told why
     reads a file that is not there                 lists what is there, suggests the close name
     "fixes" with a change that changes nothing     not applied; the model debugs with its tools
     leaks <think> tags                             cut from the answer
@@ -508,6 +510,31 @@ def test_falls_into_a_loop_in_its_last_words(home: Path, tmp_path: Path):
     assert (last.kind, last.detail) == ("cut", {"reason": "loop"}) and last.status == "done"
     assert model.stepped[-1]["max_tokens"] == chat_module.WORDS_MAX_TOKENS  # and never forever
 
+
+
+def test_goes_round_in_words_with_no_sentence_end(home: Path, tmp_path: Path):
+    """Qwen3 1.7B (py-multi-part): "то якщо він існує, то якщо він не існує, ..." with no
+    full stop, for 59,000 characters and 20 minutes, until the context ended; the check
+    for a loop waited for a sentence to end. It is cut as it goes round."""
+    start = "Додам функцію total_value. Якщо файл не існує, "
+    pieces = [{"content": start}] + [{"content": "то якщо він існує, то якщо він не існує, "} for _ in range(400)]
+    edit = call("edit_file", {"path": "~/project/src/app.py", "old_text": "'hi'", "new_text": "'hello'"})
+    chat, model = run_task(home, tmp_path, "заміни привітання в ~/project", [sse(*pieces), sse(edit), sse(call("answer", {})), words("Ок.")])
+    looped = chat.messages[2]
+    assert (looped.kind, looped.detail) == ("cut", {"reason": "loop"}) and len(looped.content) < 1000
+    assert (home / "project" / "src" / "app.py").read_text() == "def hello():\n    return 'hello'\n"  # it went on
+
+
+def test_goes_round_inside_a_tool_calls_arguments(home: Path, tmp_path: Path):
+    """The same loop inside a write's content: the call is cut, not run, and the model is
+    told why (it never reads a half-written file as done)."""
+    head = {"tool_calls": [{"index": 0, "id": "loop1", "function": {"name": "write_file", "arguments": '{"path": "~/project/x.py", "content": "x = 1'}}]}
+    more = [{"tool_calls": [{"index": 0, "function": {"arguments": "\\n# then again and again"}}]} for _ in range(300)]
+    chat, model = run_task(home, tmp_path, "створи ~/project/x.py", [sse(head, *more), sse(call("answer", {})), words("Не вийшло.")])
+    looped = next(c for m in chat.messages for c in m.tool_calls if c.id == "loop1")
+    assert looped.status == "error" and looped.output == chat_module.LOOP_CALL and looped.change is None
+    assert not (home / "project" / "x.py").exists()
+    assert len(looped.arguments) < 2000
 
 def test_runs_out_of_words(home: Path, tmp_path: Path):
     cut = 'data: {"choices": [{"delta": {"content": "Довга відповідь"}, "finish_reason": "length"}]}\n\ndata: [DONE]\n\n'

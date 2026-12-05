@@ -94,6 +94,15 @@ CUT_CALL = (
     "A long file is better written as several smaller files."
 )
 CUT_ROOM = " The earlier steps are shortened now, to make room."  # said only when they were
+LOOP_CALL = (
+    "Not run: this call's arguments started repeating the same text over and over, so the reply was cut "
+    "there and nothing was done. Write each part once."
+)
+# A text going round with no sentence end (see _repeating): its last LOOP_WINDOW characters
+# found LOOP_TIMES times in it, checked each LOOP_EVERY characters it grows.
+LOOP_WINDOW = 240
+LOOP_TIMES = 3
+LOOP_EVERY = 256
 EARLIER_WORDS = 1200
 SHORTENED = (
     "[Meitapo] Note from the app: the earlier steps of this task are shortened to one line each to fit your "
@@ -166,6 +175,9 @@ PUSHES = {
     "goes_on": "your reply says you are going on with the work, but it called no tool, so nothing more was "
     "done. Make the next step now with a tool call (write_file, edit_file, run_command, ...). Reply in words "
     "when the whole request is done; call ask_user only for a decision only the user can make",
+    # Facts: the words went round and were cut; nothing was done by them.
+    "looped": "your reply went round, repeating the same words, and was cut there; it did nothing. Make the "
+    "next step now with a tool call, or answer the user in a few plain words",
     # Facts: which steps of its plan are open, and that only update_plan changes it (Gemma 4
     # 12B, its last step done, wrote the plan with [x] in words, and it stayed open).
     "plan_open": "your plan has steps not marked done:\n{steps}\nA step that is done is marked done only by "
@@ -175,7 +187,7 @@ PUSHES = {
 # goes_on: again after each step that did something (a long build stops more than once).
 PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
-    "plan_open": 3,
+    "plan_open": 3, "looped": 1,
 }  # fmt: skip
 # plan_open: again only after work was done since the last one (a file changed, a command ran).
 PUSH = "[Meitapo] Note from the app: {reason}."
@@ -1030,7 +1042,9 @@ class ChatService:
                     return
                 control = next((c for c in answer.tool_calls if c.name in CONTROL_TOOLS), None)
                 push = ""
-                if control is not None and control.name == "ask_user" and not acted and guided.named_paths(request):
+                if answer.kind == "cut" and answer.detail.get("reason") == "loop" and control is None and not answer.tool_calls:
+                    push = "looped"  # words that went round are not an answer (Qwen3 1.7B, a step's words)
+                elif control is not None and control.name == "ask_user" and not acted and guided.named_paths(request):
                     push = "look_first"  # it names something to look at, and nothing was looked at
                 elif control is not None and control.name == "ask_user" and last_failed:
                     push = "after_failure"
@@ -1160,6 +1174,10 @@ class ChatService:
                     return
                 cut_off, cut_note = False, CUT_CALL
                 for call in answer.tool_calls:
+                    if answer.kind == "cut" and answer.detail.get("reason") == "loop" and not _parses(call.arguments):
+                        self._finish(chat, answer, call, "error", LOOP_CALL)
+                        failures, last_failed, last_error = failures + 1, True, LOOP_CALL
+                        continue
                     if answer.kind == "cut" and answer.detail.get("reason") == "length" and not _parses(call.arguments):
                         # Its arguments end where the context ended: running it would only
                         # say "unterminated string", and the model would not know why.
@@ -1725,12 +1743,19 @@ class ChatService:
                                     if ended and copies and _copied(answer.content, said_flat):
                                         raise _Repeat("copied")
                                     cut = _looping(answer.content) if ended else None
+                                    if cut is None and _grew_past(answer.content, delta["content"]):
+                                        cut = _repeating(answer.content)
                                     if cut is not None:
                                         answer.content = answer.content[:cut].rstrip()
                                         raise _Looped
                                 if delta.get("reasoning_content"):
                                     answer.reasoning += delta["reasoning_content"]
                                     pending_reasoning.append(delta["reasoning_content"])
+                                    if _grew_past(answer.reasoning, delta["reasoning_content"]):
+                                        cut = _repeating(answer.reasoning)
+                                        if cut is not None:
+                                            answer.reasoning = answer.reasoning[:cut].rstrip()
+                                            raise _Looped
                                 if part_of.get("finish_reason") == "length":
                                     answer.kind, answer.detail = "cut", {"reason": "length"}
                                 for part in delta.get("tool_calls") or []:
@@ -1740,7 +1765,13 @@ class ChatService:
                                     call.id = part.get("id") or call.id
                                     function = part.get("function") or {}
                                     call.name += function.get("name") or ""
-                                    call.arguments += function.get("arguments") or ""
+                                    piece = function.get("arguments") or ""
+                                    call.arguments += piece
+                                    if piece and _grew_past(call.arguments, piece):
+                                        cut = _repeating(call.arguments)
+                                        if cut is not None:
+                                            call.arguments = call.arguments[:cut]  # not run: LOOP_CALL
+                                            raise _Looped
                             if chunk.get("timings"):
                                 answer.stats = _stats(chunk["timings"])
                             flush()
@@ -2576,6 +2607,26 @@ def _looping(text: str) -> int | None:
         return None
     start, window = newest
     return start if text.find(window) < start else None
+
+
+def _grew_past(text: str, piece: str) -> bool:
+    """Whether the piece just added took `text` past a multiple of LOOP_EVERY characters
+    (so a long stream is checked now and then, not at every piece)."""
+    return len(text) // LOOP_EVERY != (len(text) - len(piece)) // LOOP_EVERY
+
+
+def _repeating(text: str) -> int | None:
+    """Where a growing text started going round, judged by its characters, not sentences:
+    its last LOOP_WINDOW characters are in it LOOP_TIMES times. Qwen3 1.7B wrote "то якщо
+    він існує, то якщо він не існує, …" with no sentence end, which `_looping` waits for:
+    59,000 characters, 20 minutes on one step, until the context ended. The text is kept up
+    to the end of the window's first appearance. None if it is not going round."""
+    if len(text) < LOOP_WINDOW * LOOP_TIMES:
+        return None
+    window = text[-LOOP_WINDOW:]
+    if text.count(window) < LOOP_TIMES:
+        return None
+    return text.find(window) + LOOP_WINDOW
 
 
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
