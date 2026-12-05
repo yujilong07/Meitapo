@@ -701,3 +701,32 @@ The interface's Referrer-Policy is "same-origin", not "no-referrer": under no-re
 the Fetch standard makes a same-origin POST send `Origin: null`, which the API's Origin
 check refuses (WebKitGTK sends the origin either way; Chromium's WebView2 follows the
 standard). Nothing is sent to other sites either way.
+
+## 42. Line breaks written as `\n` are read as line breaks (2026-12-05)
+
+Qwen3 1.7B failed py-multi-part: its edit_file new_text arrived with a backslash and an
+`n` where it meant line breaks, all on one line. The file got
+`def load_items(path):\n    with open(...)` as one line, a syntax error; the repair it
+sent had the same escaping in old_text and new_text, was refused as "the same as
+old_text", and the task ended stuck. Its write_file of the same code had real breaks: the
+model mixes the two up, and a note does not cure it.
+
+A text with no real line break and a `\n` outside every string literal is read as
+having line breaks there (`agent/escapes.py`); a `\n` in quotes, a character literal or
+a regular expression is the language's own and stays, and a text escaped twice whole is
+decoded once more. Where the file's language can be checked (Python now), the reading is
+used only if the file it gives parses and the text as written would not. The result says
+what the app did ("taken as line breaks"), as a fact, so the model sees its mistake. The
+same applies to write_file's content and to old_text (when only the read text matches).
+
+A tool result's `note` now reaches the model however the change ends: applied at once,
+approved by the user, or rejected; before, "old_text is not in X; it is in Y" was lost
+when the change waited for approval.
+
+A syntax error in a write's result now shows the numbered lines around it, the line
+itself marked: told only "line 18: '[' was never closed", Qwen sent the same edit three
+times; the lines show the missing bracket and the copy of the code its edit left.
+
+Rejected: a sentence in the tool description (the model already writes breaks right in
+write_file); decoding every `\n` (it breaks `print("a\nb")`); per-language parsers for
+strings (quotes are the same in the languages the models write).

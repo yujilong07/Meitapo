@@ -18,6 +18,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     then overwrites the file it named, unread      refused: only the file written counts as seen
     (the app) a change's record is gone after      the file the call named counts as changed:
     the write                                      the project is still checked
+    writes line breaks as \\n (outside strings)    read as line breaks where the file then parses; said
+    searches a folder for a path naming that       the pattern also matches the end of the whole
+    folder ("src/app.py" in src/)                  path: the file is found
     reads a file that is not there                 lists what is there, suggests the close name
     "fixes" with a change that changes nothing     not applied; the model debugs with its tools
     leaks <think> tags                             cut from the answer
@@ -217,6 +220,46 @@ def test_edits_the_wrong_file_then_overwrites_it_unread(home: Path, tmp_path: Pa
     before = (home / "project" / "src" / "app.h").read_text()
     chat, model = run_task(home, tmp_path, "що в проекті?", [sse(wrong), sse(blind), sse(call("answer", {})), words("Ок.")])
     assert (home / "project" / "src" / "app.h").read_text() == before
+
+
+def test_writes_line_breaks_as_backslash_n(home: Path, tmp_path: Path):
+    """Qwen3 1.7B (py-multi-part): edit_file's new_text held "\\n" for its line breaks.
+    The file got one line with backslashes in it, a syntax error; the repair repeated the
+    escaping and was refused as "the same as old_text". The app reads them as the breaks
+    they are, says so (after the user approved the change, too), and keeps a "\\n" that
+    is a string's own."""
+    edit = call("edit_file", {
+        "path": "~/project/src/app.py", "old_text": "def hello():\n    return 'hi'",
+        "new_text": "def hello():\\n    print(\"a\\nb\")\\n    return 'hi'",
+    })  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "що в проекті?", [sse(edit), sse(call("answer", {})), words("Ок.")],
+        trusted=(("project", "read"),), decide="approve",
+    )  # fmt: skip
+    assert (home / "project" / "src" / "app.py").read_text() == "def hello():\n    print(\"a\\nb\")\n    return 'hi'\n"
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert "taken as line breaks" in told and told.index("taken as line breaks") < told.index("Changed")
+
+
+def test_repairs_a_file_it_broke_with_backslash_n(home: Path, tmp_path: Path):
+    """The broken line is in the file already; the model's repair is the same text again
+    (old_text and new_text both with "\\n"): the new one is read with real breaks."""
+    broken = "def hello():\\n    return 'hi'\n"
+    (home / "project" / "src" / "app.py").write_text(broken)
+    same = "def hello():\\n    return 'hi'"
+    repair = call("edit_file", {"path": "~/project/src/app.py", "old_text": same, "new_text": same})
+    run_task(home, tmp_path, "що в проекті?", [sse(repair), sse(call("answer", {})), words("Ок.")])
+    assert (home / "project" / "src" / "app.py").read_text() == "def hello():\n    return 'hi'\n"
+
+
+def test_finds_a_file_by_a_path_that_names_the_folder_it_searched(home: Path, tmp_path: Path):
+    """Qwen3 1.7B (py-multi-part) searched ~/project/src for "src/app.py": it was told
+    "no files found" for a file that is there, and asked the user whether to create it."""
+    search = call("find_files", {"pattern": "src/app.py", "path": "~/project/src"})
+    absolute = call("find_files", {"pattern": "~/project/src/*.py", "path": "~/project"})
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(search), sse(absolute), sse(call("answer", {})), words("Ок.")])
+    assert model.stepped[1]["messages"][-1]["content"] == "~/project/src/app.py"
+    assert model.stepped[2]["messages"][-1]["content"] == "~/project/src/app.py"
 
 def test_reads_a_file_that_is_not_there(home: Path, tmp_path: Path):
     guess = call("read_file", {"path": "~/project/src/apps.py"})

@@ -89,3 +89,25 @@ def test_a_change_that_removes_nothing_used_says_nothing(tmp_path: Path):
     (root / ".git").rmdir()
     assert importers(rules, before, "OPEN = 8\n", tmp_path) == []  # not in a project folder: nothing is searched
     assert importers(rules, before, "OPEN = 8\n", tmp_path, project=root) != []  # a project's chat: its folder
+
+
+def test_a_syntax_error_shows_the_lines_around_it(tmp_path: Path):
+    """Told only "line 5: '[' was never closed", Qwen3 1.7B sent the same edit three
+    times; the lines show the missing bracket and the copy its edit left."""
+    from meitapo.agent.codecheck import problems
+
+    code = (
+        "import csv\n\ndef load_items(path):\n    with open(path) as handle:\n"
+        "        return [Item(r) for r in csv.DictReader(handle)\n"
+        "    with open(path) as handle:\n        return [Item(r) for r in csv.DictReader(handle)]\n"
+    )
+    found = problems(tmp_path / "core.py", code, tmp_path)[0].splitlines()
+    assert found[0] == "line 5: syntax error: '[' was never closed"
+    assert found[1:] == [
+        "    2 | ",
+        "    3 | def load_items(path):",
+        "    4 |     with open(path) as handle:",
+        "  > 5 |         return [Item(r) for r in csv.DictReader(handle)",
+        "    6 |     with open(path) as handle:",
+        "    7 |         return [Item(r) for r in csv.DictReader(handle)]",
+    ]

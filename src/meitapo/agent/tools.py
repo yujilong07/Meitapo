@@ -18,10 +18,11 @@ import platform
 import re
 import signal
 import subprocess
-from dataclasses import dataclass, replace
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-from meitapo.agent import codecheck, facts, plan, web
+from meitapo.agent import codecheck, escapes, facts, plan, web
 from meitapo.agent.changes import Change, ChangeError, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
@@ -212,6 +213,27 @@ class ToolResult:
     command: Command | None = None  # a command waiting for approval
     web: web.WebRequest | None = None  # a search or page read waiting for approval
     failed: bool = False
+    # Said before the result, however the change ends (applied at once, approved, rejected):
+    # what the app did with the call (the file it changed instead, line breaks it read).
+    note: str = ""
+
+
+BREAKS_NOTE = (
+    "Note: {field} had line breaks written as the two characters \\n outside any string; "
+    "they were taken as line breaks. Write a line break as a line break in the text. "
+)
+
+
+def _with_breaks(target: Path, text: str, whole: Callable[[str], str], field: str) -> tuple[str, str]:
+    """`text`, or the same with the line breaks it wrote as `\\n` made real (escapes.py),
+    and the note that says so. Where the file's language can be checked, the change is
+    kept only if the file it gives parses and the text as written would not."""
+    fixed = escapes.unescaped(text)
+    if fixed is None:
+        return text, ""
+    if codecheck.parses(target, whole(fixed)) is False or codecheck.parses(target, whole(text)) is True:
+        return text, ""
+    return fixed, BREAKS_NOTE.format(field=field)
 
 
 class Toolbox:
@@ -281,6 +303,12 @@ class Toolbox:
         if isinstance(root, ToolResult):
             return root
         name_only = "/" not in pattern.replace("**/", "")
+        # A pattern with folders matches the path from the folder searched, or the end of
+        # the whole path: Qwen3 1.7B searched ~/x/inventory for "inventory/core.py", was
+        # told "no files found" for a file that was there, and asked the user.
+        if pattern.startswith("~/"):
+            pattern = (self.policy.home / pattern[2:]).as_posix()
+        tail = pattern if pattern.startswith("/") else "*/" + pattern.removeprefix("./")
         found: list[str] = []
         for folder, dirs, files in os.walk(root):
             dirs[:] = self._walked(folder, dirs)
@@ -289,7 +317,11 @@ class Toolbox:
                 if not self.policy.reachable(full):
                     continue
                 relative = full.relative_to(root).as_posix()
-                if fnmatch.fnmatch(file if name_only else relative, pattern.replace("**/", "") if name_only else pattern):
+                if (
+                    fnmatch.fnmatch(file, pattern.replace("**/", ""))
+                    if name_only
+                    else fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(full.as_posix(), tail)
+                ):
                     found.append(self.policy.show(full))
                     if len(found) >= FIND_LIMIT:
                         return ToolResult("\n".join(found) + f"\n[stopped at {FIND_LIMIT} files]")
@@ -387,7 +419,8 @@ class Toolbox:
             raise ValueError(f"{path} is a folder")
         if target.exists():
             _text(target)  # refuse to overwrite binary or huge files
-        return self._propose(target, content, auto)
+        content, note = _with_breaks(target, content, lambda text: text, "content")
+        return self._propose(target, content, auto, note)
 
     def _edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
         target = self.policy.locate(path)
@@ -395,33 +428,41 @@ class Toolbox:
         if not target.exists():
             raise self._missing(path, target)
         current = _text(target)
+        notes = ""
+        if old_text and current.count(old_text) == 0:
+            fixed = escapes.unescaped(old_text)
+            if fixed is not None and current.count(fixed) == 1:
+                old_text, notes = fixed, BREAKS_NOTE.format(field="old_text")
+        count = current.count(old_text) if old_text else 0
+        if count == 1:
+            new_text, note = _with_breaks(target, new_text, lambda text: current.replace(old_text, text, 1), "new_text")
+            notes += note
         if old_text == new_text:
             raise ValueError("new_text is the same as old_text, so nothing would change: put the corrected code in new_text")
-        count = current.count(old_text) if old_text else 0
         if count == 0 and (owner := self.owner_of(target, old_text)) is not None:
             # Small models mix up which file a line is in (Qwen3 1.7B: the line it meant
             # was in stats.py, the path it gave check_stats.py, even after being told). The
             # text is in one project file only: that is the file it meant. The user still
             # sees the real path on the change.
             other = _text(owner)
-            result = self._propose(owner, other.replace(old_text, new_text, 1), self.policy.check_write(owner))
+            new_text, note = _with_breaks(owner, new_text, lambda text: other.replace(old_text, text, 1), "new_text")
             moved = f"old_text is not in {path}; it is in {self.policy.show(owner)}, so that file was changed. "
-            return replace(result, output=moved + result.output) if result.output else result
+            return self._propose(owner, other.replace(old_text, new_text, 1), self.policy.check_write(owner), moved + notes + note)
         if count != 1:
             found = "not found" if count == 0 else f"found {count} times; include more surrounding text"
             hint = self._edit_help(target, old_text, current) if count == 0 else ""
             raise ValueError(f"old_text must appear exactly once in {path}: {found}.{hint}")
-        return self._propose(target, current.replace(old_text, new_text, 1), auto)
+        return self._propose(target, current.replace(old_text, new_text, 1), auto, notes)
 
-    def _propose(self, target: Path, after: str, auto: bool) -> ToolResult:
+    def _propose(self, target: Path, after: str, auto: bool, note: str = "") -> ToolResult:
         change = self.changes.propose(self.chat_id, target, self.policy.show(target), after)
         if change.before == change.after:
             self.changes.reject(change.id)
-            return ToolResult("No change: the file already has this content.")
+            return ToolResult(note + "No change: the file already has this content.")
         if auto:
             change = self.changes.apply(change.id)
-            return ToolResult(applied_message(change, self.policy), change=change, applied=True)
-        return ToolResult(change=change)
+            return ToolResult(note + applied_message(change, self.policy), change=change, applied=True, note=note)
+        return ToolResult(change=change, note=note)
 
     def _run_command(self, command: str, cwd: str = "~") -> ToolResult:
         if not command.strip():

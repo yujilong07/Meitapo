@@ -26,6 +26,7 @@ Status: **done** (in the app, with tests), **part** (some of it), **next** (agre
 | The plan outlives the context | Said whole where the history is shortened; carried into the next request while steps are open | done |
 | Read a file before changing it | A write over an existing file is refused unless it was read (or written) in the task and is unchanged (decision 34) | done |
 | Small exact edits over whole rewrites | `edit_file` replaces one exact, unique piece; the refusal of a blind rewrite points to it | done |
+| What the model meant, when the app can tell | Line breaks written as `\n` outside strings are read as breaks where the file then parses; the text in a file the model named wrongly goes to the one file that has it; each said in the result (decisions 42, 34) | done |
 | Keep the names other files use | The refusal names what the file defines; a change that removes names others import names those files and lines; imports that do not resolve are named (`agent/codecheck.py`) | done (Python) |
 | Fix the code, not the check | An edit that changes the failing check is refused (`CHECK_EDIT`) | done |
 | Keep going until it is done | No step count (`MAX_STEPS` only ends a loop nobody noticed); announced work with no call is sent back (`goes_on`); ending with plan steps open is sent back (`plan_open`) | done |
@@ -37,7 +38,7 @@ Status: **done** (in the app, with tests), **part** (some of it), **next** (agre
 | Practice | How Meitapo does it | Status |
 |---|---|---|
 | Run it before saying it works | A project whose code changed is checked from the outside (dependencies, static check, trial run), the same way in every language; failures go back to the model | done |
-| Code that cannot run is fixed while it is in front of the model | Each write's result names syntax errors, missing modules and names, `pass` bodies | done |
+| Code that cannot run is fixed while it is in front of the model | Each write's result names syntax errors (with the numbered lines around them), missing modules and names, `pass` bodies | done |
 | A fresh pair of eyes | The supervisor reviews the result with a fresh context: requirements, claims (plan steps marked done among them), findings P0-P3; the app decides what blocks; 3 rounds | done |
 | Say what is left, honestly | A task ends in a result, an honest report or one question; "not checked" and "not done" are said, never implied | done |
 

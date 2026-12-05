@@ -2181,11 +2181,12 @@ class ChatService:
             if await self._ask(chat, answer, call) == "reject":
                 self.changes.reject(result.change.id)
                 call.change = _view(self.changes.get(result.change.id))
-                return self._finish(chat, answer, call, "rejected", "The user rejected this change.")
+                return self._finish(chat, answer, call, "rejected", result.note + "The user rejected this change.")
             try:
                 applied = await asyncio.to_thread(self.changes.apply, result.change.id)
                 call.change = _view(applied)
-                return self._finish(chat, answer, call, "done", applied_message(applied, self._policy_for(chat.id)))
+                said = result.note + applied_message(applied, self._policy_for(chat.id))
+                return self._finish(chat, answer, call, "done", said)
             except ChangeError as exc:
                 try:
                     call.change = _view(self.changes.get(result.change.id))

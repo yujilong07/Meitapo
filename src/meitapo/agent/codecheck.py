@@ -40,9 +40,39 @@ def problems(path: Path, content: str, top: Path) -> list[str]:
     try:
         tree = ast.parse(content)
     except SyntaxError as exc:
-        return [f"line {exc.lineno}: syntax error: {exc.msg}"]
+        return [f"line {exc.lineno}: syntax error: {exc.msg}{_around(content, exc.lineno)}"]
     found = _stubs(tree) + _imports(tree, path, top)
     return found[:MAX_PROBLEMS]
+
+
+SHOWN_AROUND = 3  # lines shown before and after a syntax error's line
+SHOWN_LINE_CHARS = 160
+
+
+def _around(content: str, line: int | None) -> str:
+    """The lines around `line`, numbered, the line itself marked. A model told only
+    "line 18: '[' was never closed" sent the same edit three times (Qwen3 1.7B); the lines
+    show what is there: the missing bracket, and the copy of the code its edit left."""
+    lines = content.splitlines()
+    if not line or not 1 <= line <= len(lines):
+        return ""
+    first, last = max(1, line - SHOWN_AROUND), min(len(lines), line + SHOWN_AROUND)
+    width = len(str(last))
+    shown = [
+        f"  {'>' if n == line else ' '} {n:>{width}} | {lines[n - 1][:SHOWN_LINE_CHARS]}" for n in range(first, last + 1)
+    ]
+    return "\n" + "\n".join(shown)
+
+
+def parses(path: Path, content: str) -> bool | None:
+    """Whether `content` parses in `path`'s language; None where the app cannot tell."""
+    if path.suffix != ".py":
+        return None
+    try:
+        ast.parse(content)
+    except (SyntaxError, ValueError):
+        return False
+    return True
 
 
 def report(
