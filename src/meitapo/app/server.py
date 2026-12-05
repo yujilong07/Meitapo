@@ -20,7 +20,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meitapo import __version__
@@ -82,8 +82,20 @@ class WorkspacesRequest(BaseModel):
     workspaces: list[Workspace]
 
 
+class CommandRuleRequest(BaseModel):
+    """A rule as the window sends it: strict (a mistyped `efect` must not save an allow rule)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pattern: str = Field(max_length=permissions.PATTERN_CHARS + 50)
+    effect: permissions.Effect = "allow"
+    folder: str = ""
+
+
 class CommandRulesRequest(BaseModel):
-    rules: list[CommandRule] = Field(max_length=500)
+    model_config = ConfigDict(extra="forbid")
+
+    rules: list[CommandRuleRequest] = Field(max_length=500)
 
 
 class ReviewRequest(BaseModel):
@@ -240,18 +252,21 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.put("/api/command-rules")
     def set_command_rules(req: CommandRulesRequest) -> dict:
         """The user's rules for commands, all of them (agent/permissions.py)."""
+        # A folder already kept stays as it is, there or not: a project folder removed since
+        # must not stop the user from changing the other rules (the window sends them all).
+        kept_folders = {rule.folder for rule in load_settings(ctx.settings_path).command_rules}
         checked: list[CommandRule] = []
         for rule in req.rules:
             problem = permissions.pattern_error(rule.pattern)
             if problem is not None:
                 raise _refuse(400, f"not a rule: {rule.pattern} ({problem})", "rule.bad_pattern", pattern=rule.pattern)
-            folder = ""
-            if rule.folder:
-                path = Path(rule.folder).expanduser()
+            folder = rule.folder
+            if folder and folder not in kept_folders:
+                path = Path(folder).expanduser()
                 if not path.is_absolute() or not path.is_dir():
-                    raise _refuse(400, f"not a folder: {rule.folder}", "folder.not_folder", path=rule.folder)
+                    raise _refuse(400, f"not a folder: {folder}", "folder.not_folder", path=folder)
                 folder = str(path.resolve())
-            checked.append(rule.model_copy(update={"folder": folder}))
+            checked.append(CommandRule(pattern=rule.pattern.strip(), effect=rule.effect, folder=folder))
         settings = update_settings(
             lambda current: current.model_copy(update={"command_rules": permissions.with_rules((), checked)}),
             ctx.settings_path,

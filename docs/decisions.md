@@ -766,16 +766,28 @@ be refused again, so nothing says "try again").
   redirections (`>`, `<`; `2>&1` and `>/dev/null` are fine) and an assignment before the
   command (`LD_PRELOAD=...`) are always shown to the user: their words are not known, or
   they write files outside the diffs.
-- **A rule never opens a secret.** A word that names a secret or Meitapo's data, as written
-  or as its pattern expands (`~/.ss*`), sends the command to the user, who still decides.
-- **A deny rule refuses any part**, read the same way, or word by word between operators
-  when the line cannot be read, and wins over an allow rule.
-- **"Always allow" on a command card** keeps the rules the card shows (one per part, its
-  name and subcommands then `*`: `npm run build *`, `python3 -m pytest *`), for the chat's
-  project, else the folder the command ran in (everywhere when that is the home folder). A
-  program that runs any code it is given (`bash -c`, `node -e`, `sudo`) is never offered.
+- **A rule never opens a secret.** A word that names a secret or Meitapo's data, as written,
+  as its pattern expands (`~/.ss*`) or after `=` and `:` where bash expands `~` too
+  (`dd if=~/.ssh/id`), sends the command to the user, who still decides. `>&2file` writes
+  a file and is asked; only `>&N` alone is a stream.
+- **A deny rule is wider than an allow rule, on purpose**: it refuses any part, matches
+  the program however it is named (`/bin/rm`, `RM.EXE`), looks past wrappers and shell
+  keywords (`time rm`, `sudo -u x rm`, `xargs rm`, `if …; then rm`), into `bash -c '…'`,
+  and its words may have options between them (`git -C . push` is `git push *`). A line
+  the app cannot read is still refused by its plain words. It wins over an allow rule.
+  Refusing what it meant to allow costs a step; running what it meant to refuse costs more.
+- **"Always allow" on a command card** keeps the rules the card shows: one per part, its
+  name and subcommands then `*` (`npm run build *`, `python3 -m pytest *`, `go run main.go *`),
+  each for the folder its part ran in (after any `cd`), or the chat's project when it ran
+  in it; everywhere only when that is the home folder. Never wider than the command's own
+  code: the exact command when options come before what may be a subcommand (`git -C x
+  status`: `git *` would allow `git -c alias.x=!cmd x`) or the program's words can hold code
+  (`find -exec`, `awk`, `sed`); nothing for a program that runs what it is given (`bash -c`,
+  `node -e`, `python3.12 -c`, `sudo`, `time`), or for a rule a deny rule covers. A `cd` to a
+  folder that is not there is asked: the next command would run where it was.
 - **Only the user makes rules**: they live in the settings, which the model can never
-  reach, and the API checks each pattern (`rule.bad_pattern`).
+  reach, and the API takes them strictly and checks each pattern (`rule.bad_pattern`). A
+  kept rule whose folder was removed since does not block changing the others.
 
 Rejected: rules in the project's own files (as `.claude/settings.json`): the model writes
 those files, so a project could allow itself anything. Matching the command as text

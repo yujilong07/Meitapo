@@ -984,4 +984,9 @@ def test_command_rules_are_checked_and_kept(tmp_path: Path):
             "/api/command-rules", headers=headers, json={"rules": [{"pattern": "ls", "folder": "relative/x"}]}
         )
         assert nowhere.json()["code"] == "folder.not_folder"
-    assert [r.pattern for r in load_settings(ctx.settings_path).command_rules] == ["pytest *", "rm *"]
+        typo = client.put("/api/command-rules", headers=headers, json={"rules": [{"pattern": "rm *", "efect": "deny"}]})
+        assert typo.status_code == 422  # never kept as an allow rule
+        folder.rmdir()  # a kept rule's folder removed: the others can still be changed
+        again = client.put("/api/command-rules", headers=headers, json={"rules": [*saved.json()["command_rules"], {"pattern": "ls *"}]})
+        assert again.status_code == 200, again.json()
+    assert [r.pattern for r in load_settings(ctx.settings_path).command_rules] == ["pytest *", "rm *", "ls *"]

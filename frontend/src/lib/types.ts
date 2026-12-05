@@ -117,7 +117,7 @@ export interface CommandView {
   output: string;
   rules: string[]; // the user's rules that allowed it, or the one that refused it
   suggest: string[]; // while it waits: the rules "always allow" keeps
-  scope: string; // where those rules count; "" for everywhere
+  scopes: string[]; // where each of them counts; "" for everywhere
 }
 
 export interface CommandRule {

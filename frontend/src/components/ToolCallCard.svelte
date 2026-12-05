@@ -69,9 +69,8 @@
   const expandable = $derived(!call.change && !call.command && !!call.output);
   // "Always allow" keeps these rules (agent/permissions.py); none for a command no rule may allow.
   const suggest = $derived(call.command?.suggest ?? []);
-  const ruleScope = $derived(
-    call.command?.scope ? tf("tool.rule.here", { folder: call.command.scope }) : t("tool.rule.everywhere"),
-  );
+  const scopeText = (folder: string | undefined) =>
+    folder ? tf("tool.rule.here", { folder }) : t("tool.rule.everywhere");
 
   async function act(action: () => Promise<void>) {
     busy = true;
@@ -130,8 +129,9 @@
   {#if awaiting && !askingAccess && suggest.length}
     <div class="offer">
       <span>{t("tool.rule.offer")}</span>
-      {#each suggest as rule (rule)}<code>{rule}</code>{/each}
-      <span class="scope">{ruleScope}</span>
+      {#each suggest as rule, i (`${i}`)}
+        <span class="offered"><code>{rule}</code> <span class="scope">{scopeText(call.command?.scopes?.[i])}</span></span>
+      {/each}
     </div>
   {/if}
 

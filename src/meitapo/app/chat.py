@@ -276,9 +276,9 @@ class CommandView(BaseModel):
     output: str = ""
     rules: list[str] = []  # the user's rules that allowed it, or the one that refused it
     # While it waits: the rules "always allow" would keep (agent/permissions.py), and where
-    # they count (shown; "" for everywhere).
+    # each counts (shown; "" for everywhere).
     suggest: list[str] = []
-    scope: str = ""
+    scopes: list[str] = []
 
 
 class WebView(BaseModel):
@@ -1867,12 +1867,13 @@ class ChatService:
             self._auto_approve.add(chat.id)
         return decision
 
-    def _rule_scope(self, chat: Chat, cwd: Path, policy: Policy) -> Path | None:
-        """Where a rule made from a command card counts: the chat's project, else the folder
-        the command runs in; None (everywhere) only when that is the home folder or outside
-        it, where a rule for one folder means nothing."""
+    def _rule_scope(self, chat: Chat, place: Path, policy: Policy) -> Path | None:
+        """Where a rule made from a command card counts: the chat's project when the command
+        ran in it, else the folder it ran in (after any `cd`); None (everywhere) only when
+        that is the home folder or outside it, where a rule for one folder means nothing."""
         found = self._project_of(chat)
-        folder = Path(found[0].path).resolve() if found is not None else cwd
+        project = Path(found[0].path).resolve() if found is not None else None
+        folder = project if project is not None and (place == project or project in place.parents) else place
         if folder == policy.home or not folder.is_relative_to(policy.home):
             return None
         return folder
@@ -2265,19 +2266,26 @@ class ChatService:
             if verdict.decision == "allow":
                 call.command = call.command.model_copy(update={"rules": list(verdict.rules)})
             else:
-                scope = self._rule_scope(chat, command.cwd, policy)
+                scopes = [self._rule_scope(chat, place, policy) for place in verdict.places]
+                offers = [
+                    permissions.CommandRule(pattern=pattern, folder=str(scope) if scope else "")
+                    for pattern, scope in zip(verdict.suggest, scopes, strict=True)
+                    if permissions.pattern_error(pattern) is None
+                ]
                 call.command = call.command.model_copy(
-                    update={"suggest": list(verdict.suggest), "scope": policy.show(scope) if scope else ""}
+                    update={
+                        "suggest": [rule.pattern for rule in offers],
+                        "scopes": [policy.show(Path(rule.folder)) if rule.folder else "" for rule in offers],
+                    }
                 )
                 decision = await self._ask(chat, answer, call)
                 if decision == "reject":
-                    call.command = call.command.model_copy(update={"status": "rejected", "suggest": []})
+                    call.command = call.command.model_copy(update={"status": "rejected", "suggest": [], "scopes": []})
                     return self._finish(chat, answer, call, "rejected", "The user did not allow this command.")
-                if decision == "rule" and verdict.suggest:
-                    folder = str(scope) if scope else ""
-                    self._keep_rules([permissions.CommandRule(pattern=p, folder=folder) for p in verdict.suggest])
-                    call.command = call.command.model_copy(update={"rules": list(verdict.suggest)})
-                call.command = call.command.model_copy(update={"suggest": []})
+                if decision == "rule" and offers:
+                    self._keep_rules(offers)
+                    call.command = call.command.model_copy(update={"rules": [rule.pattern for rule in offers]})
+                call.command = call.command.model_copy(update={"suggest": [], "scopes": []})
             call.status = "running"
             call.command = call.command.model_copy(update={"status": "running"})
             self._publish_message(chat, answer)
