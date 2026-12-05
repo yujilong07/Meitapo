@@ -208,6 +208,9 @@ def test_a_change_keeps_the_files_line_endings(home: Path, tmp_path: Path):
     assert change.summary()["added"] == 1
     log.undo(change.id)
     assert windows.read_bytes() == b"one\r\ntwo\r\nthree\r\n"
+    pasted = log.apply(log.propose("c", windows, "~/project/win.txt", "one\r\ntwo\r\nfour\r\n").id)
+    assert windows.read_bytes() == b"one\r\ntwo\r\nfour\r\n"  # not "\r\r\n"
+    log.undo(pasted.id)
     unix = home / "project" / "unix.txt"
     unix.write_bytes(b"a\nb\n")
     log.apply(log.propose("c", unix, "~/project/unix.txt", "a\nB\n").id)
@@ -597,28 +600,30 @@ def test_finished_tasks_are_sent_compacted():
 
 
 
-def test_a_finished_task_is_sent_the_same_way_for_good():
-    """A plain chat starts working on files: the plain tasks before it keep their form,
-    so the prefix the server cached is the same at every later request."""
+def test_earlier_words_become_quotes_once_the_chat_works_on_files():
+    """A plain chat keeps its answers as the model's turns. Once a task called a tool, the
+    earlier tasks' words go as quotes (they may have narrated work that was never done),
+    and that form then holds at every later request."""
     from meitapo.app.chat import ToolCall
 
     read = ToolCall(id="r", name="read_file", arguments=json.dumps({"path": "~/x/a.py"}), status="done", output="x = 1")
     chat = Chat(messages=[
-        Message(role="user", content="що таке рекурсія?"),
-        Message(role="assistant", content="Функція, що викликає себе."),
+        Message(role="user", content="зроби сайт"),
+        Message(role="assistant", content="(Пишу app.py)"),
         Message(role="user", content="прочитай ~/x/a.py"),
         Message(role="assistant", tool_calls=[read]),
     ])  # fmt: skip
+    assert history(chat, None)[1] == {"role": "assistant", "content": "(Пишу app.py)"}  # plain so far
+    chat.messages += [Message(role="assistant", content="Там x = 1."), Message(role="user", content="продовжи")]
     sent = history(chat, None)
-    assert sent[1] == {"role": "assistant", "content": "Функція, що викликає себе."}  # a plain answer stays one
-    chat.messages += [Message(role="assistant", content="Там x = 1."), Message(role="user", content="дякую")]
-    later = history(chat, None)
-    assert later[:3] == sent[:3]
-    assert "[Meitapo] Steps taken for that request: read_file ~/x/a.py" in later[3]["content"]
+    assert sent[1]["role"] == "user" and "> (Пишу app.py)" in sent[1]["content"]
+    chat.messages += [Message(role="assistant", content="Готово."), Message(role="user", content="ще")]
+    assert history(chat, None)[: len(sent) - 1] == sent[:-1]  # from then on the prefix holds
     project = Chat(project="p1", messages=[Message(role="user", content="зроби сайт"),
                                            Message(role="assistant", content="(Пишу app.py)"),
                                            Message(role="user", content="продовжи")])  # fmt: skip
     assert history(project, None)[1]["role"] == "user"  # a project's chat works on files from the start
+
 
 def test_an_empty_diagnosis_is_not_sent_to_the_model():
     chat = Chat(id="c", title="t", created=0, updated=0, messages=[

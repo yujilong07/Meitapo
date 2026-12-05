@@ -362,14 +362,15 @@ def history(
     # Everything before the last checkpoint is sent short: earlier tasks clipped, and the
     # current task's steps before it one line each.
     checkpoint = max((i for i, m in enumerate(chat.messages) if m.kind == "checkpoint"), default=-1)
-    # The chat works on files (a project's, or tools ran by the end of that task): steps are
-    # facts worth stating. Decided per task from the messages up to its end, so a finished
-    # task is sent the same way for good: the first tool call in a plain chat does not
-    # rewrite the tasks before it, and the prompt cache holds.
-    called = next((i for i, m in enumerate(chat.messages) if m.tool_calls), len(chat.messages))
+    # The chat works on files (a project's, or its finished tasks called tools): steps are
+    # facts worth stating, and the earlier tasks' words go as quotes, not as the model's
+    # turns. In a plain chat this turns true once, after the first task that calls a tool,
+    # and the earlier tasks are sent in the new form from then on: one prompt the cache
+    # misses, per chat. Deciding per task would keep the cache but leave words that
+    # narrated work with no call as the model's own turns for good (decision 38).
+    works = bool(chat.project) or any(m.tool_calls for m in chat.messages[:current])
     for begin, end in zip(starts, starts[1:]):
         task = chat.messages[begin:end]
-        works = bool(chat.project) or called < end
         out += _compact(task, language, short=begin < checkpoint, first=begin == starts[0], works=works)
     task = chat.messages[current:]
     cut = checkpoint - current if checkpoint > current else 0
@@ -585,7 +586,7 @@ class ChatService:
         # eval), which confine it to their own folder. The app never sets it.
         self._auto_decide = auto_decide
         # Searches and pages; redirects are followed by hand, each hop checked (agent/web.py).
-        self._web_client = web_client or (lambda: httpx.Client(timeout=httpx.Timeout(20.0), follow_redirects=False))
+        self._web_client = web_client or web.client
         self._search_key = search_key  # read at each search, so a key set in the settings counts at once
         # Every request is a task; one runs at a time, the rest wait in order (app/tasks.py).
         self.tasks = tasks or TaskStore(self.root.parent / "tasks.json")
@@ -806,7 +807,7 @@ class ChatService:
         try:
             real = self._policy().locate(folder) if self._policy else Path(folder).expanduser().resolve()
         except PathError as exc:
-            raise ProjectError(str(exc)) from None
+            raise ProjectError(str(exc), "project.unreachable", folder=folder) from None
         home = (self._policy().home if self._policy else Path.home()).resolve()
         if real in (home, Path(real.anchor)):
             raise ProjectError("a project is one folder, not the whole home folder or disk", "project.too_wide")

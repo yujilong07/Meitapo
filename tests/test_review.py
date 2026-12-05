@@ -99,6 +99,13 @@ def test_file_names_are_read_as_they_are(repo: Path):
     quoted = parse_diff('diff --git "a/\\320\\267.py" "b/\\320\\267.py"\nnew file mode 100644\n')
     assert quoted[0].path == "з.py"
 
+
+@pytest.mark.parametrize("setting", ["diff.mnemonicPrefix", "diff.noprefix"])
+def test_file_names_do_not_depend_on_the_users_diff_prefixes(repo: Path, setting: str):
+    git(repo, "config", setting, "true")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    assert [f.path for f in parse_diff(diff_text(repo, Target(mode="working")))] == ["calc.py"]
+
 def test_branches_and_commits(repo: Path):
     git(repo, "switch", "-q", "-c", "feature")
     (repo / "calc.py").write_text("def add(a, b):\n    return b + a\n")

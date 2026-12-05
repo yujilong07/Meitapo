@@ -170,7 +170,10 @@ def create_app(ctx: AppContext) -> FastAPI:
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        # Not "no-referrer": by the Fetch standard a same-origin POST then carries
+        # "Origin: null" (Chromium's WebView2 follows it), which the Origin check above
+        # refuses. "same-origin" sends nothing to any other site, as before.
+        response.headers["Referrer-Policy"] = "same-origin"
         return response
 
     # -- state ------------------------------------------------------------------

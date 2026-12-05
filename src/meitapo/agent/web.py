@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import html
 import ipaddress
-import os
 import re
 import socket
 from collections.abc import Callable
@@ -24,6 +23,7 @@ from html.parser import HTMLParser
 from typing import Literal
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
+import httpcore
 import httpx
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
@@ -401,31 +401,55 @@ def check_url(url: str, resolve: Callable[[str], list[str]] | None = None) -> st
     except OSError as exc:
         raise WebError(f"cannot find {host} (no internet, or no such site)") from exc
     for address in addresses:
-        ip = ipaddress.ip_address(address.split("%")[0])
-        if not ip.is_global or ip.is_multicast:
-            raise WebError(f"{host} is on this computer or the local network; Meitapo does not open those")
+        if not _public(address):
+            raise WebError(_LOCAL.format(host=host))
     return url
 
 
-def _check_peer(response: httpx.Response, host: str) -> None:
-    """The address the connection really reached is not on this computer or the local
-    network. check_url resolved the name, and httpx resolves it again to connect: a name
-    that answers a public address first and 127.0.0.1 then (DNS rebinding) would pass the
-    check and reach a local service. Nothing it answers is read. (Through a proxy the peer
-    is the proxy, which resolves the name itself: not checked here.)"""
-    stream = response.extensions.get("network_stream")
-    if stream is None or _proxied():
-        return  # not a network connection (a test's transport), or the proxy's
-    peer = stream.get_extra_info("server_addr")
-    if not peer:
-        return
-    ip = ipaddress.ip_address(str(peer[0]).split("%")[0])
-    if not ip.is_global or ip.is_multicast:
-        raise WebError(f"{host} is on this computer or the local network; Meitapo does not open those")
+_LOCAL = "{host} is on this computer or the local network; Meitapo does not open those"
 
 
-def _proxied() -> bool:
-    return any(os.environ.get(name) for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"))
+def _public(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    return ip.is_global and not ip.is_multicast
+
+
+class _PublicOnly(httpcore.SyncBackend):
+    """Connects only to addresses on the internet. check_url resolves a name and checks
+    its addresses, and a connection resolves it again: a name that answers a public address
+    to the check and 127.0.0.1 to the connection (DNS rebinding) would reach a local
+    service. Here the name is resolved once more, every address checked, and the
+    connection made to a checked address, so nothing is sent to a local one. (TLS still
+    names the host: httpcore takes it from the request, not from this address.)"""
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):  # type: ignore[no-untyped-def]
+        try:
+            addresses = [host] if _is_ip(host) else _resolve(host)
+        except OSError as exc:
+            raise httpcore.ConnectError(f"cannot find {host}") from exc
+        if not addresses or not all(_public(a) for a in addresses):
+            raise WebError(_LOCAL.format(host=host))
+        error: Exception | None = None
+        for address in addresses:
+            try:
+                return super().connect_tcp(address, port, timeout, local_address, socket_options)
+            except httpcore.ConnectError as exc:
+                error = exc
+        raise error or httpcore.ConnectError(f"cannot connect to {host}")
+
+
+class _Transport(httpx.HTTPTransport):
+    def __init__(self) -> None:
+        super().__init__()
+        self._pool = httpcore.ConnectionPool(ssl_context=httpx.create_ssl_context(), network_backend=_PublicOnly())
+
+
+def client(timeout: float = 20.0) -> httpx.Client:
+    """The client for searches and pages: direct connections reach public addresses only
+    (_PublicOnly). Through a proxy (the environment's or the system's, as httpx reads
+    them, NO_PROXY included) the proxy resolves the name and connects; check_url's check
+    of the address still applies."""
+    return httpx.Client(transport=_Transport(), timeout=httpx.Timeout(timeout), follow_redirects=False)
 
 
 def read_page(
@@ -436,7 +460,6 @@ def read_page(
     for _ in range(MAX_REDIRECTS + 1):
         try:
             with client.stream("GET", address, headers={"User-Agent": USER_AGENT}) as response:
-                _check_peer(response, urlparse(address).hostname or "")
                 if response.is_redirect and "location" in response.headers:
                     address = check_url(urljoin(address, response.headers["location"]), resolve)
                     continue
@@ -480,4 +503,4 @@ def _is_ip(host: str) -> bool:
 
 
 def _resolve(host: str) -> list[str]:
-    return list({info[4][0] for info in socket.getaddrinfo(host, None)})
+    return list(dict.fromkeys(str(info[4][0]) for info in socket.getaddrinfo(host, None)))

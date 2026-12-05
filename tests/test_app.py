@@ -887,6 +887,10 @@ def test_api_refuses_other_origins(tmp_path: Path):
         assert client.get("/api/state", headers=headers | {"Origin": "http://evil.example"}).status_code == 403
         assert client.get("/api/state", headers=headers | {"Origin": ORIGIN}).status_code == 200
         assert client.get("/api/state", headers=headers).status_code == 200  # same-origin GETs send none
+        # The window's own POSTs carry its origin: under "no-referrer" the Fetch standard
+        # makes a same-origin POST send "Origin: null", refused above.
+        assert client.get("/", headers=headers).headers["Referrer-Policy"] == "same-origin"
+        assert client.post("/api/chats", headers=headers | {"Origin": "null"}).status_code == 403
 
 
 def test_settings_are_created_private_and_updated_as_one_step(tmp_path: Path):

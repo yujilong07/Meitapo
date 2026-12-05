@@ -33,14 +33,17 @@ class Target(BaseModel):
 def _git(repo: Path, *args: str, ok_codes: tuple[int, ...] = (0,)) -> str:
     try:
         result = subprocess.run(
-            # Names as they are (not octal-escaped), read as UTF-8 on every system.
-            ["git", "-c", "core.quotePath=false", "-C", str(repo), *args],
+            # Names as they are (not octal-escaped), read as UTF-8 on every system, with
+            # the a/ and b/ prefixes the diff parser reads, whatever the user's config says.
+            ["git", "-c", "core.quotePath=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+             "-C", str(repo), *args],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
         )  # fmt: skip
     except FileNotFoundError:
         raise SourceError("git is not installed", "review.no_git") from None
     if result.returncode not in ok_codes:
-        raise SourceError(result.stderr.strip() or f"git {args[0]} failed")
+        message = result.stderr.strip() or f"git {args[0]} failed"
+        raise SourceError(message, "review.git_failed", message=message)
     return result.stdout
 
 

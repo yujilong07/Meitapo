@@ -176,7 +176,7 @@ class ReviewService:
         try:
             return self._reviews[review_id]
         except KeyError:
-            raise SourceError(f"no review {review_id}") from None
+            raise SourceError(f"no review {review_id}", "review.missing") from None
 
     def delete(self, review_id: str) -> None:
         self._deleted.add(review_id)
@@ -207,7 +207,7 @@ class ReviewService:
         try:
             repo = repo_root(policy.locate(folder))
         except PathError as exc:
-            raise SourceError(str(exc)) from exc
+            raise SourceError(str(exc), "review.unreachable", folder=folder) from exc
         files = parse_diff(diff_text(repo, target))
         if not files:
             raise SourceError("there are no changes to review", "review.no_changes")
@@ -304,14 +304,14 @@ class ReviewService:
             for finding in file.findings:
                 if finding.id == finding_id:
                     return file, finding
-        raise SourceError("no such finding")
+        raise SourceError("no such finding", "finding.missing")
 
     def propose_fix(self, review_id: str, finding_id: str) -> ChangeView:
         """Turn a suggested fix into a proposed change the user can approve."""
         review = self.get(review_id)
         file, finding = self._finding(review, finding_id)
         if not finding.old_code.strip():
-            raise SourceError("this finding has no fix to apply")
+            raise SourceError("this finding has no fix to apply", "finding.no_fix")
         policy = self._policy()
         try:
             # Through the policy, as every write: a symlink is what it points to, and
@@ -320,12 +320,12 @@ class ReviewService:
             policy.check_write(target)
             current = target.read_text(encoding="utf-8")
         except (PathError, OSError, ValueError) as exc:  # ValueError: not UTF-8 text
-            raise SourceError(str(exc)) from exc
+            raise SourceError(str(exc), "finding.unwritable", path=file.path) from exc
         count = current.count(finding.old_code)
         if count != 1:
-            raise SourceError(
-                "the fix no longer matches the file" if count == 0 else "the fix matches several places; edit by hand"
-            )
+            if count == 0:
+                raise SourceError("the fix no longer matches the file", "finding.stale")
+            raise SourceError("the fix matches several places; edit by hand", "finding.ambiguous")
         change = self.changes.propose(review.id, target, policy.show(target), current.replace(finding.old_code, finding.new_code, 1))
         finding.change = view(change)
         self._save(review)
@@ -335,7 +335,7 @@ class ReviewService:
         review = self.get(review_id)
         _, finding = self._finding(review, finding_id)
         if finding.change is None:
-            raise SourceError("no fix was proposed for this finding")
+            raise SourceError("no fix was proposed for this finding", "finding.not_proposed")
         try:
             change = self.changes.apply(finding.change.id) if approve else self.changes.reject(finding.change.id)
         except ChangeError as exc:
@@ -351,7 +351,7 @@ class ReviewService:
         review = self.get(review_id)
         _, finding = self._finding(review, finding_id)
         if finding.change is None:
-            raise SourceError("no fix was applied for this finding")
+            raise SourceError("no fix was applied for this finding", "finding.not_applied")
         try:
             finding.change = view(self.changes.undo(finding.change.id))
         except ChangeError as exc:

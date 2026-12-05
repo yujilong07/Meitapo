@@ -415,7 +415,7 @@ class Toolbox:
 
     def _propose(self, target: Path, after: str, auto: bool) -> ToolResult:
         change = self.changes.propose(self.chat_id, target, self.policy.show(target), after)
-        if change.before == after:
+        if change.before == change.after:
             self.changes.reject(change.id)
             return ToolResult("No change: the file already has this content.")
         if auto:

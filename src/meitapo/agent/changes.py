@@ -103,15 +103,18 @@ class ChangeLog:
         try:
             return Change.model_validate_json(self._file(change_id).read_text())
         except FileNotFoundError:
-            raise ChangeError(f"no change {change_id}") from None
+            raise ChangeError(f"no change {change_id}", "change.missing") from None
 
     def propose(self, chat_id: str, path: Path, shown_path: str, after: str) -> Change:
+        # Lines end in "\n", as _read gives `before`: "\r\n" the model pasted would show
+        # every line changed, and the file gets its own line ending when written (_write).
+        after = after.replace("\r\n", "\n")
         return self.save(Change(chat_id=chat_id, path=str(path), shown_path=shown_path, before=_read(path), after=after))
 
     def apply(self, change_id: str) -> Change:
         change = self.get(change_id)
         if change.status != "pending":
-            raise ChangeError(f"this change is already {change.status}")
+            raise ChangeError(f"this change is already {change.status}", "change.decided")
         path = Path(change.path)
         if _read(path) != change.before:
             change.status = "rejected"
@@ -134,10 +137,13 @@ class ChangeLog:
     def undo(self, change_id: str) -> Change:
         change = self.get(change_id)
         if change.status != "applied":
-            raise ChangeError("only applied changes can be undone")
+            raise ChangeError("only applied changes can be undone", "change.not_applied")
         path = Path(change.path)
         if _read(path) != change.after:
-            raise ChangeError(f"{change.shown_path} was edited after this change; undo would lose that edit")
+            raise ChangeError(
+                f"{change.shown_path} was edited after this change; undo would lose that edit",
+                "change.edited_since", path=change.shown_path,
+            )
         if change.before is None:
             path.unlink()
         else:

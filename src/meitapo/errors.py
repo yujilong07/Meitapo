@@ -11,7 +11,7 @@ from __future__ import annotations
 
 
 class Refusal(RuntimeError):
-    def __init__(self, message: str, code: str = "", **params: object) -> None:
+    def __init__(self, message: str, code: str = "", /, **params: object) -> None:
         super().__init__(message)
         self.code = code
         self.params = {name: str(value) for name, value in params.items()}

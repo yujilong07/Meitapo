@@ -633,10 +633,11 @@ In a chat that works on files, a finished task's last words now go into its fact
 quote ("The reply that ended it, quoted (only the steps above were done)"), as Claude
 Code's compaction sends the past as a summary, not as the model's turns; in the current
 task, words that announced work and did none are left out. A plain chat (no tools) keeps
-its answers as the model's turns: there they are the conversation. Which of the two a
-task gets is decided from the messages up to its end (a project's chat, or a tool called
-by then), so a finished task is sent the same way for good: a plain chat that starts
-working on files keeps the form of its earlier tasks, and the prompt cache holds.
+its answers as the model's turns: there they are the conversation. A project's chat
+works on files from the start. A plain chat turns to the facts form once, after its first
+task that called a tool, and its earlier tasks are sent that way from then on: one prompt
+the cache misses, per chat. Deciding per task would keep that prompt cached but leave
+earlier narration ("(Writing app.py)" with no call) as the model's own turns for good.
 
 Measured on Gemma 4 12B with the real DeskFlow history, four samples each: at the start
 of "продовжи там де зупинився" the old history gave a tool call in 1 of 4 replies, the
@@ -678,3 +679,22 @@ purpose: a step updates the message it streams into and the task it belongs to m
 times a second, and a copy per change would cost time and break the identity the loop
 relies on (the answer it appends to is the one in the chat). Stored state also keeps the
 default `extra="ignore"`, so a file written by a newer or older Meitapo still loads.
+
+## 41. A web connection goes only to an address that was checked (2026-12-05)
+
+check_url resolves a page's name and refuses local addresses, but the connection
+resolved the name again: a name answering a public address to the check and 127.0.0.1
+to the connection (DNS rebinding) reached a local service. A first fix checked the
+address after connecting; a review showed the request (a GET with its side effects) had
+already been sent by then, and that behind a system proxy every page was refused.
+
+The web client (`web.client()`) connects through a network backend that resolves the
+name, refuses it unless every address is public, and connects to a checked address
+(TLS still names the host). Nothing reaches a local address, not even a TCP connection.
+Proxies are httpx's own (environment and system settings, NO_PROXY included): the proxy
+resolves the name, and check_url's check still applies.
+
+The interface's Referrer-Policy is "same-origin", not "no-referrer": under no-referrer
+the Fetch standard makes a same-origin POST send `Origin: null`, which the API's Origin
+check refuses (WebKitGTK sends the origin either way; Chromium's WebView2 follows the
+standard). Nothing is sent to other sites either way.
