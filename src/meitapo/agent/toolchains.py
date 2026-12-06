@@ -62,19 +62,65 @@ def fill(template: str, root: Path, chain: Toolchain, **values: str) -> str:
     return text
 
 
-def local_command(command: str, root: Path, chain: Toolchain | None) -> str:
+def local_command(command: str, root: Path, chain: Toolchain | None, *, cwd: Path | None = None) -> str:
     """Run the command's program from the project's own `bin` folder when it is there:
-    `uvicorn app:app` -> `.venv/bin/uvicorn app:app`, `pip install x` -> `.venv/bin/pip …`.
-    A bare `pip` or `python3` would use the system's, which most systems refuse to change."""
+    `uvicorn app:app` -> `.venv/bin/uvicorn app:app`. Python installs and test commands
+    also create/use a project venv when one does not exist, never the system interpreter."""
     if chain is None or not chain.bin:
         return command
     stripped = command.strip()
     first = stripped.split(maxsplit=1)[0] if stripped else ""
     if not first or "/" in first or "=" in first:
         return command
+    bindir = chain.bin if cwd is None or cwd == root else shlex.quote(str(root / chain.bin))
+    python = f"{bindir}/python"
+    venv = chain.bin.removesuffix("/bin") if cwd is None or cwd == root else shlex.quote(str(root / chain.bin.removesuffix("/bin")))
+    manifest = chain.manifest if cwd is None or cwd == root else shlex.quote(str(root / chain.manifest))
+
+    # A model often reaches for `pip install` or `pytest` before it has made a
+    # requirements file. Keep that recovery inside the project; a global install
+    # pollutes the user's Python and can still leave the project unable to import.
+    if chain.id == "python" and first in ("pip", "pip3") and stripped[len(first):].lstrip().startswith("install "):
+        rest = stripped[len(first):].lstrip()
+        if (root / chain.bin / "python").exists():
+            pip = f"{bindir}/pip"
+            return f"{pip} {rest}" if (root / chain.bin / "pip").exists() else f"{python} -m pip {rest}"
+        return f"python3 -m venv {venv} && {python} -m pip {rest}"
+
+    if chain.id == "python" and first in ("pytest", "py.test") and not (root / chain.bin / first).exists():
+        args = stripped[len(first):].lstrip()
+        install = (
+            f"{python} -m pip install --quiet -r {manifest} pytest"
+            if chain.manifest and (root / chain.manifest).is_file()
+            else f"{python} -m pip install --quiet pytest"
+        )
+        return f"python3 -m venv {venv} && {install} && {python} -m pytest {args}".rstrip()
+
+    if chain.id == "python" and first in ("python", "python3"):
+        rest = stripped[len(first):]
+        if rest.lstrip().startswith("-m pip install"):
+            pip_args = rest.lstrip()[len("-m pip"):].lstrip()
+            if (root / chain.bin / "python").exists():
+                pip = f"{bindir}/pip"
+                if pip_args.startswith("install ") and (root / chain.bin / "pip").exists():
+                    return f"{pip} {pip_args}"
+                return f"{python} -m pip {pip_args}"
+            return (
+                f"python3 -m venv {venv} && "
+                f"{python} -m pip {pip_args}"
+            )
+        if rest.lstrip().startswith("-m pytest") and not (root / chain.bin / "python").exists():
+            install = (
+                f"{python} -m pip install --quiet -r {manifest} pytest"
+                if chain.manifest and (root / chain.manifest).is_file()
+                else f"{python} -m pip install --quiet pytest"
+            )
+            return f"python3 -m venv {venv} && {install} && {python} {rest.lstrip()}"
+
     for name in (first, "python" if re.fullmatch(r"python3(\.\d+)?", first) else ""):
         if name and (root / chain.bin / name).exists():
-            return f"{chain.bin}/{name}{stripped[len(first):]}"
+            prefix = bindir if chain.id == "python" else chain.bin
+            return f"{prefix}/{name}{stripped[len(first):]}"
     return command
 
 

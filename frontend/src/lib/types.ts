@@ -336,7 +336,7 @@ export interface ReviewSummary {
   findings: number;
 }
 
-export type AppEvent =
+export type AppEvent = (
   | { type: "review"; review: Review }
   | { type: "reviews"; reviews: ReviewSummary[] }
   | { type: "runtime"; state: RuntimeState }
@@ -347,4 +347,5 @@ export type AppEvent =
   | { type: "delta"; chat_id: string; message_id: string; content: string; reasoning: string }
   | { type: "message"; chat_id: string; message: Message }
   | { type: "settings"; settings: Settings }
-  | { type: "mcp"; servers: McpStatus[] };
+  | { type: "mcp"; servers: McpStatus[] }
+) & { seq?: number };

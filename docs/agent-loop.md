@@ -106,7 +106,9 @@ The same way in every language, never per framework:
 - Toolchain recipes are data (`catalog/toolchains.toml`): setup, static check,
   missing-dependency patterns, start command.
 - `agent/trial.py` starts the program as its user would, in a temporary copy, and uses
-  it from the outside (pages, links, forms, OpenAPI).
+  it from the outside (pages, links, forms, OpenAPI). If the project is too large to
+  copy safely, the trial is skipped and reported as unverified; it is never run against
+  the user's original files as a fallback.
 - Exact fixes first (a missing package, a wrong import; a name the project has as a
   module at any depth is a wrong import, never a package to download); then a diagnosis (`think_fix`)
   with exact facts from `agent/facts.py` and the list of what was already tried; then

@@ -69,6 +69,7 @@ _PARAMETER = re.compile(r"<(?:\w+(?:\([^)]*\))?:)?\w+>|\{\w+(?::\w+)?\}|:\w+")
 @dataclass
 class TrialResult:
     ok: bool
+    skipped: bool = False  # no safe copy could be made: no code was run
     problems: list[str] = field(default_factory=list)
     output: str = ""  # the program's own output, trimmed, with the project's real paths
     url: str | None = None  # where it served
@@ -107,7 +108,14 @@ def trial(command: str, root: Path, kind: str, bin_dir: str = "", wait: float | 
     with tempfile.TemporaryDirectory(prefix="meitapo-trial-") as temp:
         copy = Path(temp) / (root.name or "project")
         in_copy = _copy_project(root, copy)
-        where = copy if in_copy else root
+        if not in_copy:
+            return TrialResult(
+                ok=False,
+                skipped=True,
+                problems=["Trial run skipped: the project is too large to copy safely; no code was executed."],
+                note="The original project was left untouched. Reduce generated or dependency files, then retry.",
+            )
+        where = copy
         port = _free_port()
         busy_before = _busy_ports()
         env = dict(
@@ -129,8 +137,6 @@ def trial(command: str, root: Path, kind: str, bin_dir: str = "", wait: float | 
                 base = f"http://{'[::1]' if host == '::1' else '127.0.0.1'}:{served_port}"
                 with httpx.Client(timeout=REQUEST_TIMEOUT, follow_redirects=False, trust_env=False) as client:
                     _use_site(client, base, root, result, can_write=in_copy)
-                if not in_copy:
-                    result.note = "The folder is too large to copy, so forms were not sent (they would change real data)."
             elif process.poll() is not None:
                 code = process.returncode
                 if code != 0 and kind != "server" and _NEEDS_INPUT.search(output.text()[-1500:]):

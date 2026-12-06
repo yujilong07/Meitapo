@@ -145,6 +145,10 @@ UNCHECKED = (
     "[Meitapo] Note from the app: the program was not started: no command to start it is known. Its "
     "dependencies and static checks passed; whether it runs is not checked. Do not say that it runs."
 )
+TRIAL_SKIPPED = (
+    "[Meitapo] Note from the app: the trial run was skipped because the project could not be copied safely. "
+    "No code was executed, so do not claim the program was run or verified."
+)
 # A repeated call is not run again; the model gets the earlier result back, so it cannot
 # take the refusal itself for a result ("already done above" read as "it worked").
 REPEATED = "Not run again: this exact call was already made above, and it gave:\n{earlier}"
@@ -823,7 +827,6 @@ class ChatService:
         before, task.stage = task.stage, stage  # type: ignore[assignment]
         task.waiting_in = before if stage == "waiting" and before in ("running", "checking") else None  # type: ignore[assignment]
         task.checked = task.checked or stage == "checking"
-        task.reviewed = task.reviewed or stage == "reviewing"
         self.tasks.save()
         self._publish_tasks()
         return before
@@ -1628,6 +1631,11 @@ class ChatService:
             async with self._client_factory() as client:
                 parsed = frozenset(c.shown for c in changed if supervisor.parses(c.path))
                 found = await supervisor.review(client, base_url, message, unseen, self._language, parsed)
+                task = self._running
+                if task is not None and task.chat_id == chat.id:
+                    task.reviewed = True  # attempted is not reviewed; only a usable verdict counts
+                    self.tasks.save()
+                    self._publish_tasks()
         except (structured.StructuredError, httpx.HTTPError) as exc:
             # Said, never a silent pass: the result was not reviewed.
             self._add_note(chat, answer, Message(role="note", kind="supervisor", detail={"failed": str(exc)[:200]}))
@@ -2039,6 +2047,9 @@ class ChatService:
                 outcome = await self._trial(chat, answer, start, root, chain, kind)
                 if outcome is None:
                     return CheckResult(answer)  # the user said no
+                if outcome.skipped:
+                    self._add_note(chat, answer, Message(role="note", kind="unchecked", content=TRIAL_SKIPPED))
+                    return CheckResult(answer)
                 if outcome.ok:
                     self._run_hint(chat, answer, folder, root, chain, start, outcome)
                     return CheckResult(answer)
@@ -2356,6 +2367,14 @@ class ChatService:
 
         if result.command is not None:
             command = result.command
+            original_command = command.command
+            project_root = policy.base or policy.start or command.cwd
+            chain = toolchains.detect(_listing(project_root))
+            if chain is not None:
+                command = replace(
+                    command,
+                    command=toolchains.local_command(command.command, project_root, chain, cwd=command.cwd),
+                )
             call.command = CommandView(command=command.command, cwd=command.shown_cwd)
             rules = tuple(self._command_rules())
             verdict = await asyncio.to_thread(  # its patterns are expanded on disk
@@ -2409,7 +2428,13 @@ class ChatService:
             update = {"status": status, "exit_code": code, "output": output, "seconds": seconds}
             call.command = call.command.model_copy(update=update)
             summary = "timed out and was stopped" if code is None else f"exit code {code}"
-            return self._finish(chat, answer, call, "done" if code == 0 else "error", f"[{summary}]\n{output}")
+            environment = (
+                f"Meitapo ran this in the project's {chain.bin.removesuffix('/bin')} environment.\n"
+                if chain is not None and command.command != original_command else ""
+            )
+            return self._finish(
+                chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}"
+            )
 
         if result.web is not None:
             request = result.web

@@ -18,6 +18,7 @@ class EventBus:
     def __init__(self) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._queues: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._sequence = 0
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -37,6 +38,8 @@ class EventBus:
             loop.call_soon_threadsafe(self._fanout, event)
 
     def _fanout(self, event: dict[str, Any]) -> None:
+        self._sequence += 1
+        event = {**event, "seq": self._sequence}
         for queue in list(self._queues):
             if queue.full():
                 queue.get_nowait()

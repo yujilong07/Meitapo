@@ -161,10 +161,22 @@ function handle(event: AppEvent): void {
 }
 
 export function start(): () => void {
+  let lastSequence: number | null = null;
   return connectEvents(
-    handle,
+    (event) => {
+      if (event.seq !== undefined) {
+        if (lastSequence !== null && event.seq !== lastSequence + 1) {
+          // A slow WebSocket can overflow the bounded event queue. Recover the full
+          // current state instead of leaving the UI permanently behind.
+          refresh().catch((error) => notify(error));
+        }
+        lastSequence = event.seq;
+      }
+      handle(event);
+    },
     () => {
       app.connected = true;
+      lastSequence = null; // reconnect always gets a fresh snapshot below
       refresh().catch((error) => notify(error));
     },
     () => (app.connected = false),

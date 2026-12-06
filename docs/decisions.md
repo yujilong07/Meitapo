@@ -913,3 +913,15 @@ hybrid and settings mockups.
 
 Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
 complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).
+
+## 47. A trial never runs against the original project as a fallback (2026-12-06)
+
+`agent/trial.py` normally copies a project before starting it. If that copy exceeded
+200 MiB, it used to start the program in the original folder, where generated code could
+write into the user's project or other absolute paths. Now a project that cannot be
+copied is reported as an unverified, skipped trial; the app never silently changes the
+execution target. A full OS sandbox remains separate work (README roadmap, point 7).
+
+WebSocket events carry a sequence number. If the bounded queue drops an event, the window
+detects the gap and reloads the current state instead of applying an incomplete stream.
+The task board marks a review complete only after it receives a usable reviewer result.
