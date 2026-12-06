@@ -935,3 +935,12 @@ note from each user request (answer, analysis, change, debug or review) and adds
 same user entry every time. This keeps history deterministic and the system/tool prefix
 stable. The routing is heuristic; evals across model sizes must show its effect before
 the habit is considered measured.
+
+## 49. Code review starts with findings and keeps fixes under user control (2026-12-06)
+
+The review backend already checks changed code and keeps suggested edits as proposed
+changes. The review screen now makes those results easier to scan: a summary separates
+bugs/security findings from all findings, category filters narrow the list, a file index
+jumps through the review, and selecting a finding's line opens and highlights that line
+in the diff. Suggested changes still require explicit approval and can be undone. This
+keeps triage quick while the user remains in control of edits.
