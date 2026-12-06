@@ -850,3 +850,30 @@ their own; local stdio servers are what the owner's plan needs first); offering 
 features (sampling would let a server use the user's model, roots and elicitation need
 UI); a per-tool choice in the settings (the cap and the per-server switch first; measure
 before adding).
+
+## 46. One workspace, a calm look, and every action shown (2026-12-06)
+
+Using the app, the owner found it hard to work in: four separate modes, a mostly empty
+board, raw task titles, nowhere that said what waits for them. They asked for the
+organisation Delegatus has (not its look) and for a calmer, Apple-like design with smooth
+animations, and chose `docs/design/apple-mockup.html` as the target. It replaces the
+hybrid and settings mockups.
+
+- **One window, three columns**: the sidebar (search, "Нова задача", "Чекають на вас"
+  with a count, "Працює зараз", projects, the model), the list of the chosen place, the
+  open task. A task row is one line plus why it is where it is; finished tasks fold and
+  group by day; the board is a second view of the same list, not a mode.
+- **Every action is shown as it happens, in detail** (the owner: "якщо наша модель робить
+  якусь дію, неважливо яку, користувач повинен бачити це"). Each tool call and each thing
+  Meitapo does on its own (a push, a trial run, the supervisor, compaction, diagnosis) is
+  a row in a timeline: verb, target, result, then the output, file text or diff, cut to six
+  lines with "show all". A running action streams its output. A request for approval is
+  the same row, and it becomes the record of what was done. A setting shows rows only; the
+  details are shown by default.
+- **The look**: system-like colours in light and dark, one accent (blue by default, five
+  to choose from), soft shadows, motion on transform and opacity with one easing curve,
+  none with reduced motion. Animated layers are removed when they end (WebKitGTK keeps
+  stale ones).
+
+Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
+complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).

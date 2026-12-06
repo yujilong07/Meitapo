@@ -1,0 +1,1965 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Meitapo — макет інтерфейсу</title>
+<!--
+  The approved design for Meitapo's interface (2026-12-06): one workspace, a calm Apple-like look,
+  smooth animations, and every action of the model and of Meitapo shown as it happens, in detail.
+  Every feature and setting of the app has its place here; open it in a browser and click through.
+  All data is invented. The "Сцени макета" menu (bottom right) shows moments that need a special
+  state: first run, a model loading, not fitting, failing, a task running live.
+-->
+<style>
+  @font-face { font-family: "Inter Variable"; font-weight: 100 900; font-display: swap;
+    src: url(../../frontend/node_modules/@fontsource-variable/inter/files/inter-cyrillic-wght-normal.woff2) format("woff2-variations");
+    unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+  @font-face { font-family: "Inter Variable"; font-weight: 100 900; font-display: swap;
+    src: url(../../frontend/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2) format("woff2-variations");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family: "JetBrains Mono Variable"; font-weight: 100 800; font-display: swap;
+    src: url(../../frontend/node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2) format("woff2-variations"); }
+
+  /* ================= tokens ================= */
+  :root {
+    --font: "Inter Variable", "Inter", system-ui, sans-serif;
+    --mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+    --ease: cubic-bezier(.32, .72, 0, 1);       /* settles softly, no bounce */
+    --ease-out: cubic-bezier(.2, .8, .2, 1);
+    --size: 13px;
+    --gap: 1;                                    /* density: 1 normal, .7 compact */
+    --r-s: 7px; --r-m: 10px; --r-l: 14px; --r-xl: 18px;
+
+    --window: #ffffff;
+    --list: #fafafa;
+    --side: #f1f1f4;
+    --label: #1d1d1f;
+    --secondary: #6e6e73;
+    --tertiary: #a1a1a6;
+    --separator: rgba(60, 60, 67, .12);
+    --fill: rgba(120, 120, 128, .1);
+    --fill-2: rgba(120, 120, 128, .16);
+    --hover: rgba(0, 0, 0, .04);
+    --sel-side: rgba(0, 0, 0, .07);
+    --accent: #0a6cff;
+    --on-accent: #ffffff;
+    --orange: #e98400;
+    --green: #26994a;
+    --red: #e5484d;
+    --purple: #8e5cf0;
+    --card: #ffffff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 6px 20px rgba(0, 0, 0, .06);
+    --shadow-l: 0 2px 6px rgba(0, 0, 0, .08), 0 24px 60px rgba(0, 0, 0, .18);
+    --code: #f5f5f7;
+    color-scheme: light;
+  }
+  :root.dark {
+    --window: #1e1e20;
+    --list: #1a1a1c;
+    --side: #151517;
+    --label: #f5f5f7;
+    --secondary: #a1a1a6;
+    --tertiary: #6c6c70;
+    --separator: rgba(255, 255, 255, .09);
+    --fill: rgba(120, 120, 128, .18);
+    --fill-2: rgba(120, 120, 128, .28);
+    --hover: rgba(255, 255, 255, .04);
+    --sel-side: rgba(255, 255, 255, .08);
+    --accent: #3b8cff;
+    --orange: #ffa53a;
+    --green: #3ccf6a;
+    --red: #ff6b6f;
+    --purple: #a988ff;
+    --card: #2a2a2d;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .25);
+    --shadow-l: 0 2px 8px rgba(0, 0, 0, .4), 0 30px 70px rgba(0, 0, 0, .5);
+    --code: #19191b;
+    color-scheme: dark;
+  }
+  :root[data-accent="teal"] { --accent: #0f9f8f; } :root.dark[data-accent="teal"] { --accent: #2fd4c0; }
+  :root[data-accent="purple"] { --accent: #7a4fe0; } :root.dark[data-accent="purple"] { --accent: #a988ff; }
+  :root[data-accent="pink"] { --accent: #e0367e; } :root.dark[data-accent="pink"] { --accent: #ff6fa8; }
+  :root[data-accent="graphite"] { --accent: #6e6e73; } :root.dark[data-accent="graphite"] { --accent: #a1a1a6; }
+  :root { --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+          --orange-soft: color-mix(in srgb, var(--orange) 13%, transparent);
+          --green-soft: color-mix(in srgb, var(--green) 13%, transparent);
+          --red-soft: color-mix(in srgb, var(--red) 12%, transparent);
+          --purple-soft: color-mix(in srgb, var(--purple) 13%, transparent); }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body { overflow: hidden; background: var(--window); color: var(--label); font: var(--size)/1.45 var(--font);
+         -webkit-font-smoothing: antialiased; }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: default; text-align: left; }
+  input, textarea { outline: 0; }
+  a { color: var(--accent); text-decoration: none; }
+  code, pre, kbd { font-family: var(--mono); font-variant-ligatures: none; }
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  svg.i.s { width: 14px; height: 14px; } svg.i.xs { width: 12px; height: 12px; } svg.i.l { width: 20px; height: 20px; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--fill-2); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+  .muted { color: var(--secondary); } .faint { color: var(--tertiary); }
+
+  /* ================= the window ================= */
+  .app { height: 100%; display: grid; grid-template-columns: 236px 336px 1fr; }
+
+  /* ---------- sidebar ---------- */
+  .side { background: var(--side); border-right: 1px solid var(--separator); display: flex; flex-direction: column; min-height: 0; padding: 14px 10px 10px; }
+  .search { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border-radius: var(--r-s); background: var(--fill); color: var(--tertiary); width: 100%; }
+  .search span { flex: 1; } .search kbd { font: 11px var(--font); }
+  .new { margin-top: 10px; height: 32px; display: flex; align-items: center; justify-content: center; gap: 7px; border-radius: var(--r-s); width: 100%;
+         background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 40%, transparent);
+         transition: transform .2s var(--ease), filter .2s; }
+  .new:hover { filter: brightness(1.06); } .new:active { transform: scale(.97); }
+  .nav { position: relative; margin-top: 14px; flex: 1; overflow: auto; }
+  .nav .hl { position: absolute; left: 0; right: 0; top: 0; height: 30px; border-radius: var(--r-s); background: var(--sel-side);
+             transition: transform .38s var(--ease), height .38s var(--ease); pointer-events: none; }
+  .nav h6 { display: flex; align-items: center; font-size: 11px; font-weight: 600; color: var(--tertiary); padding: 14px 8px 5px; }
+  .nav h6 button { margin-left: auto; color: var(--tertiary); display: flex; padding: 2px; border-radius: 5px; }
+  .nav h6 button:hover { color: var(--label); background: var(--fill); }
+  .item { position: relative; display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px; border-radius: var(--r-s); width: 100%; }
+  .item:hover { background: var(--hover); }
+  .item .ic { color: var(--secondary); display: flex; }
+  .item.waits .ic { color: var(--orange); } .item.runs .ic { color: var(--accent); } .item .ic.folder { color: var(--accent); }
+  .item .lb { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--fill); color: var(--secondary);
+           font-size: 11.5px; font-weight: 600; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+  .badge.orange { background: var(--orange); color: #fff; }
+  .bump { animation: bump .45s var(--ease); }
+  @keyframes bump { 40% { transform: scale(1.25); } }
+  .live { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: live 2s ease-out infinite; }
+  @keyframes live { 0% { box-shadow: 0 0 0 0 var(--accent-soft); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
+  .modelcard { display: flex; align-items: center; gap: 9px; padding: 8px; border-radius: var(--r-m); width: 100%; min-width: 0; }
+  .modelcard:hover { background: var(--hover); }
+  .modelcard .chip { width: 28px; height: 28px; border-radius: 8px; background: var(--card); box-shadow: var(--shadow); display: grid; place-items: center; color: var(--secondary); flex: none; }
+  .modelcard .t { flex: 1; line-height: 1.25; min-width: 0; }
+  .modelcard .t b { font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .modelcard .t span { color: var(--secondary); font-size: 11.5px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: 1px; background: var(--green); flex: none; }
+  .dot.load { background: var(--accent); animation: live 1.6s ease-out infinite; } .dot.warn { background: var(--orange); } .dot.bad { background: var(--red); } .dot.off { background: var(--tertiary); }
+  .gear { color: var(--tertiary); padding: 6px; border-radius: 6px; display: flex; } .gear:hover { color: var(--label); background: var(--fill); }
+  .foot { display: flex; align-items: center; gap: 2px; }
+
+  /* ---------- task list ---------- */
+  .list { background: var(--list); border-right: 1px solid var(--separator); display: flex; flex-direction: column; min-height: 0; }
+  .list > header { padding: 18px 16px 12px; }
+  .list header .row { display: flex; align-items: center; gap: 4px; }
+  .list h1 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .round { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--secondary); transition: background-color .2s; flex: none; }
+  .round:hover { background: var(--fill); color: var(--label); }
+  .list .sub { color: var(--secondary); font-size: 12px; margin-top: 2px; display: flex; gap: 6px; align-items: center; overflow: hidden; white-space: nowrap; }
+  .banner { margin: 2px 0 6px; padding: 10px 12px; border-radius: var(--r-m); background: var(--accent-soft); font-size: 12.5px; line-height: 1.45; }
+  .banner b { font-weight: 600; } .banner .acts { margin-top: 8px; display: flex; gap: 8px; }
+  .seg { margin-top: 12px; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: relative; padding: 2px; border-radius: 8px; background: var(--fill); }
+  .seg .thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; border-radius: 6px; background: var(--card); box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+                transition: transform .35s var(--ease), width .35s var(--ease); }
+  :root.dark .seg .thumb { background: #48484c; }
+  .seg button { position: relative; padding: 3px 14px; font-size: 12px; font-weight: 500; text-align: center; color: var(--secondary); transition: color .2s; white-space: nowrap; }
+  .seg button.on { color: var(--label); }
+  .tasks { position: relative; flex: 1; overflow: auto; padding: 0 8px 24px; }
+  .tasks .hl { position: absolute; left: 8px; right: 8px; top: 0; height: 52px; border-radius: var(--r-m); background: var(--accent);
+               transition: transform .38s var(--ease), height .38s var(--ease), opacity .2s; pointer-events: none; opacity: 0; }
+  .grp { display: flex; align-items: center; gap: 6px; padding: calc(14px * var(--gap)) 8px 5px; font-size: 12px; font-weight: 600; color: var(--secondary); width: 100%; }
+  .grp .n { color: var(--tertiary); font-weight: 500; }
+  .grp .chev { margin-left: auto; color: var(--tertiary); transition: transform .3s var(--ease); display: flex; }
+  .grp.closed .chev { transform: rotate(-90deg); }
+  .grp.want { color: var(--orange); }
+  .fold { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .4s var(--ease), opacity .3s var(--ease-out); }
+  .fold > div { overflow: hidden; min-height: 0; }
+  .fold.closed { grid-template-rows: 0fr; opacity: 0; }
+  .day { padding: 8px 10px 3px; font-size: 11px; color: var(--tertiary); }
+  .task { position: relative; display: grid; grid-template-columns: 18px 1fr auto; column-gap: 9px; align-items: center; padding: calc(8px * var(--gap)) 10px;
+          border-radius: var(--r-m); width: 100%; transition: color .25s; }
+  .task:hover:not(.sel) { background: var(--hover); }
+  .task .ti { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task .ag { font-size: 11.5px; color: var(--tertiary); font-variant-numeric: tabular-nums; }
+  .task .why { grid-column: 2 / 4; font-size: 12px; color: var(--secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task .why.want { color: var(--orange); } .task .why.bad { color: var(--red); } .task .why.run { color: var(--accent); }
+  .task.sel { color: var(--on-accent); }
+  .task.sel .ag, .task.sel .why { color: rgba(255, 255, 255, .82) !important; }
+  .task.sel .st { --c: #fff; --m: var(--accent); }
+  .st { width: 16px; height: 16px; display: grid; place-items: center; --m: #fff; flex: none; }
+  .st svg { width: 16px; height: 16px; }
+  .st.waiting, .st.asked { --c: var(--orange); } .st.working { --c: var(--accent); } .st.queued { --c: var(--tertiary); }
+  .st.done { --c: var(--green); } .st.failed { --c: var(--red); } .st.reported { --c: var(--orange); } .st.review { --c: var(--purple); } .st.chat { --c: var(--tertiary); }
+  .st.working svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .empty { margin: 40px 20px; text-align: center; color: var(--secondary); font-size: 12.5px; line-height: 1.5; }
+  .empty b { display: block; color: var(--label); font-size: 14px; margin-bottom: 4px; font-weight: 600; }
+  .empty .btn { margin-top: 12px; }
+
+  /* board: a second view of the same tasks */
+  .boardwrap { flex: 1; overflow: auto; padding: 4px 10px 20px; }
+  .col { margin-bottom: 14px; }
+  .col h5 { display: flex; align-items: center; gap: 7px; padding: 6px; font-size: 12px; font-weight: 600; color: var(--secondary); }
+  .col h5 .n { color: var(--tertiary); font-weight: 500; }
+  .col h5 .d { margin-left: auto; font-weight: 400; color: var(--tertiary); font-size: 11.5px; }
+  .col.on h5 { color: var(--accent); }
+  .bcard { display: block; width: 100%; padding: 10px 12px; border-radius: var(--r-m); background: var(--card); box-shadow: var(--shadow); border: 1px solid var(--separator); margin-bottom: 6px; }
+  .bcard:hover { border-color: var(--fill-2); }
+  .bcard b { font-weight: 550; display: block; } .bcard span { font-size: 12px; color: var(--secondary); }
+  .bcard.none { box-shadow: none; background: none; border: 1px dashed var(--fill-2); color: var(--tertiary); text-align: center; font-size: 12px; }
+
+  /* ---------- the open task ---------- */
+  .work { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--window); position: relative; }
+  .work > header { padding: 16px 24px 14px; border-bottom: 1px solid var(--separator); }
+  .work h2 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .work header .row { display: flex; align-items: center; gap: 6px; }
+  .work header .where { color: var(--secondary); font-size: 12px; margin-top: 2px; }
+  .stages { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .stage { position: relative; overflow: hidden; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; border-radius: 12px;
+           font-size: 11.5px; font-weight: 550; color: var(--tertiary); background: var(--fill);
+           transition: background-color .5s var(--ease-out), color .5s var(--ease-out); }
+  .stage.done { color: var(--secondary); }
+  .stage.skip { color: var(--tertiary); text-decoration: line-through; text-decoration-color: var(--fill-2); }
+  .stage.on { color: var(--accent); background: var(--accent-soft); }
+  .stage.wait { color: var(--orange); background: var(--orange-soft); }
+  .stage.bad { color: var(--red); background: var(--red-soft); }
+  .stage.on::after { content: ""; position: absolute; inset: 0; width: 40%; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
+                     transform: translateX(-120%); animation: sheen 2.2s var(--ease-out) infinite; }
+  :root.dark .stage.on::after { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .14), transparent); }
+  @keyframes sheen { 60%, 100% { transform: translateX(260%); } }
+  .scroll { flex: 1; overflow: auto; }
+  .feed { max-width: 760px; margin: 0 auto; padding: 22px 24px 30px; }
+  .enter > * { animation: rise .45s var(--ease) both; }
+  .enter > *:nth-child(2) { animation-delay: .04s; } .enter > *:nth-child(3) { animation-delay: .08s; } .enter > *:nth-child(4) { animation-delay: .12s; }
+  .enter > *:nth-child(n+5) { animation-delay: .16s; }
+  .in { animation: rise .45s var(--ease) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+
+  .me { display: flex; justify-content: flex-end; margin: 4px 0 calc(18px * var(--gap)); }
+  .me div { max-width: 80%; padding: 9px 14px; border-radius: var(--r-xl); background: var(--fill); font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+  .ai { font-size: 14px; line-height: 1.62; margin-bottom: calc(12px * var(--gap)); }
+  .ai p + p, .ai p + ul, .ai ul + p, .ai p + pre, .ai pre + p, .ai p + h4, .ai ol + p, .ai p + ol, .ai ul + h4, .ai p + h4 { margin-top: 10px; }
+  .ai h4 { font-size: 14px; font-weight: 650; margin-top: 14px; }
+  .ai h4:first-child { margin-top: 0; }
+  .ai ul, .ai ol { padding-left: 22px; } .ai li + li { margin-top: 3px; }
+  .ai code { font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: var(--fill); }
+  .ai pre { position: relative; margin: 10px 0; padding: 12px 14px; border-radius: var(--r-m); background: var(--code); font-size: 12.5px; line-height: 1.6; overflow: auto; border: 1px solid var(--separator); }
+  .ai pre code { padding: 0; background: none; }
+  .ai pre .cp { position: absolute; right: 8px; top: 8px; opacity: 0; transition: opacity .2s; }
+  .ai pre:hover .cp { opacity: 1; }
+  .kw { color: var(--purple); } .str { color: var(--green); }
+  .meta { display: flex; align-items: center; gap: 12px; margin: -4px 0 18px; font-size: 11.5px; color: var(--tertiary); }
+  .meta button { display: flex; align-items: center; gap: 4px; color: var(--tertiary); padding: 2px 4px; border-radius: 5px; }
+  .meta button:hover { color: var(--label); background: var(--fill); }
+  .sources { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 14px; }
+  .sources a { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: var(--fill); color: var(--secondary); font-size: 12px; }
+  .sources a:hover { background: var(--fill-2); color: var(--label); }
+  .sources a i { font-style: normal; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; background: var(--card); color: var(--label); }
+
+  /* thinking */
+  .disc { margin: 4px 0 12px; border-radius: var(--r-m); background: var(--fill); overflow: hidden; }
+  .disc > summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--secondary); }
+  .disc > summary::-webkit-details-marker { display: none; }
+  .disc > summary .chev { margin-left: auto; transition: transform .3s var(--ease); display: flex; }
+  .disc[open] > summary .chev { transform: rotate(90deg); }
+  .disc .body { padding: 2px 12px 10px; font-size: 13px; line-height: 1.6; color: var(--secondary); font-style: italic; }
+  .shimmer { background: linear-gradient(90deg, var(--secondary) 20%, var(--label) 40%, var(--secondary) 60%); background-size: 200% 100%;
+             -webkit-background-clip: text; background-clip: text; color: transparent; animation: shim 1.8s linear infinite; }
+  @keyframes shim { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+  /* ---------- actions: everything the model and Meitapo do, in order, in detail ---------- */
+  .tl { margin: 2px 0 12px; }
+  .act { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 10px; padding: 3px 0 calc(7px * var(--gap)); }
+  .act::before { content: ""; position: absolute; left: 10.5px; top: 27px; bottom: -1px; width: 1px; background: var(--separator); }
+  .act:last-child::before { display: none; }
+  .act .ico { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--fill); color: var(--secondary); position: relative; z-index: 1; }
+  .act.bad .ico { background: var(--red-soft); color: var(--red); }
+  .act.wait .ico { background: var(--orange); color: #fff; }
+  .act.run .ico { background: var(--accent-soft); color: var(--accent); }
+  .act.app .ico { background: var(--purple-soft); color: var(--purple); }
+  .act.warn .ico { background: var(--orange-soft); color: var(--orange); }
+  .spin { width: 12px; height: 12px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; }
+  .al { display: flex; align-items: center; gap: 7px; min-height: 22px; font-size: 13px; min-width: 0; }
+  .al b { font-weight: 600; white-space: nowrap; }
+  .al code { font-size: 12px; padding: 1px 6px; border-radius: 5px; background: var(--fill); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .al .w { color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .al .ar { margin-left: auto; padding-left: 8px; font-size: 12px; color: var(--secondary); white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+  .act.bad .ar { color: var(--red); } .act.run .ar { color: var(--accent); } .act.wait .ar { color: var(--orange); }
+  .atext { margin-top: 2px; font-size: 12.5px; line-height: 1.5; color: var(--secondary); }
+  .aside { margin-top: 3px; font-size: 12px; color: var(--secondary); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .aside code { font-size: 11.5px; padding: 0 5px; border-radius: 4px; background: var(--fill); }
+  .aside .ok { color: var(--green); display: flex; align-items: center; gap: 4px; } .aside .no { color: var(--red); display: flex; align-items: center; gap: 4px; }
+  .ao { margin-top: 6px; padding: 8px 11px; border-radius: 8px; background: var(--code); border: 1px solid var(--separator); font: 12px/1.6 var(--mono); color: var(--secondary);
+        white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; max-height: calc(6 * 1.6em + 16px); }
+  .ao.full { max-height: none; overflow: auto; }
+  .ao .a { color: var(--green); } .ao .r { color: var(--red); } .ao .c { color: var(--label); } .ao .n { color: var(--tertiary); }
+  .ao .hit { background: color-mix(in srgb, var(--orange) 25%, transparent); color: var(--label); border-radius: 3px; }
+  .more { margin-top: 3px; font-size: 12px; color: var(--accent); padding: 2px 0; }
+  .act.wait .ab { padding: 10px 12px 12px; margin-top: -4px; border-radius: var(--r-l); background: var(--orange-soft); }
+  .act.wait .ab .ao { background: var(--card); }
+  .why-line { margin-top: 6px; font-size: 12.5px; line-height: 1.5; }
+  .why-line span { color: var(--secondary); }
+  .askrow { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+  .askrow .left { margin-right: auto; }
+  .always { margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: var(--r-m); background: var(--card); font-size: 12.5px; }
+  .always code { font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--fill); }
+  .always .sp { flex: 1; }
+  :root.brief .ao, :root.brief .more, :root.brief .act:not(.wait) .aside { display: none; }
+  .collapse { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .45s var(--ease), opacity .3s var(--ease-out); }
+  .collapse > div { overflow: hidden; min-height: 0; }
+  .collapse.gone { grid-template-rows: 0fr; opacity: 0; }
+  .plus { color: var(--green); font: 12px var(--mono); } .minus { color: var(--red); font: 12px var(--mono); }
+
+  /* plan */
+  .plan { margin: 4px 0 14px; border-radius: var(--r-m); border: 1px solid var(--separator); padding: 10px 12px; }
+  .plan h5 { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--secondary); margin-bottom: 6px; }
+  .plan h5 span { font-weight: 400; color: var(--tertiary); }
+  .pitem { display: flex; gap: 9px; align-items: center; padding: 3px 0; font-size: 13px; }
+  .pbox { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--tertiary); display: grid; place-items: center; flex: none; transition: all .35s var(--ease); }
+  .pitem.done .pbox { background: var(--green); border-color: var(--green); color: #fff; }
+  .pitem.doing .pbox { border-color: var(--accent); border-top-color: transparent; animation: spin 1s linear infinite; }
+  .pitem.done span { color: var(--secondary); text-decoration: line-through; text-decoration-color: var(--fill-2); }
+  .pitem.doing span { color: var(--accent); }
+
+  /* cards: outcomes that need room (interrupted, queued, changes, supervisor) */
+  .card { margin: 6px 0 14px; border-radius: var(--r-l); background: var(--card); box-shadow: var(--shadow); border: 1px solid var(--separator); padding: 14px 16px; }
+  .card.quiet { box-shadow: none; background: none; padding: 10px 14px; }
+  .card .h { display: flex; align-items: center; gap: 10px; }
+  .card .h .ic { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; flex: none; background: var(--fill); color: var(--secondary); }
+  .card .h .ic.ac { background: var(--accent-soft); color: var(--accent); } .card .h .ic.gr { background: var(--green-soft); color: var(--green); }
+  .card .h .ic.rd { background: var(--red-soft); color: var(--red); } .card .h .ic.pu { background: var(--purple-soft); color: var(--purple); }
+  .card .h .tt { flex: 1; min-width: 0; }
+  .card .h b { font-weight: 600; display: block; }
+  .card .h .tt > span { color: var(--secondary); font-size: 12px; }
+  .card .h .state { font-size: 12px; color: var(--secondary); display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .card .h .state.ok { color: var(--green); } .card .h .state.bad { color: var(--red); }
+  .card .acts { margin-top: 12px; display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; align-items: center; }
+
+  /* question */
+  .question { margin: 6px 0 14px; padding: 14px 16px; border-radius: var(--r-l); background: var(--orange-soft); }
+  .question b { display: flex; align-items: center; gap: 7px; font-weight: 600; color: var(--orange); font-size: 12px; }
+  .question p { margin-top: 6px; font-size: 14px; line-height: 1.5; }
+  .opts { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .opt { padding: 9px 12px; border-radius: var(--r-m); background: var(--card); box-shadow: var(--shadow); font-size: 13.5px; text-align: left; transition: transform .2s var(--ease), background-color .25s, color .25s; width: 100%; }
+  .opt:hover { background: color-mix(in srgb, var(--card) 92%, var(--accent)); } .opt:active { transform: scale(.985); }
+  .opt small { display: block; color: var(--secondary); font-size: 12px; }
+  .opt.chosen { background: var(--accent); color: var(--on-accent); } .opt.chosen small { color: rgba(255, 255, 255, .8); }
+
+  /* supervisor and diagnosis */
+  .req { display: grid; grid-template-columns: 86px 1fr; gap: 10px; padding: 5px 0; font-size: 13px; border-top: 1px solid var(--separator); }
+  .req:first-child { border-top: 0; }
+  .tag { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .tag.ok { background: var(--green-soft); color: var(--green); } .tag.part { background: var(--orange-soft); color: var(--orange); }
+  .tag.no { background: var(--red-soft); color: var(--red); } .tag.gray { background: var(--fill); color: var(--secondary); }
+  .tag.pu { background: var(--purple-soft); color: var(--purple); } .tag.ac { background: var(--accent-soft); color: var(--accent); }
+  .subh { margin-top: 12px; font-size: 11px; font-weight: 600; color: var(--tertiary); text-transform: uppercase; letter-spacing: .04em; }
+  .kv { margin-top: 8px; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 12.5px; }
+  .kv dt { color: var(--secondary); } .kv dd { min-width: 0; }
+  .runhint { margin: 0 0 14px; padding: 10px 14px; border-radius: var(--r-m); border: 1px solid var(--separator); font-size: 12.5px; color: var(--secondary); }
+  .runhint code { display: block; margin-top: 6px; color: var(--label); font-size: 12.5px; }
+
+  /* review */
+  .rv-top { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+  .ring { width: 44px; height: 44px; flex: none; }
+  .ring circle { fill: none; stroke-width: 4; } .ring .bg { stroke: var(--fill-2); }
+  .ring .fg { stroke: var(--purple); stroke-linecap: round; transform: rotate(-90deg); transform-origin: center; transition: stroke-dashoffset .6s var(--ease); }
+  .sevs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .rfile { margin-bottom: 10px; border-radius: var(--r-l); border: 1px solid var(--separator); overflow: hidden; }
+  .rfile > summary { list-style: none; display: flex; align-items: center; gap: 9px; padding: 10px 14px; font-size: 13px; }
+  .rfile > summary::-webkit-details-marker { display: none; }
+  .rfile > summary code { font-size: 12.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .rfile > summary .chev { transition: transform .3s var(--ease); display: flex; color: var(--tertiary); }
+  .rfile[open] > summary .chev { transform: rotate(90deg); }
+  .finding { padding: 12px 14px; border-top: 1px solid var(--separator); }
+  .finding .fh { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .finding .fh span:last-child { margin-left: auto; font-weight: 400; font-size: 12px; color: var(--tertiary); }
+  .finding p { margin-top: 6px; font-size: 13px; line-height: 1.55; color: var(--secondary); }
+  .finding .acts { margin-top: 8px; display: flex; gap: 8px; align-items: center; }
+
+  /* composer */
+  .composer { padding: 10px 24px 18px; }
+  .field { max-width: 760px; margin: 0 auto; border-radius: var(--r-xl); background: var(--card); box-shadow: var(--shadow); border: 1px solid var(--separator);
+           padding: 11px 12px 9px 16px; transition: box-shadow .25s var(--ease-out), border-color .25s; }
+  .field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft), var(--shadow); }
+  .field textarea { width: 100%; resize: none; border: 0; background: none; color: var(--label); font: 14px/1.5 var(--font); height: 44px; }
+  .field textarea::placeholder { color: var(--tertiary); }
+  .field textarea:disabled { cursor: not-allowed; }
+  .field .row { display: flex; align-items: center; gap: 6px; }
+  .pill { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 13px; background: var(--fill); color: var(--secondary); font-size: 12px; transition: background-color .2s, color .2s; white-space: nowrap; }
+  .pill:hover { background: var(--fill-2); }
+  .pill.on { background: var(--accent-soft); color: var(--accent); }
+  .send { margin-left: auto; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; transition: transform .2s var(--ease), opacity .2s, background-color .2s; flex: none; }
+  .send:active { transform: scale(.9); }
+  .field.empty .send:not(.stop) { opacity: .35; }
+  .send.stop { background: var(--label); color: var(--window); }
+  .queuebtn { height: 30px; padding: 0 12px; border-radius: 15px; background: var(--fill); font-size: 12px; font-weight: 550; color: var(--secondary); margin-left: auto; }
+  .queuebtn + .send { margin-left: 6px; }
+  .hint { max-width: 760px; margin: 6px auto 0; text-align: center; font-size: 11.5px; color: var(--tertiary); }
+
+  /* buttons */
+  .btn { height: 30px; padding: 0 14px; border-radius: var(--r-s); font-weight: 550; background: var(--fill); transition: transform .2s var(--ease), background-color .2s, filter .2s;
+         display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .btn:hover { background: var(--fill-2); } .btn:active { transform: scale(.96); }
+  .btn.primary { background: var(--accent); color: var(--on-accent); } .btn.primary:hover { filter: brightness(1.07); background: var(--accent); }
+  .btn.danger { color: var(--red); }
+  .btn.dangerfill { background: var(--red); color: #fff; }
+  .btn.link { background: none; color: var(--accent); padding: 0 6px; } .btn.link:hover { background: var(--accent-soft); }
+  .btn.small { height: 26px; padding: 0 10px; font-size: 12px; }
+  .btn.card-btn { background: var(--card); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+
+  /* ================= overlays ================= */
+  .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .18); opacity: 0; pointer-events: none; transition: opacity .3s var(--ease-out); z-index: 30; }
+  :root.dark .scrim { background: rgba(0, 0, 0, .45); }
+  .scrim.on { opacity: 1; pointer-events: auto; }
+  .sheet { position: fixed; left: 50%; top: 56px; width: 580px; max-height: calc(100vh - 100px); overflow: auto; margin-left: -290px; border-radius: var(--r-l); background: var(--card);
+           box-shadow: var(--shadow-l); border: 1px solid var(--separator); padding: 20px 22px 18px; z-index: 31; opacity: 0; transform: translateY(-14px) scale(.97);
+           pointer-events: none; transition: opacity .28s var(--ease-out), transform .45s var(--ease); }
+  .sheet.on { opacity: 1; transform: none; pointer-events: auto; }
+  .sheet.wide { width: 680px; margin-left: -340px; }
+  .sheet h3 { font-size: 16px; font-weight: 650; }
+  .sheet > p { margin-top: 4px; color: var(--secondary); font-size: 12.5px; line-height: 1.5; }
+  .sheet .footer { margin-top: 16px; display: flex; align-items: center; gap: 8px; }
+  .sheet .footer .sp { flex: 1; }
+  .inp { width: 100%; height: 32px; padding: 0 11px; border-radius: var(--r-s); border: 1px solid var(--separator); background: var(--list); color: var(--label); transition: box-shadow .25s, border-color .25s; }
+  textarea.inp { height: auto; padding: 9px 11px; line-height: 1.5; resize: none; }
+  .inp:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+  .inp.mono { font: 12.5px var(--mono); }
+  .inp::placeholder { color: var(--tertiary); }
+  .inp:disabled { opacity: .6; }
+  .lbl { display: block; margin: 14px 0 6px; font-size: 12px; font-weight: 600; color: var(--secondary); }
+  .lbl small { font-weight: 400; color: var(--tertiary); }
+  .popup { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--r-s); background: var(--fill); font-size: 12.5px; }
+  .popup:hover { background: var(--fill-2); }
+  .popup select { border: 0; background: none; outline: 0; appearance: none; -webkit-appearance: none; padding-right: 2px; color: var(--label); }
+  .popup select option { background: var(--card); color: var(--label); }
+  .popup > svg:last-child { color: var(--secondary); margin-left: -2px; pointer-events: none; }
+  .err { margin-top: 6px; color: var(--red); font-size: 12px; line-height: 1.45; }
+  .choice { display: grid; gap: 6px; }
+  .choice button { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--separator); width: 100%; transition: border-color .2s, background-color .2s; }
+  .choice button .rd { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--tertiary); flex: none; margin-top: 1px; transition: all .25s var(--ease); }
+  .choice button.on { border-color: var(--accent); background: var(--accent-soft); }
+  .choice button.on .rd { border: 5px solid var(--accent); }
+  .choice b { font-weight: 600; display: block; } .choice span span { color: var(--secondary); font-size: 12px; }
+
+  /* models */
+  .hw { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 12px; padding: 10px 12px; border-radius: var(--r-m); background: var(--fill); font-size: 12.5px; }
+  .hw span { display: flex; align-items: center; gap: 6px; color: var(--secondary); } .hw b { color: var(--label); font-weight: 550; }
+  .models { margin-top: 12px; display: grid; gap: 6px; }
+  .mrow { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 11px 13px; border-radius: var(--r-m); border: 1px solid var(--separator); width: 100%; transition: border-color .2s, background-color .2s; }
+  .mrow:hover { border-color: var(--fill-2); }
+  .mrow.on { border-color: var(--accent); background: var(--accent-soft); }
+  .mrow.off { opacity: .55; }
+  .mrow b { font-weight: 600; } .mrow .tags { display: flex; gap: 5px; justify-content: flex-end; }
+  .mrow .nums { grid-column: 1 / 3; display: flex; gap: 16px; font-size: 12px; color: var(--secondary); }
+  .mrow .why { grid-column: 1 / 3; font-size: 12px; color: var(--orange); }
+  .progress { height: 6px; border-radius: 3px; background: var(--fill-2); overflow: hidden; margin-top: 8px; }
+  .progress i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--accent); transition: width .9s var(--ease-out); }
+
+  /* popover and menus */
+  .popover { position: fixed; z-index: 32; width: 320px; border-radius: var(--r-l); background: var(--card); box-shadow: var(--shadow-l); border: 1px solid var(--separator);
+             padding: 14px; opacity: 0; transform: translateY(6px) scale(.98); transform-origin: bottom left; pointer-events: none; transition: opacity .2s var(--ease-out), transform .35s var(--ease); }
+  .popover.on { opacity: 1; transform: none; pointer-events: auto; }
+  .popover h4 { font-size: 14px; font-weight: 650; }
+  .popover .kv { margin-top: 10px; gap: 5px 14px; }
+  .popover .acts { margin-top: 12px; display: grid; gap: 6px; }
+  .popover .acts .btn { justify-content: center; }
+  .popover .msg { margin-top: 10px; padding: 9px 11px; border-radius: var(--r-m); font-size: 12.5px; line-height: 1.5; }
+  .popover .msg.warn { background: var(--orange-soft); } .popover .msg.bad { background: var(--red-soft); } .popover .msg.info { background: var(--accent-soft); }
+  .menu { width: 250px; padding: 5px; }
+  .menu button { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 9px; border-radius: 6px; font-size: 13px; }
+  .menu button:hover { background: var(--accent); color: var(--on-accent); }
+  .menu button.danger { color: var(--red); } .menu button.danger:hover { background: var(--red); color: #fff; }
+  .menu hr { border: 0; border-top: 1px solid var(--separator); margin: 4px 6px; }
+
+  /* palette */
+  .palette { position: fixed; left: 50%; top: 90px; width: 600px; margin-left: -300px; z-index: 31; border-radius: var(--r-l); background: var(--card); box-shadow: var(--shadow-l);
+             border: 1px solid var(--separator); overflow: hidden; opacity: 0; transform: scale(.97); pointer-events: none; transition: opacity .2s var(--ease-out), transform .35s var(--ease); }
+  .palette.on { opacity: 1; transform: none; pointer-events: auto; }
+  .palette .q { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--separator); color: var(--tertiary); }
+  .palette .q input { flex: 1; border: 0; background: none; font-size: 16px; color: var(--label); }
+  .palette .res { max-height: 380px; overflow: auto; padding: 6px; }
+  .palette h6 { font-size: 11px; font-weight: 600; color: var(--tertiary); padding: 8px 10px 4px; }
+  .palette .r { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 8px; }
+  .palette .r .sub { margin-left: auto; font-size: 12px; color: var(--tertiary); }
+  .palette .r.on { background: var(--accent); color: var(--on-accent); } .palette .r.on .sub { color: rgba(255, 255, 255, .8); }
+  .palette .r.on .st { --c: #fff; --m: var(--accent); }
+
+  /* toast */
+  .toast { position: fixed; left: 50%; top: 16px; z-index: 40; display: flex; align-items: center; gap: 10px; padding: 9px 12px 9px 14px; border-radius: 20px; max-width: 560px;
+           background: var(--card); box-shadow: var(--shadow-l); border: 1px solid var(--separator); font-size: 13px; opacity: 0; transform: translate(-50%, -12px); pointer-events: none;
+           visibility: hidden; transition: opacity .25s var(--ease-out), transform .45s var(--ease), visibility 0s .45s; }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; visibility: visible; transition-delay: 0s; }
+  .toast .ic { display: flex; color: var(--green); } .toast.bad .ic { color: var(--red); }
+
+  /* ================= settings ================= */
+  .settings { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-columns: 236px 1fr; background: var(--window);
+              opacity: 0; transform: scale(.985); pointer-events: none; transition: opacity .25s var(--ease-out), transform .4s var(--ease); }
+  .settings.on { opacity: 1; transform: none; pointer-events: auto; }
+  .settings .side { padding-top: 12px; }
+  .back { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; margin-bottom: 8px; border-radius: var(--r-s); color: var(--secondary); width: 100%; }
+  .back:hover { background: var(--hover); color: var(--label); }
+  .sicon { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #fff; flex: none; }
+  .sicon svg.i { width: 13px; height: 13px; stroke-width: 2.2; }
+  .settings .pane { overflow: auto; position: relative; }
+  .settings .inner { max-width: 680px; margin: 0 auto; padding: 28px 32px 90px; }
+  .settings h2 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
+  .settings .intro { margin-top: 4px; color: var(--secondary); font-size: 13px; line-height: 1.5; }
+  .group { margin-top: 22px; }
+  .group > h5 { font-size: 12px; font-weight: 600; color: var(--secondary); padding: 0 4px 6px; }
+  .group > p { font-size: 12px; color: var(--tertiary); padding: 6px 4px 0; line-height: 1.5; }
+  .rows { border-radius: var(--r-l); background: var(--card); border: 1px solid var(--separator); box-shadow: 0 1px 2px rgba(0, 0, 0, .03); }
+  .srow { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 9px 14px; border-top: 1px solid var(--separator); }
+  .srow:first-child { border-top: 0; }
+  .srow .tx { flex: 1; min-width: 0; }
+  .srow .tx b { font-weight: 500; display: flex; align-items: center; gap: 6px; } .srow .tx span.d { display: block; font-size: 12px; color: var(--secondary); margin-top: 1px; line-height: 1.45; }
+  .chg { font-size: 10.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 8px; display: none; }
+  .chg.on { display: inline; }
+  .srow.block { display: block; }
+  .switch { width: 38px; height: 22px; border-radius: 11px; background: var(--fill-2); position: relative; flex: none; transition: background-color .3s var(--ease-out); }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+                   transition: transform .35s var(--ease); }
+  .switch.on { background: var(--green); } .switch.on::after { transform: translateX(16px); }
+  .swatches { display: flex; gap: 10px; }
+  .sw { width: 22px; height: 22px; border-radius: 50%; position: relative; transition: transform .2s var(--ease); }
+  .sw:hover { transform: scale(1.1); }
+  .sw.on::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--sw); }
+  .themes { display: flex; gap: 14px; }
+  .theme { display: grid; gap: 6px; justify-items: center; font-size: 12px; color: var(--secondary); }
+  .theme .pv { width: 84px; height: 54px; border-radius: 9px; border: 1px solid var(--separator); overflow: hidden; display: grid; grid-template-columns: 26px 1fr; transition: box-shadow .25s; }
+  .theme.on .pv { box-shadow: 0 0 0 3px var(--accent); }
+  .theme.on { color: var(--label); font-weight: 550; }
+  .pv .a { background: #ececf0; } .pv .b { background: #fff; padding: 8px 6px; } .pv .b i { display: block; height: 5px; border-radius: 3px; background: #d9d9de; margin-bottom: 5px; }
+  .pv.dk .a { background: #151517; } .pv.dk .b { background: #232326; } .pv.dk .b i { background: #3a3a3e; }
+  .pv.sy .a { background: linear-gradient(90deg, #ececf0 50%, #151517 50%); } .pv.sy .b { background: linear-gradient(90deg, #fff 50%, #232326 50%); }
+  .slider { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--secondary); }
+  .slider input { width: 140px; accent-color: var(--accent); }
+  .lrow { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--separator); font-size: 13px; }
+  .lrow:first-child { border-top: 0; }
+  .lrow .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .x { color: var(--tertiary); padding: 4px; border-radius: 5px; display: flex; } .x:hover { color: var(--red); background: var(--red-soft); }
+  .addrow { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--separator); align-items: center; }
+  .addrow .inp { flex: 1; }
+  .server { padding: 12px 14px; border-top: 1px solid var(--separator); }
+  .server:first-child { border-top: 0; }
+  .server .sh { display: flex; align-items: center; gap: 10px; }
+  .server .sh b { font-weight: 600; } .server .sh code { font-size: 11.5px; color: var(--tertiary); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .server .sl { margin-top: 6px; font-size: 12px; color: var(--secondary); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .server pre { margin-top: 8px; padding: 8px 10px; border-radius: var(--r-s); background: var(--red-soft); color: var(--red); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; }
+  .chipx { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 11px; background: var(--fill); font-size: 11.5px; }
+  .chipx:hover { background: var(--red-soft); color: var(--red); }
+  .rulechip { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 11.5px; font-weight: 600; }
+  .rulechip.allow { background: var(--green-soft); color: var(--green); } .rulechip.deny { background: var(--red-soft); color: var(--red); }
+  .scopes { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--fill); }
+  .scopes button { padding: 3px 9px; border-radius: 6px; font-size: 12px; color: var(--secondary); transition: background-color .2s, color .2s; }
+  .scopes button.on { background: var(--card); color: var(--label); box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
+  .restartbar { position: fixed; left: calc(50% + 118px); bottom: 20px; width: 600px; margin-left: -300px; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 16px; z-index: 21;
+                border-radius: var(--r-l); background: var(--card); box-shadow: var(--shadow-l); border: 1px solid var(--separator); font-size: 13px;
+                opacity: 0; transform: translateY(10px); pointer-events: none; transition: opacity .25s var(--ease-out), transform .4s var(--ease); }
+  .restartbar.on { opacity: 1; transform: none; pointer-events: auto; }
+  .restartbar span { flex: 1; }
+  .tbl { width: 100%; font-size: 12.5px; border-collapse: collapse; }
+  .tbl td { padding: 7px 14px; border-top: 1px solid var(--separator); } .tbl tr:first-child td { border-top: 0; } .tbl td:first-child { color: var(--secondary); width: 36%; }
+
+  /* ================= first run ================= */
+  .onboard { position: fixed; inset: 0; z-index: 50; background: var(--window); display: grid; place-items: center; opacity: 0; pointer-events: none; transition: opacity .5s var(--ease-out); overflow: auto; }
+  .onboard.on { opacity: 1; pointer-events: auto; }
+  .onboard .box { width: 620px; padding: 30px 0; }
+  .onboard .logo { width: 56px; height: 56px; border-radius: 14px; background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 50%, var(--purple))); display: grid; place-items: center; color: #fff;
+                   box-shadow: 0 10px 30px color-mix(in srgb, var(--accent) 35%, transparent); }
+  .onboard h1 { margin-top: 18px; font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .onboard .lead { margin-top: 6px; color: var(--secondary); font-size: 14px; line-height: 1.5; }
+  .onboard .phase { margin-top: 20px; }
+  .onboard .phase small { display: flex; justify-content: space-between; gap: 20px; color: var(--secondary); font-size: 12.5px; margin-top: 8px; line-height: 1.45; }
+  .onboard .detect { margin-top: 18px; display: flex; align-items: center; gap: 10px; color: var(--secondary); }
+
+  /* the mockup's own menu (not part of the design) */
+  .scenes { position: fixed; left: 252px; bottom: 14px; z-index: 60; }
+  .scenes > button { height: 28px; padding: 0 12px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow); border: 1px solid var(--separator); font-size: 12px; color: var(--secondary); }
+  .scenes .popover { bottom: 38px; left: 0; position: absolute; transform-origin: bottom left; width: 270px; }
+
+  :root.still *, :root.still *::before, :root.still *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-folderplus" viewBox="0 0 24 24"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+  <symbol id="i-fileplus" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/></symbol>
+  <symbol id="i-filepen" viewBox="0 0 24 24"><path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/></symbol>
+  <symbol id="i-filetext" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 24 24"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 24 24"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M3 5a2 2 0 0 0 2 2h3"/><path d="M3 3v13a2 2 0 0 0 2 2h3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-compress" viewBox="0 0 24 24"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></symbol>
+</svg>
+
+<!-- ======================= the window ======================= -->
+<div class="app" id="app">
+  <nav class="side">
+    <button class="search" onclick="openPalette()"><svg class="i"><use href="#i-search"/></svg><span>Пошук</span><kbd>Ctrl K</kbd></button>
+    <button class="new" onclick="openNewTask()"><svg class="i"><use href="#i-plus"/></svg>Нова задача</button>
+    <div class="nav" id="nav"></div>
+    <div class="foot">
+      <button class="modelcard" id="modelcard" onclick="toggleModelPop(event)"></button>
+      <button class="gear" title="Налаштування (Ctrl ,)" onclick="openSettings()"><svg class="i"><use href="#i-gear"/></svg></button>
+    </div>
+  </nav>
+  <section class="list" id="list"></section>
+  <section class="work" id="work"></section>
+</div>
+
+<!-- ======================= settings ======================= -->
+<div class="settings" id="settings">
+  <nav class="side">
+    <button class="back" onclick="closeSettings()"><svg class="i"><use href="#i-left"/></svg>Назад до задач</button>
+    <div class="search" style="cursor:text"><svg class="i"><use href="#i-search"/></svg><input id="sfind" placeholder="Знайти налаштування" style="flex:1;border:0;background:none;min-width:0" oninput="filterSettings(this.value)"></div>
+    <div class="nav" id="snav"></div>
+  </nav>
+  <div class="pane" id="spane"></div>
+  <div class="restartbar" id="restartbar"><span>Нова швидкість застосується після перезапуску моделі (~20 с).</span><button class="btn small" onclick="this.parentElement.classList.remove('on')">Пізніше</button><button class="btn small primary" onclick="this.parentElement.classList.remove('on');closeSettings();scene('loading')">Перезапустити зараз</button></div>
+</div>
+
+<!-- ======================= overlays ======================= -->
+<div class="scrim" id="scrim" onclick="closeOverlays()"></div>
+<div class="sheet" id="sheet" role="dialog"></div>
+<div class="palette" id="palette" role="dialog">
+  <div class="q"><svg class="i l"><use href="#i-search"/></svg><input id="pq" placeholder="Задачі, проєкти, дії…" oninput="renderPalette()" onkeydown="paletteKey(event)"></div>
+  <div class="res" id="pres"></div>
+</div>
+<div class="popover" id="modelpop"></div>
+<div class="popover menu" id="menu"></div>
+<div class="toast" id="toast"><span class="ic" id="toastic"></span><span id="toasttext"></span><button class="btn link small" id="toastact"></button></div>
+<div class="onboard" id="onboard"></div>
+
+<div class="scenes">
+  <button onclick="event.stopPropagation();document.getElementById('scenepop').classList.toggle('on')">Сцени макета</button>
+  <div class="popover menu" id="scenepop">
+    <button onclick="scene('pipeline')"><svg class="i"><use href="#i-play"/></svg>Задача наживо, від дозволу до кінця</button>
+    <button onclick="startReview(true)"><svg class="i"><use href="#i-compare"/></svg>Рев'ю наживо</button>
+    <button onclick="scene('first')"><svg class="i"><use href="#i-sparkle"/></svg>Перший запуск</button>
+    <hr>
+    <button onclick="scene('loading')"><svg class="i"><use href="#i-download"/></svg>Модель завантажується</button>
+    <button onclick="scene('substitute')"><svg class="i"><use href="#i-alert"/></svg>Модель не вміщується: заміна</button>
+    <button onclick="scene('error')"><svg class="i"><use href="#i-x"/></svg>Модель зупинилась</button>
+    <button onclick="scene('ready')"><svg class="i"><use href="#i-check"/></svg>Модель готова</button>
+    <hr>
+    <button onclick="scene('refusal')"><svg class="i"><use href="#i-info"/></svg>Відмова з поясненням</button>
+  </div>
+</div>
+
+<script>
+/* =====================================================================
+   Sample data. Everything is invented; it shows each kind of content.
+   ===================================================================== */
+const I = (id, cls = "") => `<svg class="i ${cls}"><use href="#i-${id}"/></svg>`;
+const GLYPH = {
+  waiting: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--c)"/><path d="M8 4.5v4.2" stroke="var(--m)" stroke-width="1.7" stroke-linecap="round"/><circle cx="8" cy="11.2" r=".95" fill="var(--m)"/></svg>',
+  asked: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--c)"/><path d="M6.2 6.3a1.9 1.9 0 0 1 3.6.6c0 1.2-1.8 1.5-1.8 2.4" fill="none" stroke="var(--m)" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="var(--m)"/></svg>',
+  working: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="var(--c)" stroke-opacity=".25" stroke-width="1.8"/><path d="M8 1.8a6.2 6.2 0 0 1 6.2 6.2" fill="none" stroke="var(--c)" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  queued: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="var(--c)" stroke-width="1.4"/></svg>',
+  done: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--c)"/><path d="m5 8.2 2 2 4-4.2" fill="none" stroke="var(--m)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  failed: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--c)"/><path d="m5.6 5.6 4.8 4.8m0-4.8-4.8 4.8" stroke="var(--m)" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  reported: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--c)"/><path d="M5 8h6" stroke="var(--m)" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  review: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--c)"/><circle cx="7.4" cy="7.4" r="2.3" fill="none" stroke="var(--m)" stroke-width="1.4"/><path d="m9.1 9.1 2 2" stroke="var(--m)" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  chat: '<svg viewBox="0 0 16 16"><path d="M13.5 9.5a1.2 1.2 0 0 1-1.2 1.2H5.5L3 13.2V3.7a1.2 1.2 0 0 1 1.2-1.2h8.1a1.2 1.2 0 0 1 1.2 1.2z" fill="none" stroke="var(--c)" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+};
+const STAGES = ["Черга", "Виконання", "Перевірка", "Нагляд", "Готово"];
+const STAGE_HINT = [
+  "По одній задачі за раз.",
+  "Модель читає, пише й запускає; кожен запис, команду й запит в інтернет ви схвалюєте.",
+  "Meitapo сам запускає зроблене в копії проєкту і, якщо воно падає, виправляє. Без моделі.",
+  "Свіжий погляд на зміни: що не зроблено, баги, неправдиві твердження.",
+  "Відповідь, звіт або питання до вас; зміни можна скасувати.",
+];
+
+const projects = [
+  { id: "shop", name: "shop-api", folder: "~/projects/shop-api", agents: true },
+  { id: "thesis", name: "диплом-бекенд", folder: "~/Документи/диплом/backend", agents: false },
+  { id: "landing", name: "landing", folder: "~/projects/landing", agents: true },
+];
+
+/* st: waiting | asked | working | queued | done | failed | reported | review | chat
+   stage: index in STAGES; skip: stages a task did not need; kind: code | plain | review */
+let tasks = [
+  { id: "t1", p: "shop", st: "waiting", kind: "code", title: "Розбити бекенд на маршрути й контролери", why: "Дозвольте записати server/routes/books.js", ag: "2 хв", stage: 1, feed: "split" },
+  { id: "t2", p: "shop", st: "asked", kind: "code", title: "Підключити базу даних", why: "Питання: яку базу взяти?", ag: "40 хв", stage: 4, feed: "question" },
+  { id: "t3", p: "shop", st: "queued", kind: "code", title: "Експорт книг у CSV", why: "", ag: "", stage: 0, feed: "queued", pos: 1 },
+  { id: "t4", p: "shop", st: "queued", kind: "code", title: "Оновити README під нову структуру", why: "", ag: "", stage: 0, feed: "queued", pos: 2 },
+  { id: "t5", p: "shop", st: "done", kind: "code", title: "Модель книги й міграції", why: "Готово · 3 файли змінено", ag: "11:20", day: "Сьогодні", stage: 4, feed: "migrations" },
+  { id: "t6", p: "shop", st: "done", kind: "code", title: "Авторизація через JWT", why: "Наглядач прийняв з другого кола", ag: "10:05", day: "Сьогодні", stage: 4, feed: "jwt" },
+  { id: "t7", p: "shop", st: "reported", kind: "code", title: "Docker Compose для бази", why: "Перевірка не пройшла · звіт", ag: "09:12", day: "Сьогодні", stage: 2, feed: "docker" },
+  { id: "t8", p: "shop", st: "review", kind: "review", title: "Рев'ю змін · feature/auth", why: "7 зауважень · 2 помилки", ag: "18:40", day: "Учора", stage: 4, feed: "review" },
+  { id: "t9", p: "shop", st: "failed", kind: "code", title: "Підняти сервер через uvicorn", why: "Перервано: застосунок закрили", ag: "17:55", day: "Учора", stage: 1, feed: "interrupted" },
+  { id: "t10", p: "shop", st: "done", kind: "code", title: "Issue про пагінацію в GitHub", why: "Через MCP · github", ag: "16:30", day: "Учора", stage: 4, skip: [2, 3], feed: "mcp" },
+  { id: "t11", p: "shop", st: "done", kind: "code", title: "Каркас проєкту на Express", why: "", ag: "3 груд.", day: "Раніше", stage: 4, feed: "plainDone" },
+  { id: "d1", p: "thesis", st: "done", kind: "code", title: "Порахувати рядки в даних опитування", why: "Відкрито теку один раз", ag: "12:02", day: "Сьогодні", stage: 4, skip: [2, 3], feed: "access" },
+  { id: "d2", p: "thesis", st: "done", kind: "code", title: "Схема бази для розкладу", why: "Не перевірено: нема чим запустити", ag: "2 груд.", day: "Раніше", stage: 4, skip: [2], feed: "unchecked" },
+  { id: "l1", p: "landing", st: "done", kind: "code", title: "Адаптивне меню для телефонів", why: "", ag: "1 груд.", day: "Раніше", stage: 4, feed: "plainDone" },
+  { id: "c1", p: null, st: "chat", kind: "plain", title: "Як працює нейромережа", why: "", ag: "13:10", day: "Сьогодні", stage: 4, skip: [2, 3], feed: "neural" },
+  { id: "c2", p: null, st: "chat", kind: "plain", title: "Ціни на SSD 1 ТБ", why: "Пошук в інтернеті · 2 джерела", ag: "12:40", day: "Сьогодні", stage: 4, skip: [2, 3], feed: "web" },
+  { id: "c3", p: null, st: "chat", kind: "plain", title: "Порахуй слова в тексті", why: "", ag: "18:02", day: "Учора", stage: 4, skip: [3], feed: "pushed" },
+  { id: "c4", p: null, st: "chat", kind: "plain", title: "План підготовки до іспиту", why: "Відповідь обрізано · продовжено", ag: "1 груд.", day: "Раніше", stage: 4, skip: [2, 3], feed: "exam" },
+];
+
+const state = {
+  nav: "shop", sel: "t1", view: "list", doneOpen: true,
+  model: "ready",             // ready | loading | substitute | error
+  thinking: true, allowAll: false, review: null,
+  settings: { sec: "models", theme: "system", accent: "blue", density: "normal", size: 13, speed: "balanced", thinking: true, detail: "full" },
+  rules: [{ p: "pytest *", e: "allow", f: "" }, { p: "npm test *", e: "allow", f: "~/projects/shop-api" }, { p: "npx knex *", e: "allow", f: "~/projects/shop-api" }, { p: "git push *", e: "deny", f: "" }],
+  folders: [{ f: "~/projects/shop-api", a: "read" }, { f: "~/Документи/диплом", a: "read" }],
+  servers: [
+    { n: "github", cmd: "npx -y @modelcontextprotocol/server-github", st: "ready", tools: 26, offered: 26, env: ["GITHUB_TOKEN"], allowed: ["create_issue"] },
+    { n: "postgres", cmd: "uvx mcp-server-postgres postgresql://localhost/shop", st: "error", err: "Сервер не працює (код виходу 1). Що він написав:", said: "connection refused: localhost:5432", tools: 0, offered: 0, env: [], allowed: [] },
+  ],
+  braveKey: false,
+  timers: [],
+};
+const project = (id) => projects.find((p) => p.id === id);
+const task = (id) => tasks.find((t) => t.id === id);
+const isWaiting = (t) => t.st === "waiting" || t.st === "asked";
+const isFinished = (t) => ["done", "failed", "reported", "review", "chat"].includes(t.st);
+const active = () => tasks.find((t) => t.st === "waiting" || t.st === "working");
+const later = (ms, fn) => state.timers.push(setTimeout(fn, ms));
+
+/* =====================================================================
+   Sidebar
+   ===================================================================== */
+function renderNav() {
+  const waits = tasks.filter(isWaiting).length;
+  const runs = !!active();
+  const count = (pid) => tasks.filter((t) => t.p === pid && !isFinished(t)).length;
+  let h = `<div class="hl" id="navhl"></div>
+    <button class="item waits" data-nav="waits"><span class="ic">${I("bell")}</span><span class="lb">Чекають на вас</span>${waits ? `<span class="badge orange" id="waitcount">${waits}</span>` : ""}</button>
+    <button class="item runs" data-nav="runs"><span class="ic">${I("activity")}</span><span class="lb">Працює зараз</span>${runs ? '<span class="live"></span>' : ""}</button>
+    <h6>Проєкти<button title="Новий проєкт" onclick="event.stopPropagation(); openNewProject()">${I("plus", "s")}</button></h6>`;
+  for (const p of projects) {
+    const n = count(p.id);
+    h += `<button class="item" data-nav="${p.id}"><span class="ic folder">${I("folder")}</span><span class="lb">${p.name}</span>${n ? `<span class="badge">${n}</span>` : ""}</button>`;
+  }
+  h += `<button class="item" data-nav="loose"><span class="ic">${I("inbox")}</span><span class="lb">Без проєкту</span></button>`;
+  const nav = document.getElementById("nav");
+  nav.innerHTML = h;
+  nav.querySelectorAll("[data-nav]").forEach((b) => b.onclick = () => go(b.dataset.nav));
+  moveNavHl(true);
+}
+function moveNavHl(instant) { place(document.getElementById("navhl"), document.querySelector(`#nav [data-nav="${state.nav}"]`), instant); }
+function go(nav, sel) {
+  state.nav = nav;
+  const of = listTasks();
+  state.sel = sel || (of.find((t) => t.id === state.sel) ? state.sel : (of[0] && of[0].id) || null);
+  state.view = "list";
+  moveNavHl();
+  renderList(); renderWork(true);
+}
+function renderModelCard() {
+  const m = {
+    ready: '<i class="dot"></i>готова · 18 ток/с',
+    loading: '<i class="dot load"></i>завантажується в пам\'ять…',
+    substitute: '<i class="dot warn"></i>працює заміна: Qwen3 8B',
+    error: '<i class="dot bad"></i>зупинилась',
+  }[state.model];
+  document.getElementById("modelcard").innerHTML = `<span class="chip">${I("cpu")}</span><span class="t"><b>Gemma 4 12B</b><span>${m}</span></span>`;
+}
+
+/* =====================================================================
+   The list of tasks (and the board)
+   ===================================================================== */
+function listTasks() {
+  if (state.nav === "waits") return tasks.filter(isWaiting);
+  if (state.nav === "runs") return tasks.filter((t) => t.st === "working" || t.st === "waiting");
+  if (state.nav === "loose") return tasks.filter((t) => t.p === null);
+  return tasks.filter((t) => t.p === state.nav);
+}
+const GROUPS = [
+  ["wait", "Чекають на вас", (t) => isWaiting(t)],
+  ["work", "Працює", (t) => t.st === "working"],
+  ["queue", "У черзі", (t) => t.st === "queued"],
+  ["done", "Готово", isFinished],
+];
+function whyClass(t) { return isWaiting(t) ? "want" : t.st === "failed" ? "bad" : t.st === "working" ? "run" : ""; }
+function row(t, showProject) {
+  const sub = showProject ? (project(t.p) ? project(t.p).name : "Без проєкту") + (t.why ? " · " + t.why : "") : t.why;
+  return `<button class="task${t.id === state.sel ? " sel" : ""}" data-id="${t.id}"><span class="st ${t.st}">${GLYPH[t.st]}</span><span class="ti">${t.title}</span><span class="ag">${t.ag || ""}</span>${sub ? `<span class="why ${whyClass(t)}">${sub}</span>` : ""}</button>`;
+}
+function renderList() {
+  const el = document.getElementById("list");
+  const p = project(state.nav);
+  const of = listTasks();
+  const title = p ? p.name : { waits: "Чекають на вас", runs: "Працює зараз", loose: "Без проєкту" }[state.nav];
+  let head = `<header><div class="row"><h1>${title}</h1>
+      <button class="round" title="Нова задача тут (Ctrl N)" onclick="openNewTask()">${I("plus")}</button>
+      ${p ? `<button class="round" title="Проєкт: рев'ю, AGENTS.md, перейменувати…" onclick="openProjectMenu(event)">${I("more")}</button>` : ""}</div>`;
+  if (p) head += `<div class="sub"><span>${p.folder}</span>${p.agents ? `<span class="faint" title="Модель отримує інструкції проєкту з цього файлу">· AGENTS.md</span>` : ""}</div>
+      <div class="seg" id="seg"><span class="thumb"></span><button data-v="list" class="${state.view === "list" ? "on" : ""}">Список</button><button data-v="board" class="${state.view === "board" ? "on" : ""}">Дошка</button></div>`;
+  else head += `<div class="sub">${{ loose: "Розмови й задачі поза проєктами", waits: "Дозволи, питання й рішення з усіх проєктів", runs: "Одна задача за раз · далі черга" }[state.nav]}</div>`;
+  head += `</header>`;
+  const banner = p && !p.agents ? `<div class="banner"><b>Немає AGENTS.md.</b> Модель перегляне файли проєкту й запише, як його зібрати, перевірити й яких правил дотримуватись. Ви побачите кожен крок і схвалите запис.<div class="acts"><button class="btn primary small" onclick="composeAgents()">Скласти AGENTS.md</button></div></div>` : "";
+  if (state.view === "board" && p) {
+    el.innerHTML = head + `<div class="boardwrap">${banner}${renderBoard(of)}</div>`;
+  } else if (!of.length) {
+    const empty = {
+      waits: ["Нічого не чекає", "Тут з'являться дозволи й питання від моделі."],
+      runs: ["Модель вільна", "Нова задача почнеться одразу."],
+    }[state.nav] || ["Ще немає задач", "Опишіть, що зробити, — модель працюватиме в теці проєкту."];
+    el.innerHTML = head + `<div class="tasks">${banner}<div class="empty"><b>${empty[0]}</b>${empty[1]}<br><button class="btn primary" onclick="openNewTask()">${I("plus", "s")}Нова задача</button></div></div>`;
+  } else {
+    const cross = !p && state.nav !== "loose";
+    let h = '<div class="hl" id="taskhl"></div>' + banner;
+    for (const [key, name, test] of GROUPS) {
+      const g = of.filter(test);
+      if (!g.length) continue;
+      if (key === "done") {
+        h += `<button class="grp${state.doneOpen ? "" : " closed"}" id="donehead">${name} <span class="n">${g.length}</span><span class="chev">${I("down", "xs")}</span></button>`;
+        let day = "", inner = "";
+        for (const t of g) { if (t.day !== day) { day = t.day; inner += `<div class="day">${day}</div>`; } inner += row(t, cross); }
+        h += `<div class="fold${state.doneOpen ? "" : " closed"}" id="donefold"><div>${inner}</div></div>`;
+      } else {
+        h += `<div class="grp${key === "wait" ? " want" : ""}">${name} <span class="n">${g.length}</span></div>` + g.map((t) => row(t, cross)).join("");
+      }
+    }
+    el.innerHTML = head + `<div class="tasks" id="tasks">${h}</div>`;
+  }
+  el.querySelectorAll(".task").forEach((b) => b.onclick = () => select(b.dataset.id));
+  el.querySelectorAll(".bcard[data-id]").forEach((b) => b.onclick = () => { state.view = "list"; renderList(); select(b.dataset.id, true); });
+  const dh = document.getElementById("donehead");
+  if (dh) dh.onclick = () => {
+    state.doneOpen = !state.doneOpen;
+    dh.classList.toggle("closed", !state.doneOpen);
+    document.getElementById("donefold").classList.toggle("closed", !state.doneOpen);
+    setTimeout(moveTaskHl, 420);
+  };
+  const seg = document.getElementById("seg");
+  if (seg) { segThumb(seg, true); seg.querySelectorAll("button").forEach((b) => b.onclick = () => { if (b.classList.contains("on")) return; segPick(b); state.view = b.dataset.v; setTimeout(renderList, 260); }); }
+  moveTaskHl(true);
+}
+function renderBoard(of) {
+  const busy = (t) => t.st === "working" || t.st === "waiting";
+  const cols = [
+    ["Черга", "по одній за раз", (t) => t.st === "queued"],
+    ["Виконання", "модель з інструментами", (t) => busy(t) && t.stage === 1],
+    ["Перевірка", "запуск · без моделі", (t) => busy(t) && t.stage === 2],
+    ["Нагляд", "свіжий погляд", (t) => busy(t) && t.stage === 3],
+    ["Готово", "відповідь · звіт · питання", (t) => !["queued", "working", "waiting"].includes(t.st)],
+  ];
+  return cols.map(([n, d, test], i) => {
+    const g = of.filter(test);
+    const shown = i === 4 ? g.slice(0, 3) : g;
+    const cards = shown.map((t) => `<button class="bcard" data-id="${t.id}"><b>${t.title}</b><span>${t.why || (t.st === "queued" ? "№" + t.pos + " у черзі" : "")}</span></button>`).join("")
+      + (i === 4 && g.length > 3 ? `<button class="bcard none" onclick="state.view='list';renderList()">ще ${g.length - 3} у списку</button>` : "")
+      + (!g.length ? `<div class="bcard none">порожньо</div>` : "");
+    return `<div class="col${g.some(busy) ? " on" : ""}"><h5>${n} <span class="n">${g.length}</span><span class="d">${d}</span></h5>${cards}</div>`;
+  }).join("");
+}
+function segThumb(seg, instant) {
+  const on = seg.querySelector("button.on"), th = seg.querySelector(".thumb");
+  if (!on || !th) return;
+  if (instant) th.style.transition = "none";
+  th.style.width = on.offsetWidth + "px"; th.style.transform = `translateX(${on.offsetLeft - 2}px)`;
+  if (instant) { th.offsetHeight; th.style.transition = ""; }
+}
+function segPick(b) { const seg = b.closest(".seg, .scopes"); seg.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); if (seg.classList.contains("seg")) segThumb(seg); }
+function place(hl, el, instant) {
+  if (!hl) return;
+  if (!el) { hl.style.opacity = 0; return; }
+  if (instant) hl.style.transition = "none";
+  hl.style.opacity = 1;
+  hl.style.transform = `translateY(${el.offsetTop}px)`;
+  hl.style.height = el.offsetHeight + "px";
+  if (instant) { hl.offsetHeight; hl.style.transition = ""; }
+}
+function moveTaskHl(instant) {
+  const el = document.querySelector(`#tasks .task[data-id="${state.sel}"]`);
+  const shown = el && !el.closest(".fold.closed");
+  place(document.getElementById("taskhl"), shown ? el : null, instant);
+}
+function select(id, instant) {
+  if (id === state.sel && !instant) return;
+  state.sel = id;
+  document.querySelectorAll("#tasks .task").forEach((b) => b.classList.toggle("sel", b.dataset.id === id));
+  moveTaskHl(instant);
+  renderWork(true);
+}
+function setWhy(id, text) {
+  // Live: the row tells what the model is doing right now.
+  const t = task(id); t.why = text;
+  const el = document.querySelector(`#tasks .task[data-id="${id}"] .why`);
+  if (el) el.textContent = text;
+}
+
+/* =====================================================================
+   The open task
+   ===================================================================== */
+function stagesHtml(t) {
+  if (t.kind === "review") return `<div class="stages"><span class="stage ${state.review ? "on" : "done"}">${state.review ? "Рев'ю коду · триває" : I("check", "xs") + "Рев'ю коду · завершено"}</span></div>`;
+  const skip = t.skip || [];
+  return `<div class="stages">` + STAGES.map((s, i) => {
+    let c = "";
+    if (skip.includes(i)) c = "skip";
+    else if (t.st === "queued") c = i === 0 ? "on" : "";
+    else if ((t.st === "failed" || t.st === "reported") && i === t.stage) c = "bad";
+    else if (t.st === "waiting" && i === t.stage) c = "wait";
+    else if (t.st === "working" && i === t.stage) c = "on";
+    else if (i < t.stage || (t.stage === 4 && !["failed", "reported"].includes(t.st))) c = "done";
+    const label = c === "bad" ? s + (t.st === "failed" ? " · перервано" : " · не пройшла") : c === "wait" ? s + " · чекає на вас" : s;
+    const tip = skip.includes(i) ? (i === 2 ? "Не знадобилась: нема коду, який можна запустити." : "Не знадобився: задача не змінювала файли.") : STAGE_HINT[i];
+    return `<span class="stage ${c}" title="${tip}">${c === "done" ? I("check", "xs") : ""}${label}</span>`;
+  }).join("") + `</div>`;
+}
+function renderWork(animate) {
+  const el = document.getElementById("work");
+  const t = task(state.sel);
+  if (!t) {
+    el.innerHTML = `<div class="scroll"><div class="feed"><div class="empty" style="margin-top:120px"><b>Чим допомогти?</b>Усе працює на цьому комп'ютері: ваші повідомлення нікуди не надсилаються.</div></div></div>` + composerHtml(null);
+    return;
+  }
+  const p = project(t.p);
+  el.innerHTML = `<header><div class="row"><h2 title="${t.title}">${t.title}</h2>
+      <button class="round" title="Перейменувати" onclick="renameTask()">${I("pencil", "s")}</button>
+      <button class="round" title="Ще" onclick="openTaskMenu(event)">${I("more")}</button></div>
+      <div class="where">${p ? p.name + " · " + p.folder : "Без проєкту"}</div>
+      ${stagesHtml(t)}</header>
+    <div class="scroll" id="scroll"><div class="feed" id="feed">${FEEDS[t.feed](t)}</div></div>
+    ${t.kind === "review" ? "" : composerHtml(t)}`;
+  wireFeed();
+  if (animate) {
+    const feed = document.getElementById("feed");
+    feed.classList.add("enter");
+    setTimeout(() => feed.classList.remove("enter"), 700);  // no animated layers stay behind (WebKitGTK)
+  }
+}
+function composerHtml(t) {
+  const off = state.model === "loading" || state.model === "error";
+  const ph = state.model === "loading" ? "Модель завантажується… Можна писати: задача почнеться, щойно вона буде готова" : state.model === "error" ? "Модель не запущена: спершу перезапустіть її (внизу ліворуч)" :
+    t && t.st === "queued" ? "Дописати до запиту, поки задача в черзі…" : t && t.st === "asked" ? "Відповісти своїми словами…" : t && t.st === "waiting" ? "Пояснити моделі, що зробити інакше…" : "Напишіть, що змінити або що робити далі…";
+  const running = t && t.st === "working";
+  const busy = !!active() && !(t && (t.st === "working" || t.st === "waiting"));
+  return `<div class="composer"><div class="field empty" id="field">
+      <textarea placeholder="${ph}" ${state.model === "error" ? "disabled" : ""} oninput="this.parentElement.classList.toggle('empty', !this.value.trim())"></textarea>
+      <div class="row">
+        <button class="pill ${state.thinking ? "on" : ""}" onclick="toggleThinking(this)" title="${state.thinking ? "Модель спершу міркує: відповіді точніші, але довші" : "Відповідь одразу, без міркувань (швидше)"}">${I("bulb", "s")}Міркування</button>
+        <button class="pill" title="Де модель читає й пише без питань" onclick="openSettings('access')">${I("folder", "s")}${t && project(t.p) ? project(t.p).name + " · читає" : "Довірені теки: 2"}</button>
+        ${running ? `<button class="send stop" title="Зупинити (Esc)" onclick="stopTask()">${I("stop", "s")}</button>` :
+          busy ? `<button class="queuebtn" title="Модель зайнята іншою задачею: ця стане в чергу">У чергу</button><button class="send" title="Надіслати (Enter)">${I("up")}</button>` :
+          `<button class="send" title="Надіслати (Enter)" ${off ? "disabled" : ""}>${I("up")}</button>`}
+      </div></div>${running ? `<div class="hint">Можна писати й під час роботи: повідомлення модель отримає після поточного кроку.</div>` : ""}</div>`;
+}
+function toggleThinking(b) {
+  state.thinking = state.settings.thinking = !state.thinking;
+  b.classList.toggle("on", state.thinking);
+  toast(state.thinking ? "Міркування ввімкнено: точніше, але довше" : "Міркування вимкнено: відповідь одразу");
+}
+
+/* ---------- building blocks of a conversation ---------- */
+const me = (s) => `<div class="me"><div>${s}</div></div>`;
+const ai = (s) => `<div class="ai">${s}</div>`;
+const meta = (speed, toks, cached) => `<div class="meta"><span>${speed} ток/с · ${toks} токенів${cached ? " · " + cached + " з кешу" : ""}</span><button onclick="toast('Скопійовано')">${I("copy", "xs")}Копіювати</button></div>`;
+const think = (s, open = true) => `<details class="disc think"${open ? " open" : ""}><summary>${I("bulb", "s")}Міркування<span class="chev">${I("chev", "xs")}</span></summary><div class="body">${s}</div></details>`;
+const plan = (items, carried) => `<div class="plan"><h5>${carried ? "План з попереднього запиту" : "План"}<span>${items.filter((i) => i[0] === "done").length} з ${items.length} зроблено</span></h5>` +
+  items.map(([s, txt]) => `<div class="pitem ${s}"><span class="pbox">${s === "done" ? I("check", "xs") : ""}</span><span>${txt}</span></div>`).join("") + `</div>`;
+const cardHead = (icon, tone, title, sub, st) => `<div class="h"><span class="ic ${tone}">${I(icon)}</span><span class="tt"><b>${title}</b><span>${sub}</span></span>${st ? `<span class="state ${st[0]}">${st[1]}</span>` : ""}</div>`;
+
+/* An action: one row in the timeline. st: "" (done) | bad | run | wait | app | warn.
+   Everything the model or Meitapo does is one of these, shown in the order it happened. */
+function act(st, ic, verb, target, result = "", body = "") {
+  const icon = st === "run" ? '<span class="spin"></span>' : I(ic, "xs");
+  return `<div class="act ${st}"><span class="ico">${icon}</span><div class="ab"><div class="al"><b>${verb}</b>${target ? `<code title="${target.replace(/<[^>]+>/g, "")}">${target}</code>` : ""}${result ? `<span class="ar">${result}</span>` : ""}</div>${body}</div></div>`;
+}
+const tl = (...rows) => `<div class="tl">${rows.join("")}</div>`;
+function out(text, cls = "") {
+  // Output, file content or a diff: the first lines are always visible; the rest one click away.
+  const n = text.split("\n").length;
+  return `<pre class="ao ${cls}">${text}</pre>` + (n > 6 ? `<button class="more" onclick="moreOut(this)">Показати все · ${n} рядків</button>` : "");
+}
+function moreOut(b) { const pre = b.previousElementSibling; const full = pre.classList.toggle("full"); b.textContent = full ? "Згорнути" : `Показати все · ${pre.textContent.split("\n").length} рядків`; }
+const aside = (s) => `<div class="aside">${s}</div>`;
+const byRule = (r, where) => aside(`<span class="ok">${I("shield", "xs")}дозволено правилом</span><code>${r}</code>${where ? " у " + where : ""}`);
+const byYou = (how) => aside(`<span class="ok">${I("check", "xs")}дозволено вами</span>${how ? " · " + how : ""}`);
+const appAct = (text, warn) => act(warn ? "warn" : "app", warn ? "alert" : "sparkle", "Meitapo", "", "", `<div class="atext">${text}</div>`);
+
+const FILE_INDEX = `<span class="n">  1</span> const express = require("express");
+<span class="n">  2</span> const jwt = require("jsonwebtoken");
+<span class="n">  3</span> const db = require("./db");
+<span class="n">  4</span>
+<span class="n">  5</span> const app = express();
+<span class="n">  6</span> app.use(express.json());
+<span class="n">  7</span>
+<span class="n">  8</span> app.post("/auth/register", async (req, res) => {
+<span class="n">  9</span>   const { email, password } = req.body;
+<span class="n"> 10</span>   …
+<span class="n">240</span> app.listen(3000);`;
+const DIFF_BOOKS = `<span class="a">+ const router = require("express").Router();</span>
+<span class="a">+ const { list, create, remove } = require("../controllers/books");</span>
+<span class="a">+ const auth = require("../middleware/auth");</span>
+<span class="a">+</span>
+<span class="a">+ router.get("/", list);</span>
+<span class="a">+ router.post("/", auth, create);</span>
+<span class="a">+ router.delete("/:id", auth, remove);</span>
+<span class="a">+</span>
+<span class="a">+ module.exports = router;</span>`;
+
+const FEEDS = {
+  split: (t) => {
+    const waiting = t.st === "waiting";
+    return me("Розбий index.js на маршрути, контролери й моделі, як у плані.") +
+      think("Файл великий: 240 рядків, усе в одному місці. Спершу подивлюсь структуру, потім винесу авторизацію, бо від неї залежать інші маршрути, потім книги. Після кожного кроку сервер має стартувати.") +
+      plan([["done", "Маршрути й контролери авторизації"], [waiting ? "doing" : "done", "Маршрути книг"], [t.st === "done" ? "done" : "", "Перевірити, що сервер стартує"]]) +
+      tl(
+        act("", "tree", "Переглянула теку", "server/", "4 файли, 1 тека", out(`server/
+  index.js        <span class="n">240 рядків</span>
+  db.js           <span class="n"> 18 рядків</span>
+  package.json
+  middleware/
+    auth.js       <span class="n"> 21 рядок</span>`)),
+        act("", "filetext", "Прочитала", "server/index.js", "240 рядків", out(FILE_INDEX)),
+        act("", "search", "Шукала", "app\\.(get|post|delete)", "11 збігів у 1 файлі", out(`server/index.js:8    <span class="hit">app.post</span>("/auth/register", …
+server/index.js:31   <span class="hit">app.post</span>("/auth/login", …
+server/index.js:58   <span class="hit">app.get</span>("/books", …
+server/index.js:71   <span class="hit">app.post</span>("/books", auth, …
+server/index.js:96   <span class="hit">app.delete</span>("/books/:id", …
+server/index.js:120  <span class="hit">app.get</span>("/authors", …
+…`)),
+        act("", "fileplus", "Записала", "server/routes/auth.js", '<span class="plus">+38</span>', byYou("один раз") + out(`<span class="a">+ const router = require("express").Router();</span>
+<span class="a">+ const { register, login } = require("../controllers/auth");</span>
+<span class="a">+</span>
+<span class="a">+ router.post("/register", register);</span>
+<span class="a">+ router.post("/login", login);</span>
+<span class="a">+</span>
+<span class="a">+ module.exports = router;</span>`)),
+        act("", "fileplus", "Записала", "server/controllers/auth.js", '<span class="plus">+52</span>', byYou("один раз")),
+        act("", "fileplus", "Записала", "server/controllers/books.js", '<span class="plus">+48</span>', byYou("один раз") + out(`<span class="a">+ const Book = require("../models/book");</span>
+<span class="a">+</span>
+<span class="a">+ exports.list = async (req, res) => res.json(await Book.all());</span>
+<span class="a">+ exports.create = async (req, res) => {</span>
+<span class="a">+   const book = await Book.create(req.body);</span>
+<span class="a">+   res.status(201).json(book);</span>
+<span class="a">+ };</span>
+<span class="a">+ exports.remove = async (req, res) => res.sendStatus(await Book.remove(req.params.id) ? 204 : 404);</span>`)),
+        act("", "filepen", "Змінила", "server/index.js", '<span class="plus">+2</span> <span class="minus">−61</span>', byYou("один раз") + out(`<span class="n">@@ рядок 5 @@</span>
+  const app = express();
+  app.use(express.json());
+<span class="a">+ app.use("/auth", require("./routes/auth"));</span>
+<span class="r">- app.post("/auth/register", async (req, res) => {</span>
+<span class="r">-   const { email, password } = req.body;</span>
+<span class="r">-   …</span>`)),
+        waiting ? `<div class="act wait" id="pend"><span class="ico">${I("fileplus", "xs")}</span><div class="ab">
+            <div class="al"><b id="pendverb">Хоче записати новий файл</b><code>server/routes/books.js</code><span class="ar" id="pendres">41 рядок</span></div>
+            <div class="why-line"><span>Модель:</span> «Виношу маршрути книг з index.js в окремий файл.»</div>
+            <pre class="ao full" id="penddiff">${DIFF_BOOKS}</pre>
+            <div class="collapse" id="askwrap"><div><div class="askrow">
+              <button class="btn small card-btn" onclick="rejectWrite()">Відхилити</button>
+              <button class="btn small card-btn" title="Решту записів і команд цієї задачі буде виконано без питань. Усе одно видно тут, і все можна скасувати." onclick="state.allowAll=true;approveWrite()">Дозволяти все в цій задачі</button>
+              <button class="btn small primary" id="allow" onclick="approveWrite()">Дозволити</button></div></div></div></div></div>` : ""
+      ) + `<div id="live"></div>`;
+  },
+  question: () => me("Підключи базу даних до бекенду.") +
+    tl(act("", "filetext", "Прочитала", "package.json", "34 рядки", out(`{
+  "name": "shop-api",
+  "dependencies": {
+    "express": "^4.21.0",
+    "jsonwebtoken": "^9.0.2"
+  }
+}`)), act("", "search", "Шукала файли", "**/*.{sql,sqlite,db}", "нічого не знайдено")) +
+    ai("<p>У проєкті ще немає бази. Можу підключити будь-яку з двох; від вибору залежить, як ви запускатимете проєкт.</p>") +
+    `<div class="question" id="q"><b>${I("help", "s")}Модель питає</b><p>Яку базу взяти?</p><div class="opts">
+      <button class="opt">SQLite<small>Файл у проєкті, нічого не треба встановлювати</small></button>
+      <button class="opt">PostgreSQL у Docker<small>Як у продакшні; потрібен Docker</small></button>
+      <button class="opt">Інше — напишу нижче</button></div></div>`,
+  queued: (t) => me(t.title + ".") + `<div class="card quiet">${cardHead("layers", "", "У черзі · №" + t.pos, "Почнеться, коли модель закінчить поточну задачу. Поки чекає, можна дописати подробиці в поле нижче.")}
+      <div class="acts"><button class="btn" onclick="dequeue()">Прибрати з черги</button><button class="btn" onclick="toast('Задачу піднято на перше місце в черзі')">Наступною</button></div></div>`,
+  migrations: () => me("Додай модель книги з полями назва, автор, рік і міграцію.") +
+    tl(
+      act("", "filetext", "Прочитала", "server/db.js", "18 рядків", out(`const knex = require("knex")({
+  client: "sqlite3",
+  connection: { filename: "./data.sqlite" },
+  useNullAsDefault: true,
+});
+module.exports = knex;`)),
+      act("", "fileplus", "Записала", "server/models/book.js", '<span class="plus">+27</span>', byYou("один раз")),
+      act("", "fileplus", "Записала", "migrations/001_books.js", '<span class="plus">+19</span>', out(`<span class="a">+ exports.up = (knex) =></span>
+<span class="a">+   knex.schema.createTable("books", (t) => {</span>
+<span class="a">+     t.increments("id");</span>
+<span class="a">+     t.string("title").notNullable();</span>
+<span class="a">+     t.string("author");</span>
+<span class="a">+     t.integer("year");</span>
+<span class="a">+   });</span>
+<span class="a">+ exports.down = (knex) => knex.schema.dropTable("books");</span>`)),
+      act("", "terminal", "Виконала", "npx knex migrate:latest", "код 0 · 1,2 с", byRule("npx knex *", "shop-api") + out(`Using environment: development
+Batch 1 run: 1 migrations`)),
+      act("app", "play", "Пробний запуск", "node server/index.js", "пройшов · 200", aside("Meitapo запустив сервер у копії проєкту й запитав <code>GET /books</code>") + out(`listening on :3000
+GET /books → 200 []`))
+    ) +
+    `<div class="card">${cardHead("filepen", "gr", "Змінено 3 файли", "Кожну зміну можна скасувати, поки файл не редагували після неї")}
+      <div style="margin-top:8px">${["server/models/book.js|+27|", "migrations/001_books.js|+19|", "server/index.js|+2|−1"].map((r) => { const [f, a, d] = r.split("|");
+        return `<div class="lrow" style="padding:7px 0"><code class="grow" style="font-size:12.5px">${f}</code><span class="plus">${a}</span>${d ? `<span class="minus">${d}</span>` : ""}<button class="btn small" onclick="undoChange(this)">${I("undo", "xs")}Скасувати</button></div>`; }).join("")}</div></div>` +
+    ai("<p>Готово: модель <code>Book</code> з полями <code>title</code>, <code>author</code>, <code>year</code> і міграція, яка створює таблицю.</p><pre><button class=\"btn small cp\" onclick=\"toast('Скопійовано')\">" + I("copy", "xs") + "</button><code><span class=\"kw\">const</span> Book = db.define(<span class=\"str\">\"book\"</span>, {\n  title: { type: <span class=\"str\">\"string\"</span>, required: <span class=\"kw\">true</span> },\n  author: <span class=\"str\">\"string\"</span>,\n  year: <span class=\"str\">\"integer\"</span>,\n});</code></pre>") +
+    `<div class="runhint">Щоб запустити програму самому, виконайте в терміналі:<code>cd ~/projects/shop-api && npm start</code><span style="display:block;margin-top:6px">і відкрийте в браузері <a href="#">http://localhost:3000/books</a></span></div>` + meta(18.4, "1 240", "860"),
+  jwt: () => me("Зроби авторизацію через JWT: реєстрація, вхід, захищені маршрути.") +
+    tl(
+      act("", "fileplus", "Записала", "server/routes/auth.js", '<span class="plus">+44</span>'),
+      act("", "fileplus", "Записала", "server/middleware/auth.js", '<span class="plus">+21</span>'),
+      act("", "terminal", "Виконала", "npm test", "7 з 7 · код 0", byRule("npm test *", "shop-api") + out(`PASS  test/auth.test.js
+  ✓ registers a user (41 ms)
+  ✓ rejects a duplicate email (12 ms)
+  ✓ logs in and returns a token (38 ms)
+  ✓ rejects a wrong password (9 ms)
+  ✓ rejects an expired token (6 ms)
+  ✓ protects POST /books (11 ms)
+  ✓ protects PUT /books/:id (10 ms)
+Tests: 7 passed, 7 total`)),
+      act("bad", "terminal", "Хотіла виконати", "git push origin feature/auth", "заборонено", aside(`<span class="no">${I("shield", "xs")}заборонено правилом</span><code>git push *</code> · модель отримала: «Команду заборонив користувач»`))
+    ) +
+    `<div class="card">${cardHead("shield", "pu", "Наглядач · коло 1", "Окремий запит без розмови виконавця: вимоги, змінені файли й підсумок", ["bad", "повернув на доопрацювання"])}
+      <div class="subh">Вимоги · 2 з 4</div><div style="margin-top:6px">
+        <div class="req"><span class="tag ok">є</span><span>Реєстрація з хешуванням пароля</span></div>
+        <div class="req"><span class="tag ok">є</span><span>Вхід повертає токен</span></div>
+        <div class="req"><span class="tag part">частково</span><span>Захищені маршрути: <code>DELETE /books/:id</code> без перевірки токена</span></div>
+        <div class="req"><span class="tag no">немає</span><span>Термін дії токена: токени вічні</span></div></div>
+      <div class="subh">Твердження виконавця</div><div style="margin-top:6px">
+        <div class="req"><span class="tag ok">правда</span><span>«Усі тести проходять»</span></div>
+        <div class="req"><span class="tag no">неправда</span><span>«Усі маршрути книг захищено»</span></div>
+        <div class="req"><span class="tag gray">не перевірено</span><span>«Пароль не потрапляє в логи»</span></div></div>
+      <div class="subh">Не бачив</div><div class="atext" style="margin-top:4px">server/legacy.js — файл завеликий для одного запиту</div></div>` +
+    tl(
+      act("", "filepen", "Змінила", "server/routes/books.js", '<span class="plus">+1</span> <span class="minus">−1</span>', out(`<span class="r">- router.delete("/:id", remove);</span>
+<span class="a">+ router.delete("/:id", auth, remove);</span>`)),
+      act("", "filepen", "Змінила", "server/controllers/auth.js", '<span class="plus">+1</span> <span class="minus">−1</span>', out(`<span class="r">- const token = jwt.sign({ id: user.id }, SECRET);</span>
+<span class="a">+ const token = jwt.sign({ id: user.id }, SECRET, { expiresIn: "1h" });</span>`)),
+      act("", "terminal", "Виконала", "npm test", "9 з 9 · код 0", byRule("npm test *", "shop-api"))
+    ) +
+    `<div class="card">${cardHead("shield", "pu", "Наглядач · коло 2", "Вимог виконано: 4 з 4 · тверджень підтверджено: 3", ["ok", I("check", "xs") + "робота прийнята"])}</div>` +
+    ai("<p>Авторизацію зроблено: <code>/auth/register</code>, <code>/auth/login</code>, токени діють годину, а маршрути зміни книг вимагають токен. Наглядач з першого разу знайшов незахищене видалення й вічні токени — виправлено, тести додано.</p>") + meta(17.9, "2 880", "2 100"),
+  docker: () => me("Додай docker-compose з PostgreSQL для розробки.") +
+    tl(
+      act("", "fileplus", "Записала", "docker-compose.yml", '<span class="plus">+18</span>', out(`<span class="a">+ services:</span>
+<span class="a">+   db:</span>
+<span class="a">+     image: postgres:latest</span>
+<span class="a">+     ports: ["5432:5432"]</span>
+<span class="a">+     environment:</span>
+<span class="a">+       POSTGRES_PASSWORD: dev</span>`)),
+      act("", "filepen", "Змінила", ".env.example", '<span class="plus">+3</span>'),
+      act("bad", "play", "Пробний запуск", "docker compose up -d db", "код 1 · 4,1 с", aside("Meitapo запустив у копії проєкту") + out(`Error response from daemon: driver failed programming external connectivity:
+Bind for 0.0.0.0:5432 failed: port is already allocated`)),
+      appAct("Перевірка не пройшла. Meitapo шукає причину сам, без моделі: порт 5432 зайнятий іншою програмою. Модель отримує вивід помилки, ці факти й файли, які бачила."),
+      act("", "wrench", "Діагноз · спроба 1 з 3", "", "модель: змінити рядок", out(`<span class="n">docker-compose.yml</span>
+<span class="r">-     image: postgres:latest</span>
+<span class="a">+     image: postgres:16</span>`)),
+      act("warn", "alert", "Meitapo", "", "", `<div class="atext">Це виправлення не стосується причини: після нього повернулась та сама помилка. Тепер модель розбирається сама: читає файли, запускає команди, виправляє й перевіряє.</div>`),
+      act("", "terminal", "Виконала", "ss -ltnp | grep 5432", "код 0", byYou("один раз") + out(`LISTEN 0 244 127.0.0.1:5432 0.0.0.0:* users:(("postgres",pid=1142))`)),
+      act("", "filepen", "Змінила", "docker-compose.yml", '<span class="plus">+1</span> <span class="minus">−1</span>', out(`<span class="r">-     ports: ["5432:5432"]</span>
+<span class="a">+     ports: ["5433:5432"]</span>`)),
+      act("bad", "terminal", "Виконала", "docker compose up -d db", "код 1", byYou("один раз") + out(`permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock`)),
+      act("bad", "terminal", "Виконала", "docker ps", "код 1 · перевищено час 30 с", byYou("один раз")),
+      appAct("Кілька кроків поспіль завершились помилкою, тож Meitapo зупинив спроби. Модель підсумовує, що зроблено й що лишилось.", true)
+    ) +
+    ai("<h4>Що зроблено</h4><ul><li><code>docker-compose.yml</code> з PostgreSQL 16 на порту 5433 (5432 зайнятий вашим локальним PostgreSQL)</li><li><code>.env.example</code> з рядком підключення</li></ul><h4>Що не вийшло</h4><p>Docker не запускає контейнер: <code>permission denied … docker.sock</code>. Ваш користувач не в групі <code>docker</code>.</p><h4>Що зробити вам</h4><pre><code>sudo usermod -aG docker $USER</code></pre><p>Потім перезайдіть у систему й попросіть мене перевірити ще раз.</p>") + meta(16.2, "3 410", "2 950"),
+  review: () => state.review ? reviewProgress() :
+    `<div class="rv-top"><svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg" cx="22" cy="22" r="18" stroke-dasharray="113" stroke-dashoffset="0"/></svg>
+      <div style="flex:1;min-width:0"><b style="font-size:15px">Переглянуто 6 з 6 файлів</b><div class="muted" style="font-size:12.5px">Гілка <code>feature/auth</code> відносно <code>main</code> · 4 хв 12 с</div>
+      <div class="sevs" style="margin-top:6px"><span class="tag no">2 помилки</span><span class="tag pu">1 безпека</span><span class="tag part">1 продуктивність</span><span class="tag gray">2 стиль</span><span class="tag ac">1 порада</span></div></div>
+      <button class="btn" onclick="openReview()">${I("rotate", "xs")}Нове рев'ю</button></div>` +
+    ai("<h4>Що змінено</h4><p>Гілка додає реєстрацію, вхід і перевірку токена. Структура зрозуміла, але секрет токена захардкоджено, а помилки бази ковтаються мовчки.</p>") +
+    `<details class="rfile" open><summary><span class="chev">${I("chev", "xs")}</span><code>server/middleware/auth.js</code><span class="tag pu">безпека</span><span class="tag no">помилка</span></summary>
+      <div class="finding"><div class="fh"><span class="tag pu">безпека</span><span>Секрет токена в коді</span><span>рядок 4</span></div>
+        <p>Будь-хто з доступом до репозиторію підробить токени. Беріть секрет зі змінної середовища.</p>
+        ${out(`<span class="r">- const SECRET = "dev-secret-123";</span>
+<span class="a">+ const SECRET = process.env.JWT_SECRET;</span>`)}
+        <div class="acts"><button class="btn primary small" onclick="applyFix(this)">Застосувати виправлення</button></div></div>
+      <div class="finding"><div class="fh"><span class="tag no">помилка</span><span>Прострочений токен вважається дійсним</span><span>рядок 12</span></div>
+        <p><code>jwt.decode</code> не перевіряє підпис і термін дії. Потрібен <code>jwt.verify</code>.</p>
+        <div class="acts"><button class="btn primary small" onclick="applyFix(this)">Застосувати виправлення</button></div></div></details>
+    <details class="rfile"><summary><span class="chev">${I("chev", "xs")}</span><code>server/routes/auth.js</code><span class="tag no">помилка</span><span class="tag gray">стиль</span></summary>
+      <div class="finding"><div class="fh"><span class="tag no">помилка</span><span>Помилку мовчки проігноровано</span><span>рядок 31 · знайшов eslint</span></div><p><code>catch (e) {}</code> робить збої невидимими. Принаймні запишіть помилку в лог.</p></div>
+      <div class="finding"><div class="fh"><span class="tag gray">стиль</span><span>Змішано async/await і .then()</span><span>рядки 12–20</span></div><p>Оберіть один стиль у файлі.</p></div></details>
+    <details class="rfile"><summary><span class="chev">${I("chev", "xs")}</span><code>server/db.js</code><span class="tag part">продуктивність</span><span class="tag ac">порада</span></summary>
+      <div class="finding"><div class="fh"><span class="tag part">продуктивність</span><span>Нове з'єднання на кожен запит</span><span>рядок 8</span></div><p>Створіть пул один раз і використовуйте його.</p></div></details>
+    <details class="rfile"><summary><span class="chev">${I("chev", "xs")}</span><code>package-lock.json</code><span class="tag gray">пропущено · згенерований файл</span></summary></details>
+    <details class="rfile"><summary><span class="chev">${I("chev", "xs")}</span><code>server/index.js</code><span class="tag ok">зауважень немає</span></summary></details>`,
+  interrupted: () => me("Підніми сервер через uvicorn і перевір, що відповідає.") +
+    tl(act("", "filetext", "Прочитала", "app/main.py", "42 рядки"),
+       act("bad", "terminal", "Виконувала", "uvicorn app.main:app --port 8000", "обірвано", byYou("один раз") + out(`INFO:     Started server process [48122]
+INFO:     Waiting for application startup.`))) +
+    `<div class="card">${cardHead("alert", "rd", "Задачу перервано", "Застосунок закрили під час роботи. Усе, що встигла зробити модель, видно вище.")}
+      <div class="acts"><button class="btn primary" onclick="resumeTask()">${I("play", "xs")}Продовжити з того самого місця</button></div></div>`,
+  mcp: () => me("Створи issue в GitHub про пагінацію списку книг.") +
+    tl(act("", "plug", "Викликала", "github · create_issue", "виконано · 0,8 с", aside(`<span class="ok">${I("shield", "xs")}дозволено завжди</span> для цього інструмента · <a href="#" onclick="openSettings('integrations')">змінити</a>`) + out(`<span class="c">запит</span>
+{ "owner": "shop-team", "repo": "shop-api",
+  "title": "Пагінація списку книг",
+  "body": "GET /books віддає всі записи. Додати ?page і ?limit." }
+<span class="c">відповідь</span>
+{ "number": 42, "html_url": "https://github.com/shop-team/shop-api/issues/42" }`))) +
+    ai('<p>Створила issue <a href="#">#42 «Пагінація списку книг»</a> у <code>shop-team/shop-api</code>.</p>') + meta(19.1, "640", "410"),
+  access: () => me("Порахуй, скільки рядків у файлі ~/Документи/опитування/відповіді.csv.") +
+    tl(act("", "key", "Відкрила теку", "~/Документи/опитування", "лише читання", byYou("один раз · варіанти були: один раз, завжди, заборонити")),
+       act("", "terminal", "Виконала", "wc -l відповіді.csv", "код 0", byYou("один раз") + out("1284 відповіді.csv"))) +
+    ai("<p>У файлі <b>1284</b> рядки: заголовок і 1283 відповіді.</p>") + meta(21.5, "380"),
+  unchecked: () => me("Склади SQL-схему бази для розкладу занять.") +
+    tl(act("", "fileplus", "Записала", "schema.sql", '<span class="plus">+46</span>'),
+       appAct("Не перевірено: у проєкті немає чим запустити SQL (ні бази, ні тестів). Зміни лишились як є; перевірте їх самі або попросіть додати тест.", true)) +
+    ai("<p>Схема з таблицями <code>groups</code>, <code>teachers</code>, <code>rooms</code>, <code>lessons</code> у <code>schema.sql</code>.</p>") + meta(18.0, "1 100"),
+  plainDone: (t) => me(t.title + ".") + tl(act("", "fileplus", "Записала 5 файлів", "", '<span class="plus">+212</span>'), act("app", "play", "Пробний запуск", "npm start", "пройшов")) + ai("<p>Готово.</p>") + meta(18.2, "1 960", "1 400"),
+  neural: () => me("Поясни простими словами, як працює нейромережа.") + think("Треба без формул: аналогія з регуляторами, потім що таке навчання на прикладах.", false) +
+    ai("<p>Уявіть велику панель із тисячами регуляторів. На вхід подається, скажімо, фото, а на виході — відповідь «кіт» чи «пес».</p><ol><li><b>Шари.</b> Кожен шар трохи перетворює дані: перші помічають лінії, наступні — форми, останні — цілі об'єкти.</li><li><b>Ваги.</b> Регулятори — це числа, що визначають, наскільки кожен сигнал важливий.</li><li><b>Навчання.</b> Мережі показують мільйони прикладів із правильними відповідями й після кожної помилки трохи підкручують регулятори.</li></ol><p>Після навчання мережа впізнає нові фото, яких ніколи не бачила.</p>") + meta(24.6, "520"),
+  web: () => me("Скільки зараз коштує SSD на 1 ТБ в Україні?") +
+    tl(act("", "globe", "Шукала в інтернеті", "ціна ssd 1 тб nvme", "5 результатів · DuckDuckGo", byYou("один раз") + out(`1. Hotline — SSD 1 ТБ NVMe: порівняти ціни       hotline.ua
+2. Rozetka — SSD-диски 1 TB                          rozetka.com.ua
+3. Найкращі SSD 2026: огляд                          itc.ua
+4. Samsung 990 EVO Plus 1 ТБ                         samsung.com
+5. Kingston NV3 1 ТБ — характеристики                kingston.com`)),
+       act("", "link", "Прочитала сторінку", "hotline.ua/computer/diski-ssd/…", "8 200 символів", byYou("один раз")),
+       act("", "link", "Прочитала сторінку", "rozetka.com.ua/ua/ssd/…", "6 900 символів", byYou("один раз"))) +
+    ai("<p>За даними двох джерел, NVMe SSD на 1 ТБ зараз коштує приблизно <b>2 300–3 500 грн</b>: дешевші — на QLC-пам'яті, дорожчі — PCIe 4.0 з DRAM-кешем.</p>") +
+    `<div class="sources"><a href="#"><i>H</i>hotline.ua</a><a href="#"><i>R</i>rozetka.com.ua</a></div>` + meta(20.3, "910", "120"),
+  pushed: () => me("Порахуй слова в тексті з файлу lorem.txt.") +
+    ai('<p class="muted">Готово, у тексті приблизно 3 000 слів.</p>') +
+    tl(appAct("Модель відповіла, нічого не прочитавши й не запустивши. Meitapo не прийняв цю відповідь і повернув модель до роботи: прочитати файл і порахувати."),
+       act("", "filetext", "Прочитала", "lorem.txt", "412 рядків"),
+       act("", "terminal", "Виконала", "wc -w lorem.txt", "код 0", byYou("один раз") + out("3412 lorem.txt")),
+       act("app", "compress", "Meitapo", "", "", `<div class="atext">Задача стала довшою, ніж уміщує пам'ять моделі (контекст 33K). Meitapo стиснув попередні кроки до рядка кожен; запит і останні кроки модель бачить повністю.</div>`)) +
+    ai("<p>У файлі <b>3 412</b> слів.</p>") + meta(22.0, "300"),
+  exam: () => me("Склади план підготовки до іспиту з алгоритмів за тиждень.") +
+    ai("<ol><li><b>Пн–Вт:</b> сортування й пошук, по 10 задач на день.</li><li><b>Ср:</b> графи: BFS, DFS, Дейкстра.</li><li><b>Чт:</b> динамічне програмування…</li></ol>") +
+    tl(act("warn", "alert", "Відповідь обрізано", "", "продовжено вами", `<div class="atext">Модель дійшла до межі довжини однієї відповіді. Кнопка «Продовжити» тут просить її дописати з того самого місця.</div>`)) +
+    ai("<ol start=\"4\"><li><b>Пт:</b> повторення й пробний білет.</li><li><b>Сб:</b> слабкі місця; <b>Нд:</b> відпочинок.</li></ol>") +
+    tl(act("warn", "alert", "Meitapo", "", "", `<div class="atext">Модель почала повторювати той самий абзац — Meitapo зупинив відповідь на ньому.</div>`)) + meta(23.1, "410"),
+};
+function wireFeed() {
+  document.querySelectorAll("#q .opt").forEach((b) => b.onclick = () => answerQuestion(b));
+}
+
+/* =====================================================================
+   A task running live: what the user sees, step by step
+   ===================================================================== */
+function flipList(change) {
+  // Measure rows, change the data, render, then slide each row from where it was (FLIP).
+  const before = new Map([...document.querySelectorAll("#tasks .task")].map((b) => [b.dataset.id, b.getBoundingClientRect().top]));
+  change();
+  renderNav(); renderList();
+  document.querySelectorAll("#tasks .task").forEach((b) => {
+    const was = before.get(b.dataset.id);
+    if (was === undefined) { b.classList.add("in"); b.addEventListener("animationend", () => b.classList.remove("in"), { once: true }); return; }
+    const dy = was - b.getBoundingClientRect().top;
+    if (!dy) return;
+    b.style.transition = "none"; b.style.transform = `translateY(${dy}px)`;
+    requestAnimationFrame(() => requestAnimationFrame(() => { b.style.transition = "transform .5s var(--ease)"; b.style.transform = ""; }));
+    b.addEventListener("transitionend", () => { b.style.transition = ""; b.style.transform = ""; }, { once: true });
+  });
+  const wc = document.getElementById("waitcount");
+  if (wc) { wc.classList.add("bump"); wc.addEventListener("animationend", () => wc.classList.remove("bump"), { once: true }); }
+}
+function collapseOut(el, then) {
+  if (!el) return then && then();
+  el.classList.add("gone");
+  el.addEventListener("transitionend", () => { el.remove(); then && then(); }, { once: true });
+}
+function settle(el) { if (!el) return el; el.classList.add("in"); el.addEventListener("animationend", () => el.classList.remove("in"), { once: true }); return el; }
+function scrollDown() { const sc = document.getElementById("scroll"); if (sc) sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" }); }
+function addLive(html) {
+  const live = document.getElementById("live");
+  if (!live) return null;
+  live.insertAdjacentHTML("beforeend", html);
+  const el = settle(live.lastElementChild); scrollDown(); return el;
+}
+function addAct(html) {
+  // Actions go into the timeline that is open at the end of the conversation.
+  const live = document.getElementById("live");
+  if (!live) return null;
+  let box = live.lastElementChild;
+  if (!box || !box.classList.contains("tl")) { live.insertAdjacentHTML("beforeend", '<div class="tl"></div>'); box = live.lastElementChild; }
+  box.insertAdjacentHTML("beforeend", html);
+  const el = settle(box.lastElementChild); scrollDown(); return el;
+}
+function finishAct(el, html) { if (el) el.outerHTML = html; }
+function stream(el, lines, ms, then) {
+  // Output appears as the command prints it.
+  const pre = el && el.querySelector(".ao");
+  let i = 0;
+  const step = () => { if (!pre) return then && then(); pre.innerHTML += (i ? "\n" : "") + lines[i++]; scrollDown(); if (i < lines.length) later(ms, step); else then && later(300, then); };
+  later(ms, step);
+}
+function setStage(id, stage, st) {
+  const t = task(id); t.stage = stage; if (st) t.st = st;
+  if (state.sel === id) { const box = document.querySelector("#work .stages"); if (box) box.outerHTML = stagesHtml(t); }
+}
+function setPlan(i, s) {
+  const items = document.querySelectorAll(".plan .pitem");
+  if (!items[i]) return;
+  items[i].className = "pitem " + s; items[i].querySelector(".pbox").innerHTML = s === "done" ? I("check", "xs") : "";
+  const done = [...items].filter((x) => x.classList.contains("done")).length;
+  document.querySelector(".plan h5 span").textContent = `${done} з ${items.length} зроблено`;
+}
+function refreshComposer() { const c = document.querySelector("#work .composer"); if (c) c.outerHTML = composerHtml(task(state.sel)); }
+function approveWrite() {
+  const t = task("t1");
+  if (t.st !== "waiting" || !document.getElementById("pend")) return;
+  const pend = document.getElementById("pend");
+  // The request turns into the record of what was done, in place: the same row, the same diff.
+  collapseOut(document.getElementById("askwrap"));
+  pend.classList.remove("wait");
+  document.getElementById("pendverb").textContent = "Записала";
+  document.getElementById("pendres").innerHTML = '<span class="plus">+41</span>';
+  pend.querySelector(".why-line").outerHTML = state.allowAll ? byYou("усе в цій задачі") : byYou("один раз");
+  document.getElementById("penddiff").classList.remove("full");
+  document.getElementById("penddiff").insertAdjacentHTML("afterend", `<button class="more" onclick="moreOut(this)">Показати все · 9 рядків</button>`);
+  flipList(() => { t.st = "working"; t.why = "Виконання · міркує"; t.ag = "зараз"; });
+  setStage("t1", 1, "working"); refreshComposer();
+  runPipeline();
+}
+function rejectWrite() {
+  const pend = document.getElementById("pend");
+  collapseOut(document.getElementById("askwrap"));
+  pend.className = "act bad";
+  document.getElementById("pendverb").textContent = "Не записала";
+  document.getElementById("pendres").textContent = "відхилено вами";
+  pend.querySelector(".why-line").outerHTML = aside("Модель отримала: «Користувач не дозволив цю зміну» — і шукатиме інший шлях або спитає вас.");
+  flipList(() => { const t = task("t1"); t.st = "working"; t.why = "Виконання · після відмови"; t.ag = "зараз"; });
+  setStage("t1", 1, "working"); refreshComposer();
+}
+function typeText(el, text, ms, then) {
+  if (!el) return; let i = 0;
+  const step = () => { el.textContent = text.slice(0, ++i); if (i < text.length) later(ms, step); else then && then(); };
+  step();
+}
+function runPipeline() {
+  const id = "t1";
+  const th = addLive(`<details class="disc think" open><summary>${I("bulb", "s")}<span class="shimmer">Міркує…</span><span class="chev">${I("chev", "xs")}</span></summary><div class="body"></div></details>`);
+  setPlan(1, "done"); setPlan(2, "doing");
+  typeText(th.querySelector(".body"), "Маршрути й контролери книг на місці. Тепер тести, потім лінтер, щоб нові файли були в одному стилі.", 18, () => {
+    th.querySelector("summary .shimmer").outerHTML = "<span>Міркування · 2 с</span>";
+    const c = addAct(act("run", "terminal", "Виконує", "npm test", "…", byRule("npm test *", "shop-api") + out("", "full")));
+    setWhy(id, "Виконує npm test");
+    stream(c, ["> shop-api@1.0.0 test", "> jest", "", "PASS  test/auth.test.js", "PASS  test/books.test.js", "Tests: 12 passed, 12 total"], 220, () => {
+      finishAct(c, act("", "terminal", "Виконала", "npm test", "12 з 12 · код 0 · 1,6 с", byRule("npm test *", "shop-api") + out(c.querySelector(".ao").innerHTML)));
+      askLint();
+    });
+  });
+}
+function askLint() {
+  // A command with no rule: the task waits for the user, and says so everywhere.
+  const id = "t1";
+  if (state.allowAll) return lintRun(byYou("усе в цій задачі"));
+  addAct(`<div class="act wait" id="pendcmd"><span class="ico">${I("terminal", "xs")}</span><div class="ab">
+    <div class="al"><b>Хоче виконати</b><code>npx eslint server/</code><span class="ar">у ~/projects/shop-api</span></div>
+    <div class="why-line"><span>Модель:</span> «Перевірю стиль нових файлів перед здачею.»</div>
+    <div class="collapse" id="askcmd"><div>
+      <div class="always"><span>Завжди дозволяти <code>npx eslint *</code></span><span class="scopes" id="cmdscope"><button class="on" onclick="segPick(this)">у shop-api</button><button onclick="segPick(this)">усюди</button></span><span class="sp"></span><button class="btn small card-btn" onclick="lintAlways()">Завжди</button></div>
+      <div class="askrow"><button class="btn small card-btn" onclick="lintDeny()">Відхилити</button><button class="btn small primary" onclick="lintOnce()">Дозволити один раз</button></div></div></div></div></div>`);
+  flipList(() => { const t = task(id); t.st = "waiting"; t.why = "Дозвольте команду npx eslint server/"; });
+  setStage(id, 1, "waiting"); refreshComposer();
+  toast("Задача «Розбити бекенд…» чекає на ваш дозвіл");
+}
+function resolveCmd(st, verb, res, why) {
+  const p = document.getElementById("pendcmd");
+  if (!p) return false;
+  collapseOut(document.getElementById("askcmd"));
+  p.className = "act " + st; p.id = "";
+  p.querySelector("b").textContent = verb; p.querySelector(".ar").textContent = res;
+  p.querySelector(".why-line").outerHTML = why;
+  return true;
+}
+function lintOnce() { if (resolveCmd("", "Дозволено", "", byYou("один раз"))) lintRun(); }
+function lintAlways() {
+  const where = document.querySelector("#cmdscope .on").textContent;
+  state.rules.push({ p: "npx eslint *", e: "allow", f: where === "усюди" ? "" : "~/projects/shop-api" });
+  if (resolveCmd("", "Дозволено", "", aside(`<span class="ok">${I("shield", "xs")}нове правило</span><code>npx eslint *</code> ${where} · <a href="#" onclick="openSettings('access')">змінити</a>`))) lintRun();
+}
+function lintDeny() {
+  if (!resolveCmd("bad", "Не виконано", "відхилено вами", aside("Модель отримала: «Користувач не дозволив цю команду»."))) return;
+  flipList(() => { const t = task("t1"); t.st = "working"; t.why = "Виконання · після відмови"; });
+  setStage("t1", 1, "working"); refreshComposer();
+  later(700, trialRun);
+}
+function lintRun() {
+  const id = "t1";
+  flipList(() => { const t = task(id); t.st = "working"; t.why = "Виконує npx eslint server/"; });
+  setStage(id, 1, "working"); refreshComposer();
+  const c = addAct(act("run", "terminal", "Виконує", "npx eslint server/", "…", out("", "full")));
+  stream(c, ["", "✔ 0 problems"], 300, () => {
+    finishAct(c, act("", "terminal", "Виконала", "npx eslint server/", "код 0 · 0,9 с", out(c.querySelector(".ao").innerHTML)));
+    setPlan(2, "done");
+    trialRun();
+  });
+}
+function trialRun() {
+  const id = "t1";
+  setStage(id, 2); setWhy(id, "Перевірка · пробний запуск");
+  const r = addAct(act("run", "play", "Пробний запуск", "node server/index.js", "Meitapo запускає…", aside("У копії проєкту, без моделі: старт сервера й запит до кожного маршруту") + out("", "full")));
+  stream(r, ["listening on :3000", "GET  /books      → 200", "POST /books      → 401 без токена", "POST /auth/login → 200"], 260, () => {
+    finishAct(r, act("app", "play", "Пробний запуск", "node server/index.js", "пройшов · 3 з 3", aside("У копії проєкту, без моделі") + out(r.querySelector(".ao").innerHTML)));
+    setStage(id, 3); setWhy(id, "Нагляд · свіжий погляд");
+    const s = addAct(act("run", "shield", "Наглядач", "", "читає вимоги, 5 змінених файлів і підсумок…"));
+    later(1800, () => {
+      finishAct(s, act("app", "shield", "Наглядач", "", "робота прийнята", `<div class="kv"><dt>Вимоги</dt><dd>3 з 3 виконано</dd><dt>Твердження</dt><dd>2 з 2 підтверджено</dd><dt>Нового не бачив</dt><dd>—</dd></div>`));
+      finishTask();
+    });
+  });
+}
+function finishTask() {
+  const id = "t1";
+  setStage(id, 4, "done");
+  addLive(ai("<p>Готово: бекенд розбито на <code>routes/</code>, <code>controllers/</code> і <code>models/</code>. Сервер стартує, 12 тестів і лінтер проходять, наглядач прийняв роботу.</p>") + meta(18.1, "2 140", "1 720"));
+  flipList(() => {
+    const t = task(id); t.st = "done"; t.why = "Готово · 5 файлів"; t.ag = "зараз"; t.day = "Сьогодні";
+    tasks.splice(tasks.indexOf(t), 1); tasks.splice(tasks.findIndex(isFinished), 0, t);
+    const next = task("t3"); if (next && next.st === "queued") { next.st = "working"; next.why = "Виконання · читає файли"; next.ag = "зараз"; next.stage = 1; task("t4").pos = 1; }
+  });
+  refreshComposer();
+  toast("«Розбити бекенд…» завершено. Почалась наступна з черги: «Експорт книг у CSV»");
+}
+function stopTask() {
+  state.timers.forEach(clearTimeout); state.timers = [];
+  const t = task(state.sel);
+  document.querySelectorAll("#live .act.run").forEach((a) => { a.className = "act bad"; a.querySelector(".ico").innerHTML = I("x", "xs"); a.querySelector(".ar").textContent = "зупинено"; const b = a.querySelector("b"); b.textContent = b.textContent.replace("Виконує", "Виконувала").replace("Записує", "Записувала"); });
+  addAct(appAct("Зупинено вами. Усе, що встигла зробити модель, видно вище; зміни можна скасувати."));
+  flipList(() => {
+    t.st = "failed"; t.why = "Зупинено вами"; t.ag = "зараз"; t.day = "Сьогодні";
+    tasks.splice(tasks.indexOf(t), 1); tasks.splice(tasks.findIndex(isFinished), 0, t);
+    const next = tasks.find((x) => x.st === "queued");   // the queue goes on
+    if (next) { next.st = "working"; next.why = "Виконання · читає файли"; next.ag = "зараз"; next.stage = 1; }
+  });
+  setStage(t.id, t.stage, "failed"); refreshComposer();
+}
+function answerQuestion(b) {
+  b.classList.add("chosen");
+  document.querySelectorAll("#q .opt").forEach((o) => o.disabled = true);
+  setTimeout(() => {
+    flipList(() => { const t = task("t2"); t.st = "queued"; t.why = "Відповідь: " + b.firstChild.textContent; t.ag = ""; t.pos = 3; t.stage = 0; });
+    toast("Відповідь надіслано: задача продовжиться, коли дійде черга");
+    renderWork(false);
+  }, 450);
+}
+function dequeue() {
+  const t = task(state.sel);
+  flipList(() => { tasks = tasks.filter((x) => x !== t); });
+  state.sel = listTasks()[0] && listTasks()[0].id; renderList(); renderWork(true); toast("Прибрано", "Повернути");
+}
+function resumeTask() { flipList(() => { const t = task("t9"); t.st = "queued"; t.why = "Продовжить з кроку 2"; t.ag = ""; t.pos = 3; t.stage = 0; }); renderWork(false); toast("Задача продовжиться, коли дійде черга"); }
+function undoChange(b) { b.outerHTML = `<span class="tag gray">${I("undo", "xs")}скасовано</span>`; toast("Зміну скасовано: файл повернуто як було"); }
+function applyFix(b) { b.outerHTML = `<span class="tag ok">${I("check", "xs")}застосовано</span><button class="btn small" onclick="this.previousElementSibling.outerHTML='<span class=\\'tag gray\\'>скасовано</span>';this.remove()">${I("undo", "xs")}Скасувати</button>`; }
+function composeAgents() {
+  const p = project(state.nav) || projects[1];
+  p.agents = true;
+  tasks.push({ id: "ag" + Date.now(), p: p.id, st: "queued", kind: "code", title: "Скласти AGENTS.md", why: "", ag: "", stage: 0, feed: "queued", pos: 3 });
+  renderNav(); renderList(); toast("Задачу «Скласти AGENTS.md» додано в чергу");
+}
+
+/* review in progress: the same task, files go from waiting to done */
+const RV_FILES = [["server/middleware/auth.js", '<span class="tag pu">безпека</span><span class="tag no">помилка</span>'], ["server/routes/auth.js", '<span class="tag no">помилка</span><span class="tag gray">стиль</span>'],
+  ["server/db.js", '<span class="tag part">продуктивність</span>'], ["package-lock.json", '<span class="tag gray">пропущено · згенерований файл</span>'], ["server/index.js", '<span class="tag ok">зауважень немає</span>'], ["server/routes/books.js", '<span class="tag ac">порада</span>']];
+function reviewProgress() {
+  const k = state.review.k, n = RV_FILES.length;
+  return `<div class="rv-top"><svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg" cx="22" cy="22" r="18" stroke-dasharray="113" stroke-dashoffset="${113 * (1 - k / n)}"/></svg>
+      <div style="flex:1"><b style="font-size:15px">Переглянуто ${k} з ${n} файлів</b><div class="muted" style="font-size:12.5px">Незакомічені зміни · ~/projects/shop-api</div></div>
+      <button class="btn" onclick="stopReview()">${I("stop", "xs")}Зупинити</button></div>` +
+    tl(...RV_FILES.map(([f, tags], i) => i < k ? act(f === "package-lock.json" ? "" : "app", "filetext", "Переглянуто", f, tags) :
+      i === k ? act("run", "filetext", "Переглядає", f, "модель читає diff і файл…") : act("", "filetext", "Чекає", f, "")));
+}
+function startReview(force) {
+  closeOverlays();
+  const busy = active();
+  if (busy && !force) {
+    // One task at a time: a review uses the model too, so it waits its turn like any task.
+    tasks.push({ id: "rv" + Date.now(), p: "shop", st: "queued", kind: "code", title: "Рев'ю · незакомічені зміни", why: "", ag: "", stage: 0, feed: "queued", pos: tasks.filter((t) => t.st === "queued").length + 1 });
+    renderNav(); renderList();
+    toast(`Модель зайнята «${busy.title}»: рев'ю почнеться після неї`);
+    return;
+  }
+  state.review = { k: 0 };
+  go("shop", "t8");
+  const tick = () => {
+    if (!state.review) return;
+    state.review.k++;
+    if (state.review.k > RV_FILES.length - 1) { state.review = null; if (state.sel === "t8") renderWork(false); toast("Рев'ю завершено: 7 зауважень"); return; }
+    if (state.sel === "t8") { document.getElementById("feed").innerHTML = reviewProgress(); }
+    later(900, tick);
+  };
+  later(900, tick);
+}
+function stopReview() { state.timers.forEach(clearTimeout); state.timers = []; state.review = null; renderWork(false); toast("Рев'ю зупинено: показано те, що встигли переглянути"); }
+
+/* =====================================================================
+   Overlays: sheets, menus, palette, toast
+   ===================================================================== */
+function showSheet(html, wide) {
+  const s = document.getElementById("sheet");
+  s.innerHTML = html; s.classList.toggle("wide", !!wide);
+  document.getElementById("scrim").classList.add("on"); s.classList.add("on");
+  setTimeout(() => { const f = s.querySelector("textarea, input:not([disabled])"); if (f) f.focus(); }, 90);
+}
+function closeOverlays() {
+  ["sheet", "palette", "modelpop", "menu", "scenepop"].forEach((id) => document.getElementById(id).classList.remove("on"));
+  document.getElementById("scrim").classList.remove("on");
+}
+function openNewTask() {
+  const p = project(state.nav);
+  const options = projects.map((x) => `<option ${p && p.id === x.id ? "selected" : ""}>${x.name}</option>`).join("") + `<option ${!p ? "selected" : ""}>Без проєкту</option>`;
+  const busy = active();
+  showSheet(`<h3>Нова задача</h3><p>Опишіть, що зробити, так, як сказали б колезі. Модель працюватиме в теці проєкту; кожен запис, команду й запит в інтернет ви схвалите самі, і кожен її крок буде видно.</p>
+    <textarea class="inp" rows="4" style="margin-top:14px" placeholder="Наприклад: додай пагінацію до GET /books і тест на неї"></textarea>
+    <div class="footer"><span class="popup">${I("folder", "s")}<select>${options}</select>${I("down", "xs")}</span>
+      <button class="pill ${state.thinking ? "on" : ""}" style="height:28px" onclick="this.classList.toggle('on')">${I("bulb", "s")}Міркування</button></div>
+    ${busy ? `<p style="margin-top:10px;font-size:12px" class="faint">Модель зараз зайнята задачею «${busy.title}». Нова стане в чергу; «Наступною» — поставить її першою.</p>` : ""}
+    <div class="footer"><span class="sp"></span>
+      <button class="btn" onclick="closeOverlays()">Скасувати</button>
+      ${busy ? `<button class="btn" onclick="closeOverlays();toast('Задачу додано в чергу: №3')">У чергу</button>` : ""}
+      <button class="btn primary" onclick="closeOverlays();toast('${busy ? "Задача почнеться наступною" : "Почали"}')">${busy ? "Наступною" : "Почати"}</button></div>`);
+}
+function openNewProject() {
+  showSheet(`<h3>Новий проєкт</h3><p>Проєкт — це тека, часто git-репозиторій. Задачі проєкту лежать разом, а модель знає, в якій теці працювати. Тека стає довіреною для читання.</p>
+    <label class="lbl">Тека</label><div style="display:flex;gap:8px"><input class="inp mono" value="~/projects/" id="pf"><button class="btn" onclick="document.getElementById('pf').value='~/projects/notes-app'">Вибрати…</button><button class="btn" title="Створити нову порожню теку" onclick="document.getElementById('pf').value='~/projects/new-app'">${I("folderplus", "s")}Нова</button></div>
+    <div id="pferr"></div>
+    <label class="lbl">Назва <small>· необов'язково: інакше як у теки</small></label><input class="inp" placeholder="notes-app">
+    <div class="footer"><span class="sp"></span><button class="btn" onclick="closeOverlays()">Скасувати</button><button class="btn primary" onclick="createProject()">Створити проєкт</button></div>`);
+}
+function createProject() {
+  const f = document.getElementById("pf").value.trim().replace(/\/$/, "");
+  if (["~/projects", "~", "", "/"].includes(f)) { document.getElementById("pferr").innerHTML = `<div class="err">Проєкт — це одна тека, а не вся домашня тека чи диск. Виберіть теку проєкту.</div>`; return; }
+  const name = f.split("/").filter(Boolean).pop();
+  projects.push({ id: "p" + projects.length, name, folder: f, agents: false });
+  closeOverlays(); renderNav(); go("p" + (projects.length - 1));
+}
+function openReview() {
+  const p = project(state.nav) || projects[0];
+  showSheet(`<h3>Рев'ю змін</h3><p>Модель пояснить, що змінено, знайде проблеми, розкаже про кращі практики і запропонує виправлення. Лінтери проєкту теж запускаються. Код нікуди не надсилається.</p>
+    <label class="lbl">Тека з git-репозиторієм</label><div style="display:flex;gap:8px"><input class="inp mono" value="${p.folder}"><button class="btn">Обрати теку</button></div>
+    <label class="lbl">Що переглянути</label><div class="choice" id="rvmode">
+      <button class="on" data-b="0"><span class="rd"></span><span><b>Незакомічені зміни</b><span>усе, що змінено після останнього коміту, разом з новими файлами</span></span></button>
+      <button data-b="1"><span class="rd"></span><span><b>Гілку</b><span>поточну гілку відносно базової</span></span></button>
+      <button data-b="2"><span class="rd"></span><span><b>Коміт</b><span>один коміт</span></span></button></div>
+    <div id="rvbase" style="display:none"><label class="lbl" id="rvbl"></label><input class="inp mono" id="rvbi"></div>
+    <div class="footer"><span class="faint" style="font-size:12px">Займе кілька хвилин; задача з'явиться в списку.</span><span class="sp"></span><button class="btn" onclick="closeOverlays()">Скасувати</button><button class="btn primary" onclick="startReview()">Почати рев'ю</button></div>`);
+  document.querySelectorAll("#rvmode button").forEach((b) => b.onclick = () => {
+    document.querySelectorAll("#rvmode button").forEach((x) => x.classList.toggle("on", x === b));
+    document.getElementById("rvbase").style.display = b.dataset.b === "0" ? "none" : "";
+    document.getElementById("rvbl").innerHTML = b.dataset.b === "1" ? "Базова гілка <small>· порожньо — main або master</small>" : "Коміт <small>· порожньо — останній</small>";
+    document.getElementById("rvbi").placeholder = b.dataset.b === "1" ? "main" : "HEAD";
+  });
+}
+const MODELS = [
+  ["Gemma 4 12B", "Q4_0", ["Рекомендовано", "Встановлено", "з Ollama"], "7,0 ГБ", "18 → 16 ток/с", "33K", true, "", "виміряно"],
+  ["Qwen3 8B", "Q4_K_M", ["Встановлено"], "5,0 ГБ", "26 → 22 ток/с", "40K", false, "", "оцінка"],
+  ["Qwen3 1.7B", "Q8_0", ["Найшвидша"], "1,8 ГБ", "70 → 61 ток/с", "40K", false, "", "оцінка"],
+  ["Gemma 4 27B", "Q4_0", [], "16,8 ГБ", "6 → 5 ток/с", "16K", false, "Зараз не вміщується у вільну пам'ять: потрібно ~17 ГБ, вільно 9,8 ГБ. Закрийте інші програми й відкрийте цей список знову.", "оцінка"],
+];
+function openModels() {
+  closeOverlays();
+  showSheet(`<h3>Модель</h3><p>Оберіть модель. Поточну буде зупинено, а вибрану запущено. Швидкість — на початку розмови → при 4К токенів контексту.</p>
+    <div class="hw"><span>${I("cpu", "s")}<b>Intel i5-12450H</b></span><span><b>15,3 ГБ</b> RAM</span><span><b>RTX 4060</b> 8 ГБ</span><span>${I("drive", "s")}вільно <b>82 ГБ</b></span><span>llama.cpp · <b>Vulkan</b></span></div>
+    <div class="models" id="mlist">${MODELS.map((r, i) => `<button class="mrow${r[6] ? " on" : ""}${r[7] ? " off" : ""}" data-i="${i}"><b>${r[0]} <span class="faint" style="font-weight:400;font-size:12px">${r[1]}</span></b>
+      <span class="tags">${r[2].map((x) => `<span class="tag ${x === "Рекомендовано" ? "ac" : "gray"}">${x}</span>`).join("")}</span>
+      <span class="nums"><span>Розмір ${r[3]}</span><span>${r[4]} <span class="faint">${r[8]}</span></span><span>Контекст ${r[5]}</span></span>${r[7] ? `<span class="why">${r[7]}</span>` : ""}</button>`).join("")}</div>
+    <div id="mprog"></div>
+    <div class="footer"><button class="btn link">${I("download", "xs")}Імпортувати GGUF…</button><span class="sp"></span><button class="btn" onclick="closeOverlays()">Скасувати</button><button class="btn primary" id="mgo" onclick="pickModel()">Запустити</button></div>`, true);
+  document.querySelectorAll("#mlist .mrow:not(.off)").forEach((b) => b.onclick = () => {
+    document.querySelectorAll("#mlist .mrow").forEach((x) => x.classList.toggle("on", x === b));
+    document.getElementById("mgo").textContent = MODELS[+b.dataset.i][2].includes("Встановлено") ? "Запустити" : `Завантажити (${MODELS[+b.dataset.i][3]}) і запустити`;
+  });
+}
+function pickModel() {
+  const i = +document.querySelector("#mlist .mrow.on").dataset.i;
+  if (MODELS[i][2].includes("Встановлено")) { closeOverlays(); scene("loading"); return; }
+  const box = document.getElementById("mprog");
+  box.innerHTML = `<div class="progress" style="margin-top:14px"><i id="mbar"></i></div><div class="muted" style="font-size:12px;margin-top:6px;display:flex;justify-content:space-between"><span id="mtxt">Завантажую ${MODELS[i][0]}… 0 з ${MODELS[i][3]}</span><button class="btn link small" onclick="closeOverlays()">Скасувати завантаження</button></div>`;
+  document.getElementById("mgo").disabled = true;
+  [20, 55, 100].forEach((p, k) => later(400 + k * 900, () => { const bar = document.getElementById("mbar"); if (bar) bar.style.width = p + "%"; }));
+  later(3400, () => { closeOverlays(); scene("loading"); });
+}
+function toggleModelPop(e) {
+  e.stopPropagation();
+  const pop = document.getElementById("modelpop");
+  if (pop.classList.contains("on")) return closeOverlays();
+  closeOverlays();
+  const msg = {
+    ready: `<div class="msg info">${I("zap", "xs")} Відеокарта NVIDIA працює через Vulkan. CUDA може бути швидшою: Meitapo завантажить збірку CUDA (1,1 ГБ), виміряє обидві й залишить швидшу.</div>`,
+    loading: `<div class="msg info">Завантажую модель у пам'ять… Задачі почнуться, щойно вона буде готова.<div class="progress"><i style="width:64%"></i></div></div>`,
+    substitute: `<div class="msg warn">Gemma 4 12B зараз не вміщується в пам'ять (потрібно 7,4 ГБ, вільно 5,1 ГБ), тому працює Qwen3 8B. Ваш вибір збережено: коли пам'ять звільниться, Meitapo повернеться до нього.</div>`,
+    error: `<div class="msg bad">Система зупинила модель: закінчилася оперативна пам'ять. Тепер Meitapo лишатиме більше пам'яті вільною. Що написав рушій:<pre class="ao" style="margin-top:6px;max-height:none">ggml_vulkan: out of memory allocating 512 MiB</pre></div>`,
+  }[state.model];
+  const r = document.getElementById("modelcard").getBoundingClientRect();
+  pop.style.left = r.left + "px"; pop.style.top = "auto"; pop.style.bottom = (innerHeight - r.top + 8) + "px";
+  pop.innerHTML = `<h4>Gemma 4 12B <span class="faint" style="font-weight:400;font-size:12px">Q4_0</span></h4>${msg}
+    <dl class="kv"><dt>Стан</dt><dd>${{ ready: "готова", loading: "завантажується", substitute: "працює заміна", error: "зупинена" }[state.model]}</dd>
+      <dt>Швидкість</dt><dd>18 → 16 ток/с <span class="faint">виміряно</span></dd><dt>Контекст</dt><dd>33K токенів</dd>
+      <dt>Рушій</dt><dd>llama.cpp · Vulkan · RTX 4060</dd><dt>Режим</dt><dd>збалансовано</dd><dt>У черзі</dt><dd>${tasks.filter((t) => t.st === "queued").length} задачі</dd></dl>
+    <div class="acts">${state.model === "error" || state.model === "substitute" ? `<button class="btn primary" onclick="scene('${state.model === "error" ? "loading" : "ready"}')">${I("rotate", "xs")}${state.model === "error" ? "Запустити знову" : "Перевірити пам'ять знову"}</button>` : ""}
+      ${state.model === "ready" ? `<button class="btn" onclick="tryCuda()">${I("zap", "xs")}Спробувати CUDA (1,1 ГБ)</button>` : ""}
+      <button class="btn" onclick="openModels()">Змінити модель…</button>
+      ${state.model !== "loading" ? `<button class="btn" onclick="scene('loading')">${I("rotate", "xs")}Перезапустити модель</button>` : ""}</div>`;
+  pop.classList.add("on");
+}
+function tryCuda() {
+  closeOverlays();
+  toast("Завантажую CUDA (1,1 ГБ) і вимірюю…");
+  later(2600, () => toast("CUDA швидша: 27 ток/с проти 18. Залишаю CUDA, Vulkan видалено"));
+}
+function menuAt(e, items) {
+  e.stopPropagation();
+  const m = document.getElementById("menu");
+  m.innerHTML = items.map((x) => x === "-" ? "<hr>" : `<button class="${x[3] || ""}" onclick="closeOverlays();${x[2]}">${I(x[0])}${x[1]}</button>`).join("");
+  const r = e.currentTarget.getBoundingClientRect();
+  m.style.left = Math.min(r.left, innerWidth - 262) + "px"; m.style.top = (r.bottom + 6) + "px"; m.style.bottom = "auto"; m.style.transformOrigin = "top left";
+  m.classList.add("on");
+}
+function openProjectMenu(e) {
+  const p = project(state.nav);
+  menuAt(e, [["compare", "Рев'ю змін…", "openReview()"], ["book", p.agents ? "Відкрити AGENTS.md" : "Скласти AGENTS.md", p.agents ? "toast('AGENTS.md відкрито в редакторі')" : "composeAgents()"],
+    ["folder", "Показати теку", "toast('Відкрито у файловому менеджері')"], "-",
+    ["pencil", "Перейменувати", "renameProject()"], ["trash", "Прибрати проєкт…", "confirmRemoveProject()", "danger"]]);
+}
+function openTaskMenu(e) {
+  const t = task(state.sel);
+  menuAt(e, [["copy", "Копіювати відповідь", "toast('Скопійовано')"], ["msg", "Продовжити в новій задачі", "openNewTask()"],
+    ...(t.st === "working" ? [["stop", "Зупинити", "stopTask()"]] : []),
+    ...(t.st === "queued" ? [["x", "Прибрати з черги", "dequeue()"]] : []),
+    ...(isFinished(t) ? [["rotate", "Відкрити знову", "toast('Задачу повернуто в чергу')"]] : [["check", "Позначити готовою", "toast('Позначено готовою')"]]), "-",
+    ["pencil", "Перейменувати", "renameTask()"], ["trash", "Видалити задачу…", "confirmDeleteTask()", "danger"]]);
+}
+function inlineEdit(el, value, save, cancel) {
+  el.outerHTML = `<input class="inp" id="rn" style="flex:1;font-size:16px;font-weight:600;height:30px" value="${value}">`;
+  const i = document.getElementById("rn"); i.focus(); i.select();
+  let done = false;
+  const finish = (ok) => { if (done) return; done = true; ok ? save(i.value.trim() || value) : cancel(); };
+  i.onkeydown = (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") { e.stopPropagation(); finish(false); } };
+  i.onblur = () => finish(true);
+}
+function renameTask() { const t = task(state.sel); inlineEdit(document.querySelector("#work h2"), t.title, (v) => { t.title = v; renderList(); renderWork(false); }, () => renderWork(false)); }
+function renameProject() { const p = project(state.nav); inlineEdit(document.querySelector("#list h1"), p.name, (v) => { p.name = v; renderNav(); renderList(); }, renderList); }
+function confirmRemoveProject() {
+  const p = project(state.nav);
+  showSheet(`<h3>Прибрати проєкт «${p.name}»?</h3><p>Проєкт зникне з Meitapo разом із задачами. Тека на диску залишиться як є.</p>
+    <div class="footer"><span class="sp"></span><button class="btn" onclick="closeOverlays()">Скасувати</button><button class="btn dangerfill" onclick="closeOverlays();toast('Проєкт прибрано')">Прибрати</button></div>`);
+}
+function confirmDeleteTask() {
+  const t = task(state.sel);
+  showSheet(`<h3>Видалити задачу «${t.title}»?</h3><p>Розмову буде видалено. Зміни у файлах залишаться: скасуйте їх у задачі, якщо треба.</p>
+    <div class="footer"><span class="sp"></span><button class="btn" onclick="closeOverlays()">Скасувати</button><button class="btn dangerfill" onclick="closeOverlays();dequeue()">Видалити</button></div>`);
+}
+let toastTimer;
+function toast(text, action, bad) {
+  const el = document.getElementById("toast");
+  el.classList.toggle("bad", !!bad);
+  document.getElementById("toastic").innerHTML = I(bad ? "alert" : "check");
+  document.getElementById("toasttext").textContent = text;
+  const a = document.getElementById("toastact"); a.textContent = action || ""; a.style.display = action ? "" : "none";
+  el.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("on"), 3600);
+}
+
+/* palette */
+let palIdx = 0, palItems = [];
+function openPalette() {
+  closeOverlays();
+  document.getElementById("scrim").classList.add("on"); document.getElementById("palette").classList.add("on");
+  const q = document.getElementById("pq"); q.value = ""; renderPalette(); setTimeout(() => q.focus(), 60);
+}
+function renderPalette() {
+  const q = document.getElementById("pq").value.trim().toLowerCase();
+  const acts = [["plus", "Нова задача", openNewTask], ["folderplus", "Новий проєкт", openNewProject], ["compare", "Рев'ю змін", openReview],
+    ["cpu", "Змінити модель", openModels], ["gear", "Налаштування", () => openSettings()], ["shield", "Правила для команд", () => openSettings("access")],
+    ["plug", "Сервери MCP", () => openSettings("integrations")], ["palette", "Вигляд і тема", () => openSettings("look")]];
+  const match = (s) => !q || s.toLowerCase().includes(q);
+  palItems = [];
+  let h = "";
+  const add = (fn, html) => { palItems.push(fn); h += `<button class="r" data-k="${palItems.length - 1}">${html}</button>`; };
+  const ts = tasks.filter((t) => match(t.title)).slice(0, 6);
+  if (ts.length) { h += "<h6>Задачі</h6>"; ts.forEach((t) => add(() => go(t.p || "loose", t.id), `<span class="st ${t.st}">${GLYPH[t.st]}</span>${t.title}<span class="sub">${project(t.p) ? project(t.p).name : "Без проєкту"}</span>`)); }
+  const ps = projects.filter((p) => match(p.name));
+  if (ps.length) { h += "<h6>Проєкти</h6>"; ps.forEach((p) => add(() => go(p.id), `${I("folder")}${p.name}<span class="sub">${p.folder}</span>`)); }
+  const as = acts.filter((a) => match(a[1]));
+  if (as.length) { h += "<h6>Дії</h6>"; as.forEach((a) => add(a[2], `${I(a[0])}${a[1]}`)); }
+  if (!palItems.length) h = `<div class="empty" style="margin:24px">Нічого не знайдено за «${q}».</div>`;
+  const res = document.getElementById("pres"); res.innerHTML = h; palIdx = 0; markPal();
+  res.querySelectorAll(".r").forEach((b) => { b.onclick = () => runPal(+b.dataset.k); b.onmouseenter = () => { palIdx = +b.dataset.k; markPal(); }; });
+}
+function markPal() { document.querySelectorAll("#pres .r").forEach((b) => b.classList.toggle("on", +b.dataset.k === palIdx)); }
+function runPal(k) { closeOverlays(); setTimeout(palItems[k], 60); }
+function paletteKey(e) {
+  if (e.key === "ArrowDown") { palIdx = Math.min(palIdx + 1, palItems.length - 1); markPal(); e.preventDefault(); }
+  if (e.key === "ArrowUp") { palIdx = Math.max(palIdx - 1, 0); markPal(); e.preventDefault(); }
+  if (e.key === "Enter" && palItems.length) runPal(palIdx);
+}
+
+/* =====================================================================
+   Settings
+   ===================================================================== */
+const SECTIONS = [
+  ["models", "Моделі", "cpu", "#0a84ff", "Яка модель працює і як вона зважує швидкість проти якості."],
+  ["access", "Доступ", "shield", "#34c759", "Кожен запис у файл, команду й запит в інтернет ви схвалюєте самі. Тут — де й що можна без питань. Секрети (~/.ssh, сховища паролів) і власні дані Meitapo моделі недоступні ніколи."],
+  ["integrations", "Інтеграції", "link", "#5e5ce6", "Звідки Meitapo бере знання й інструменти ззовні."],
+  ["instructions", "Інструкції", "filetext", "#ff9f0a", "Що модель знає про вас у кожній задачі."],
+  ["look", "Вигляд", "palette", "#ff375f", "Змінюється одразу і зберігається на цьому комп'ютері."],
+  ["system", "Система", "drive", "#8e8e93", "Визначено автоматично."],
+];
+function openSettings(sec) {
+  closeOverlays();
+  if (sec) state.settings.sec = sec;
+  document.getElementById("sfind").value = "";
+  document.getElementById("settings").classList.add("on");
+  renderSettingsNav(); renderSettings();
+}
+function closeSettings() { document.getElementById("settings").classList.remove("on"); document.getElementById("restartbar").classList.remove("on"); }
+function renderSettingsNav() {
+  const nav = document.getElementById("snav");
+  nav.innerHTML = '<div class="hl" id="shl"></div>' + SECTIONS.map(([id, name, icon, color]) =>
+    `<button class="item" data-s="${id}"><span class="sicon" style="background:${color}">${I(icon)}</span><span class="lb">${name}</span></button>`).join("");
+  nav.querySelectorAll("[data-s]").forEach((b) => b.onclick = () => { state.settings.sec = b.dataset.s; document.getElementById("sfind").value = ""; renderSettings(); moveSHl(); });
+  moveSHl(true);
+}
+function moveSHl(instant) { place(document.getElementById("shl"), document.querySelector(`#snav [data-s="${state.settings.sec}"]`), instant); }
+const sw = (on, fn) => `<button class="switch${on ? " on" : ""}" onclick="this.classList.toggle('on');${fn}"></button>`;
+const segOf = (opts, value, fn) => `<span class="seg" style="margin:0"><span class="thumb"></span>${opts.map(([v, l]) => `<button class="${v === value ? "on" : ""}" onclick="${fn}('${v}', this)">${l}</button>`).join("")}</span>`;
+const chg = (id, on) => `<span class="chg${on ? " on" : ""}" id="chg-${id}" title="Змінено. Натисніть, щоб повернути типове" onclick="resetSetting('${id}')">змінено</span>`;
+const srow = (title, desc, control, id, changed) => `<div class="srow"><div class="tx"><b>${title}${id ? chg(id, changed) : ""}</b>${desc ? `<span class="d">${desc}</span>` : ""}</div>${control}</div>`;
+function renderSettings() {
+  const s = state.settings;
+  const sec = SECTIONS.find((x) => x[0] === s.sec);
+  let h = `<div class="inner" id="sinner"><h2>${sec[1]}</h2><p class="intro">${sec[4]}</p>`;
+  if (s.sec === "models") {
+    h += `<div class="group"><div class="rows">
+      ${srow("Головна модель", "Виконує задачі й відповідає в розмові. Рекомендована для цього комп'ютера: Gemma 4 12B.", `<span class="muted" style="font-size:12.5px;white-space:nowrap">Gemma 4 12B</span><button class="btn small" onclick="openModels()">Змінити…</button>`)}
+      ${srow("Швидкість чи якість", "Швидше — менша модель або коротший контекст; якість — більша модель і повільніші відповіді. Зараз модель запущена як «збалансовано».",
+        segOf([["fast", "Швидше"], ["balanced", "Баланс"], ["quality", "Якість"]], s.speed, "setSpeed"), "speed", s.speed !== "balanced")}
+      ${srow("Міркування перед відповіддю", "Модель спершу міркує: точніше, але довше. Діє з наступного повідомлення; те саме, що кнопка біля поля вводу.", sw(s.thinking, "setThinking(this)"), "thinking", !s.thinking)}
+    </div></div>
+    <div class="group"><h5>Моделі на диску</h5><div class="rows">
+      <div class="lrow"><span class="grow">Gemma 4 12B · Q4_0 · 7,0 ГБ <span class="faint">· з Ollama, без копії</span></span><span class="tag ac">працює</span></div>
+      <div class="lrow"><span class="grow">Qwen3 8B · Q4_K_M · 5,0 ГБ</span><button class="btn small danger" onclick="this.closest('.lrow').remove();toast('Модель видалено з диска: звільнено 5,0 ГБ')">Видалити</button></div>
+      <div class="addrow"><span class="muted" style="flex:1;font-size:12.5px">Моделі з Ollama Meitapo запускає там, де вони лежать. Свій файл GGUF можна імпортувати.</span><button class="btn small">${I("download", "xs")}Імпортувати GGUF…</button></div></div></div>`;
+  }
+  if (s.sec === "access") {
+    h += `<div class="group"><h5>Довірені теки</h5><div class="rows">
+      ${state.folders.map((f, i) => `<div class="lrow">${I("folder", "s")}<code class="grow" style="font-size:12.5px">${f.f}</code>
+        ${segOf([["read", "читає"], ["auto", "змінює"]], f.a, "segPick2")}<button class="x" title="Більше не довіряти" onclick="state.folders.splice(${i},1);renderSettings()">${I("x", "s")}</button></div>`).join("")}
+      <div class="addrow"><span class="muted" style="flex:1;font-size:12.5px">«Читає» — читає без питань; «змінює» — ще й записує без питань. Кожен запис однаково видно в задачі, і його можна скасувати.</span><button class="btn small" onclick="state.folders.push({f:'~/projects/landing',a:'read'});renderSettings()">${I("folderplus", "xs")}Додати теку…</button></div></div>
+      <p>Інші теки модель відкриває лише з вашого дозволу: «Один раз», «Завжди» (тека стане довіреною) або «Заборонити».</p></div>
+    <div class="group"><h5>Правила для команд</h5><div class="rows">
+      ${state.rules.map((r, i) => `<div class="lrow"><span class="rulechip ${r.e}">${r.e === "allow" ? "дозволити" : "заборонити"}</span><code class="grow" style="font-size:12.5px">${r.p}</code>
+        <span class="faint" style="font-size:12px">${r.f || "усюди"}</span><button class="x" title="Видалити правило" onclick="state.rules.splice(${i},1);renderSettings()">${I("x", "s")}</button></div>`).join("")}
+      <div class="addrow"><span class="scopes" id="rulekind"><button class="on" data-e="allow" onclick="segPick(this)">Дозволити</button><button data-e="deny" onclick="segPick(this)">Заборонити</button></span>
+        <input class="inp mono" id="rulein" placeholder="pytest *" onkeydown="if(event.key==='Enter')addRule()">
+        <span class="popup"><select id="rulewhere"><option value="">усюди</option>${state.folders.map((f) => `<option>${f.f}</option>`).join("")}</select>${I("down", "xs")}</span><button class="btn small" onclick="addRule()">Додати</button></div>
+      <div id="ruleerr"></div></div>
+      <p>«Дозволити»: команда виконується без питань, але її вивід усе одно видно в задачі. «Заборонити»: не виконується ніколи, модель дізнається чому. * в кінці — будь-які слова далі. Команду з $змінними, $(…) чи записом у файл через &gt; однаково буде показано вам. Правило додається й кнопкою «Завжди» на запиті команди.</p></div>`;
+  }
+  if (s.sec === "integrations") {
+    h += `<div class="group"><h5>Пошук в інтернеті</h5><div class="rows">
+      ${srow("Зараз шукає", state.braveKey ? "Brave Search (ваш ключ)" : "DuckDuckGo, Вікіпедія", `<span class="tag ${state.braveKey ? "ac" : "gray"}">${state.braveKey ? "Brave" : "без ключа"}</span>`)}
+      <div class="addrow"><input class="inp mono" placeholder="${state.braveKey ? "ключ збережено" : "Ключ Brave Search API"}" ${state.braveKey ? "disabled" : ""}>
+        ${state.braveKey ? `<button class="btn small danger" onclick="state.braveKey=false;renderSettings()">Прибрати ключ</button>` : `<button class="btn small" onclick="state.braveKey=true;renderSettings();toast('Ключ збережено')">Зберегти ключ</button>`}</div></div>
+      <p>Без ключа — DuckDuckGo і Вікіпедія; з ключем Brave Search — надійніше. Ключ видає api-dashboard.search.brave.com, він зберігається лише на цьому комп'ютері. Кожен пошук і кожну сторінку ви дозволяєте самі.</p></div>
+    <div class="group"><h5>Сервери MCP</h5><div class="rows">
+      ${state.servers.map((v, i) => `<div class="server"><div class="sh"><i class="dot ${{ ready: "", error: "bad", off: "off", starting: "load" }[v.st]}"></i><b>${v.n}</b><code title="${v.cmd}">${v.cmd}</code>
+          <span class="tag ${{ ready: "ok", error: "no", off: "gray", starting: "ac" }[v.st]}">${{ ready: "працює", error: "помилка", off: "вимкнено", starting: "запускається…" }[v.st]}</span>
+          ${sw(v.st !== "off", `toggleServer(${i}, this)`)}
+          <button class="round" title="Перезапустити" onclick="restartServer(${i})">${I("rotate", "s")}</button><button class="round" title="Видалити сервер" onclick="state.servers.splice(${i},1);renderSettings()">${I("trash", "s")}</button></div>
+        ${v.st === "ready" ? `<div class="sl">інструментів: ${v.tools}${v.offered < v.tools ? ` · моделі дано ${v.offered} з ${v.tools}` : ""}${v.env.length ? ` · змінні: ${v.env.join(", ")}` : ""}</div>` : ""}
+        ${v.st === "error" ? `<div class="sl">${v.err}</div><pre>${v.said}</pre>` : ""}
+        ${v.allowed.length ? `<div class="sl">завжди дозволено: ${v.allowed.map((a) => `<button class="chipx" title="Знову питати про цей інструмент" onclick="this.remove()">${a} ${I("x", "xs")}</button>`).join("")}</div>` : ""}</div>`).join("")}
+      <div class="server"><div class="sh"><b>Додати сервер</b></div>
+        <div style="display:grid;grid-template-columns:150px 1fr;gap:8px;margin-top:8px"><input class="inp" id="mcpname" placeholder="назва: github"><input class="inp mono" id="mcpcmd" placeholder="npx -y @modelcontextprotocol/server-github"></div>
+        <textarea class="inp mono" rows="2" style="margin-top:8px" placeholder="змінні середовища, по одній на рядок: GITHUB_TOKEN=…"></textarea>
+        <div id="mcperr"></div><div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="btn small primary" onclick="addServer()">Додати сервер</button></div></div></div>
+      <p>Програми, що дають моделі інструменти (база даних, трекер задач, браузер). Сервер запускається з вашими правами — додавайте лише ті, яким довіряєте. Кожен виклик ви схвалюєте самі, або «завжди» для одного інструмента; кожен виклик із запитом і відповіддю видно в задачі. Значення змінних ніде не показуються, лише їхні назви.</p></div>`;
+  }
+  if (s.sec === "instructions") {
+    h += `<div class="group"><h5>Ваші інструкції</h5><div class="rows"><div class="srow block"><textarea class="inp" rows="6" style="border:0;background:none;box-shadow:none;padding:2px 0" placeholder="Наприклад: Пиши коротко. Код — з типами й тестами.">Відповідай українською. Код і коментарі — англійською. Пиши коротко.</textarea></div>
+      <div class="addrow" style="justify-content:flex-end"><span class="faint" style="flex:1;font-size:12px">68 з 4000 символів</span><button class="btn small primary" onclick="toast('Інструкції збережено')">Зберегти</button></div></div>
+      <p>Модель отримує їх у кожній задачі: як писати, якою мовою код, чого уникати. Інструкції окремого проєкту — у файлі AGENTS.md у його теці.</p></div>`;
+  }
+  if (s.sec === "look") {
+    h += `<div class="group"><div class="rows">
+      ${srow("Тема", "", `<span class="themes">${[["system", "Як у системі", "sy"], ["light", "Світла", ""], ["dark", "Темна", "dk"]].map(([v, l, c]) =>
+        `<button class="theme${s.theme === v ? " on" : ""}" onclick="setTheme('${v}')"><span class="pv ${c}"><span class="a"></span><span class="b"><i></i><i style="width:70%"></i><i style="width:50%"></i></span></span>${l}</button>`).join("")}</span>`)}
+      ${srow("Акцент", "Колір того, що працює зараз, і кнопок дії.", `<span class="swatches">${[["blue", "#0a6cff", "Синій"], ["teal", "#0f9f8f", "Бірюзовий"], ["purple", "#7a4fe0", "Фіолетовий"], ["pink", "#e0367e", "Рожевий"], ["graphite", "#8e8e93", "Графіт"]].map(([v, c, l]) =>
+        `<button class="sw${s.accent === v ? " on" : ""}" title="${l}" style="background:${c};--sw:${c}" onclick="setAccent('${v}')"></button>`).join("")}</span>`, "accent", s.accent !== "blue")}
+      ${srow("Деталі дій моделі", "Розгорнуто: під кожною дією видно вивід команди, вміст файлу чи зміни. Коротко: рядок на дію, деталі — у задачі по кліку. Запити на дозвіл завжди показують усе.",
+        segOf([["full", "Розгорнуто"], ["brief", "Коротко"]], s.detail, "setDetail"), "detail", s.detail !== "full")}
+      ${srow("Щільність", "Скільки місця між повідомленнями й рядками списків.", segOf([["normal", "Звичайна"], ["compact", "Щільна"]], s.density, "setDensity"), "density", s.density !== "normal")}
+      ${srow("Розмір тексту", "Відступи масштабуються разом із ним.", `<span class="slider">A<input type="range" min="12" max="16" step="1" value="${s.size}" oninput="setSize(this.value)"><span style="font-size:16px">A</span><span id="sizev" style="width:38px">${s.size} px</span></span>`, "size", s.size !== 13)}
+      ${srow("Мова", "Мова інтерфейсу. Розмови й задачі не зачіпаються.", `<span class="popup"><select><option>Як у системі</option><option>Українська</option><option>English</option></select>${I("down", "xs")}</span>`)}
+      ${srow("Зменшити рух", "Без анімацій; так само діє системне налаштування.", sw(document.documentElement.classList.contains("still"), "document.documentElement.classList.toggle('still')"))}
+    </div></div>`;
+  }
+  if (s.sec === "system") {
+    h += `<div class="group"><h5>Цей комп'ютер</h5><div class="rows"><table class="tbl">
+      <tr><td>Процесор</td><td>12th Gen Intel Core i5-12450H · 8 ядер · AVX2</td></tr><tr><td>Оперативна пам'ять</td><td>15,3 ГБ · вільно 9,8 ГБ</td></tr>
+      <tr><td>Відеокарта</td><td>NVIDIA GeForce RTX 4060 Laptop · 8 ГБ</td></tr><tr><td>Диск</td><td>вільно 82 ГБ</td></tr></table></div></div>
+    <div class="group"><h5>Рушій</h5><div class="rows"><table class="tbl">
+      <tr><td>llama.cpp</td><td>b6120 · Vulkan</td></tr><tr><td>Швидкість</td><td>генерація 18,4 ток/с · читання запиту 410 ток/с · крок агента 3,2 с <span class="faint">виміряно</span></td></tr></table>
+      <div class="addrow"><span class="muted" style="flex:1;font-size:12.5px">Відеокарта NVIDIA працює через Vulkan. CUDA може бути швидшою; Meitapo виміряє обидві й залишить швидшу.</span><button class="btn small" onclick="tryCuda()">${I("zap", "xs")}Спробувати CUDA (1,1 ГБ)</button></div>
+      <div class="addrow"><span class="muted" style="flex:1;font-size:12.5px">Виміряти швидкість ще раз (~1 хв).</span><button class="btn small" onclick="toast('Вимірюю…')">${I("activity", "xs")}Виміряти</button></div></div></div>
+    <div class="group"><h5>Про Meitapo</h5><div class="rows"><table class="tbl"><tr><td>Версія</td><td>0.4.0</td></tr><tr><td>Дані</td><td><code>~/.local/share/meitapo</code></td></tr></table></div></div>`;
+  }
+  h += `</div>`;
+  const pane = document.getElementById("spane");
+  pane.innerHTML = h; pane.scrollTop = 0;
+  const inner = document.getElementById("sinner");
+  inner.classList.add("enter"); setTimeout(() => inner.classList.remove("enter"), 700);
+  pane.querySelectorAll(".seg").forEach((x) => segThumb(x, true));
+}
+function filterSettings(q) {
+  q = q.trim().toLowerCase();
+  if (!q) return renderSettings();
+  // Search every section: open the first one that matches and show only its matching groups.
+  for (const [id] of SECTIONS) {
+    state.settings.sec = id; renderSettings();
+    const pane = document.getElementById("spane");
+    if (pane.querySelector(".group") && [...pane.querySelectorAll(".group")].some((g) => g.textContent.toLowerCase().includes(q))) {
+      pane.querySelectorAll(".group").forEach((g) => g.style.display = g.textContent.toLowerCase().includes(q) ? "" : "none");
+      pane.querySelectorAll(".srow").forEach((r) => r.style.display = r.textContent.toLowerCase().includes(q) || !r.closest(".group").querySelector(".srow") ? "" : "none");
+      pane.querySelectorAll(".srow").forEach((r) => { if (![...r.closest(".rows").querySelectorAll(".srow")].some((x) => x.textContent.toLowerCase().includes(q))) r.style.display = ""; });
+      moveSHl(); return;
+    }
+  }
+  document.getElementById("spane").innerHTML = `<div class="inner"><div class="empty"><b>Нічого не знайдено</b>Спробуйте інше слово: «модель», «команди», «тема».</div></div>`;
+}
+function markChg(id, on) { const el = document.getElementById("chg-" + id); if (el) el.classList.toggle("on", on); }
+function resetSetting(id) {
+  if (id === "speed") { state.settings.speed = "balanced"; document.getElementById("restartbar").classList.remove("on"); }
+  if (id === "thinking") state.settings.thinking = state.thinking = true;
+  if (id === "accent") setAccent("blue");
+  if (id === "detail") setDetail("full");
+  if (id === "density") setDensity("normal");
+  if (id === "size") setSize(13);
+  renderSettings();
+}
+function segPick2(v, b) { segPick(b); }
+function setSpeed(v, b) { segPick(b); state.settings.speed = v; markChg("speed", v !== "balanced"); document.getElementById("restartbar").classList.toggle("on", v !== "balanced"); }
+function setThinking(b) { state.thinking = state.settings.thinking = b.classList.contains("on"); markChg("thinking", !state.thinking); }
+function setDetail(v, b) { if (b) segPick(b); state.settings.detail = v; document.documentElement.classList.toggle("brief", v === "brief"); markChg("detail", v !== "full"); }
+function setDensity(v, b) { if (b) segPick(b); state.settings.density = v; document.documentElement.style.setProperty("--gap", v === "compact" ? ".7" : "1"); markChg("density", v !== "normal"); }
+function setSize(v) { state.settings.size = +v; document.documentElement.style.setProperty("--size", v + "px"); const e = document.getElementById("sizev"); if (e) e.textContent = v + " px"; markChg("size", +v !== 13); }
+function setAccent(v) { state.settings.accent = v; document.documentElement.dataset.accent = v === "blue" ? "" : v; if (document.getElementById("settings").classList.contains("on")) renderSettings(); }
+function setTheme(v) {
+  state.settings.theme = v;
+  const dark = v === "dark" || (v === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+  if (document.getElementById("settings").classList.contains("on")) renderSettings();
+}
+function addRule() {
+  const v = document.getElementById("rulein").value.trim();
+  const kind = document.querySelector("#rulekind .on").dataset.e;
+  if (!v || /[$>|;&`<]/.test(v) || v.split(" ").slice(0, -1).includes("*")) {
+    document.getElementById("ruleerr").innerHTML = `<div class="err" style="padding:0 14px 10px">«${v || "порожньо"}» — не правило. Потрібна одна проста команда, * лише останнім словом, без $, &gt;, | та інших операторів.</div>`; return;
+  }
+  state.rules.push({ p: v, e: kind, f: document.getElementById("rulewhere").value }); renderSettings();
+}
+function addServer() {
+  const n = document.getElementById("mcpname").value.trim(), c = document.getElementById("mcpcmd").value.trim();
+  const err = !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(n) ? `Назва сервера: малі латинські літери, цифри, - та _, до 32 знаків. «${n}» не підходить.` : !c ? "Вкажіть команду, що запускає сервер." :
+    state.servers.some((v) => v.n === n) ? `Сервер «${n}» уже є.` : "";
+  if (err) { document.getElementById("mcperr").innerHTML = `<div class="err">${err}</div>`; return; }
+  state.servers.push({ n, cmd: c, st: "starting", tools: 0, offered: 0, env: [], allowed: [] }); renderSettings();
+  later(1800, () => { const v = state.servers.find((x) => x.n === n); if (v) { v.st = "ready"; v.tools = 7; v.offered = 7; if (document.getElementById("settings").classList.contains("on")) renderSettings(); } });
+}
+function toggleServer(i, b) { const v = state.servers[i]; v.st = b.classList.contains("on") ? "starting" : "off"; renderSettings(); if (v.st === "starting") later(1400, () => { v.st = v.n === "postgres" ? "error" : "ready"; renderSettings(); }); }
+function restartServer(i) { const v = state.servers[i]; v.st = "starting"; renderSettings(); later(1400, () => { v.st = v.n === "postgres" ? "error" : "ready"; renderSettings(); }); }
+
+/* =====================================================================
+   Scenes: moments that need a special state
+   ===================================================================== */
+function scene(name) {
+  closeOverlays();
+  if (name === "first") return firstRun();
+  if (name === "pipeline") { resetT1(); go("shop", "t1"); later(900, approveWrite); return; }
+  if (name === "refusal") { toast("До ~/.ssh у моделі немає доступу: там секрети. Модель отримала це пояснення.", "", true); return; }
+  state.model = name;
+  renderModelCard(); refreshComposer();
+  if (name === "loading") later(4000, () => { if (state.model === "loading") { state.model = "ready"; renderModelCard(); refreshComposer(); toast("Модель готова: 18,4 ток/с"); } });
+}
+function resetT1() {
+  state.timers.forEach(clearTimeout); state.timers = []; state.allowAll = false;
+  const t = task("t1"); Object.assign(t, { st: "waiting", why: "Дозвольте записати server/routes/books.js", ag: "2 хв", stage: 1 });
+  tasks.splice(tasks.indexOf(t), 1); tasks.unshift(t);
+  const n = task("t3"); Object.assign(n, { st: "queued", why: "", ag: "", stage: 0, pos: 1 }); task("t4").pos = 2;
+  renderNav();
+}
+function firstRun() {
+  const ob = document.getElementById("onboard");
+  ob.innerHTML = `<div class="box"><div class="logo">${I("sparkle", "l")}</div><h1>Вітаємо в Meitapo</h1>
+    <p class="lead">Підберу модель під ваш комп'ютер і запущу її. Це потрібно зробити лише один раз. Усе працює на цьому комп'ютері: ваші повідомлення нікуди не надсилаються.</p>
+    <div class="detect" id="detect"><span class="spin" style="color:var(--accent)"></span><span class="shimmer">Визначаю, що є на цьому комп'ютері…</span></div><div id="obrest"></div></div>`;
+  ob.classList.add("on");
+  later(1400, () => {
+    document.getElementById("detect").remove();
+    const rest = document.getElementById("obrest");
+    rest.innerHTML = `<div class="hw"><span>${I("cpu", "s")}<b>Intel i5-12450H</b></span><span><b>15,3 ГБ</b> RAM</span><span><b>RTX 4060</b> 8 ГБ</span><span>${I("drive", "s")}вільно <b>82 ГБ</b></span></div>
+      <div class="models"><div class="mrow on"><b>Gemma 4 12B <span class="faint" style="font-weight:400;font-size:12px">Q4_0</span></b><span class="tags"><span class="tag ac">Рекомендовано</span><span class="tag gray">уже є в Ollama</span></span>
+        <span class="nums"><span>Розмір 7,0 ГБ</span><span>18 → 16 ток/с <span class="faint">оцінка</span></span><span>Контекст 33K</span></span></div></div>
+      <p class="muted" style="font-size:12.5px;margin-top:8px">Модель уже є на диску (Ollama) — завантажувати не треба. Рушій llama.cpp буде завантажено (~25–60 МБ). <button class="btn link small" onclick="openModels()">Інші моделі…</button></p>
+      <div class="phase" id="phase"><button class="btn primary" style="height:36px;padding:0 20px" onclick="runSetup()">${I("download", "s")}Встановити й запустити</button></div>`;
+    settle(rest);
+  });
+}
+function runSetup() {
+  const ph = document.getElementById("phase");
+  const steps = [["Завантажую рушій llama.cpp (Vulkan)", 15, "42 МБ"], ["Завантажую модель у пам'ять", 70, "7,0 ГБ"],
+    ["Перший запуск: вимірюю, наскільки швидко модель працює тут, щоб обрати відеокарту чи процесор. Це буває лише раз.", 100, "~1 хв"]];
+  ph.innerHTML = `<div class="progress" style="height:8px"><i id="pbar"></i></div><small><span id="ptxt"></span><span id="psize"></span></small>`;
+  steps.forEach(([txt, pct, size], i) => later(i * 1400, () => {
+    document.getElementById("ptxt").textContent = txt; document.getElementById("psize").textContent = size;
+    document.getElementById("pbar").style.width = pct + "%";
+  }));
+  later(steps.length * 1400 + 400, () => { document.getElementById("onboard").classList.remove("on"); state.model = "ready"; renderModelCard(); toast("Модель готова: 18,4 ток/с, виміряно"); });
+}
+
+/* =====================================================================
+   Start
+   ===================================================================== */
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    const open = ["sheet", "palette", "modelpop", "menu"].some((id) => document.getElementById(id).classList.contains("on"));
+    if (open) closeOverlays(); else if (document.getElementById("settings").classList.contains("on")) closeSettings();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === "k") { e.preventDefault(); openPalette(); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "n") { e.preventDefault(); openNewTask(); }
+  if ((e.ctrlKey || e.metaKey) && e.key === ",") { e.preventDefault(); openSettings(); }
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".popover") && !e.target.closest(".modelcard")) {
+    ["modelpop", "menu", "scenepop"].forEach((id) => document.getElementById(id).classList.remove("on"));
+  }
+});
+setTheme("system");
+renderNav(); renderModelCard(); renderList(); renderWork(true);
+document.fonts.ready.then(() => { moveNavHl(true); moveTaskHl(true); const seg = document.getElementById("seg"); if (seg) segThumb(seg, true); });
+</script>
+</body>
+</html>
