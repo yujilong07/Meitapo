@@ -113,13 +113,23 @@ function reviewItem(review: ReviewSummary): Item {
   };
 }
 
+/** The request that says where a chat is: one under way (an approval it waits for stays
+ * in sight when a follow-up is queued), else one waiting its turn, else the latest that
+ * started. A request cancelled before it started never counts. */
+function placing(tasks: Task[]): Task | null {
+  const newest = (list: Task[]) => list.reduce<Task | null>((a, b) => (!a || b.number > a.number ? b : a), null);
+  return (
+    newest(tasks.filter((t) => ["running", "checking", "reviewing", "waiting"].includes(t.stage))) ??
+    newest(tasks.filter((t) => t.stage === "queued")) ??
+    newest(tasks.filter((t) => t.started != null))
+  );
+}
+
 /** Every task the window can show. */
 const all = $derived.by((): Item[] => {
-  const latest = new Map<string, Task>();
-  for (const task of app.tasks) {
-    const seen = latest.get(task.chat_id);
-    if (!seen || task.number > seen.number) latest.set(task.chat_id, task);
-  }
+  const byChat = new Map<string, Task[]>();
+  for (const task of app.tasks) byChat.set(task.chat_id, [...(byChat.get(task.chat_id) ?? []), task]);
+  const latest = new Map([...byChat].map(([chat, tasks]) => [chat, placing(tasks)] as const));
   const wants = new Set(wanting(app.tasks).map((task) => task.id));
   const queue = app.tasks.filter((task) => task.stage === "queued");
   const out: Item[] = [];
@@ -178,7 +188,7 @@ function dayStart(offset = 0): number {
 /** When, in a row: how long it has run for what is under way, else the time of day, or the
  * date for an earlier day. */
 export function stamp(item: Item): string {
-  if (item.group === "wait" || item.group === "work") {
+  if ((item.group === "wait" && item.glyph !== "asked") || item.group === "work") {
     const spent = Math.max(0, Date.now() / 1000 - item.when);
     return spent < 3600 ? minutes.format(Math.max(1, Math.round(spent / 60))) : hours.format(Math.round(spent / 3600));
   }
@@ -225,6 +235,7 @@ export async function select(key: string | null): Promise<void> {
   if (kind === "chat") {
     app.review = null;
     if (app.current?.id === id) return;
+    app.current = null; // nothing is sent to the chat left while the new one loads
     const chat = await api<Chat>(`/chats/${id}`);
     if (app.sel === key) app.current = chat;
   } else {

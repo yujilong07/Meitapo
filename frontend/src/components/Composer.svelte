@@ -60,6 +60,7 @@
   async function submit() {
     const value = text.trim();
     if (!value || !ready) return; // while the model works, it joins the queue
+    if (app.sel?.startsWith("chat:") && !app.current) return; // the open chat is still loading
     text = "";
     try {
       // In an open chat, a request there; with none open, a new task in the place shown.

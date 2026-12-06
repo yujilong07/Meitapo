@@ -272,7 +272,7 @@ class AccessView(BaseModel):
 class CommandView(BaseModel):
     command: str
     cwd: str
-    status: Literal["pending", "running", "done", "rejected", "timeout"] = "pending"
+    status: Literal["pending", "running", "done", "rejected", "timeout", "stopped"] = "pending"
     exit_code: int | None = None
     output: str = ""
     rules: list[str] = []  # the user's rules that allowed it, or the one that refused it
@@ -665,6 +665,8 @@ class ChatService:
                 for call in message.tool_calls:
                     if call.status in ("running", "awaiting"):
                         call.status, call.output = "rejected", "Interrupted before it ran."
+                    if call.command and call.command.status == "running":
+                        call.command = call.command.model_copy(update={"status": "stopped"})
             self._chats[chat.id] = chat
 
     def _save(self, chat: Chat) -> None:
@@ -1304,8 +1306,10 @@ class ChatService:
                     stuck = stuck or "step_limit"
                     self._stuck(chat, stuck, failure=last_error if last_failed else "")
         except asyncio.CancelledError:
-            if answer.status == "streaming":
-                answer.status = "stopped"  # _stream / _run_one recorded the rest
+            # Stopped while it wrote, or while a tool ran after it wrote (a command): the
+            # task ends as stopped, never as answered. _stream / _run_one recorded the rest.
+            if answer.status in ("streaming", "done"):
+                answer.status = "stopped"
         finally:
             self._auto_approve.discard(chat.id)  # "allow everything" lasts one task
             chat.updated = _now()
@@ -2392,7 +2396,14 @@ class ChatService:
             def live(text: str) -> None:  # the runner's thread: the output so far
                 loop.call_soon_threadsafe(self._live_output, chat, answer, call, text)
 
-            code, output = await asyncio.to_thread(run_command, command, on_output=live)
+            stop = threading.Event()
+            try:
+                code, output = await asyncio.to_thread(run_command, command, on_output=live, stop=stop)
+            except asyncio.CancelledError:  # the user pressed stop: the command is stopped too
+                stop.set()
+                seconds = round(time.monotonic() - started, 1)
+                call.command = call.command.model_copy(update={"status": "stopped", "seconds": seconds})
+                raise
             status = "timeout" if code is None else "done"
             seconds = round(time.monotonic() - started, 1)
             update = {"status": status, "exit_code": code, "output": output, "seconds": seconds}

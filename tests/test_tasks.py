@@ -233,3 +233,35 @@ def test_tasks_left_running_by_a_closed_app_load_as_interrupted(tmp_path: Path):
     assert loaded[0].waiting_in is None and loaded[0].step is None
     path.write_text("{broken")
     assert TaskStore(path).tasks == []  # a damaged file does not stop the app
+
+
+def test_stop_stops_a_running_command_and_its_card_says_so(tmp_path: Path):
+    """Stop during a long command (npm install): the command is stopped with its group, at
+    once, and its card ends as stopped, never left running with output still coming."""
+    import time
+
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    done = json.dumps({"waits": False, "goes_on": False, "options": []})
+    model = Model([sse(call("run_command", {"command": "echo start; sleep 30", "cwd": "~"})), words("Ок.")], [done])
+    policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    service = _service(tmp_path, model, policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"),
+                       auto_decide=lambda call: "approve")  # fmt: skip
+
+    async def scenario():
+        chat = service.create()
+        task = service.send(chat.id, "Запусти.")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            calls = [c for m in chat.messages for c in m.tool_calls]
+            if calls and calls[0].command and calls[0].command.output:
+                break
+        started = time.monotonic()
+        service.stop(chat.id)
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task, time.monotonic() - started
+
+    chat, task, took = asyncio.run(scenario())
+    ran = [c for m in chat.messages for c in m.tool_calls][0]
+    assert ran.command.status == "stopped" and ran.status == "rejected" and ran.command.output.strip() == "start"
+    assert (task.stage, task.outcome) == ("stopped", "stopped") and took < 3

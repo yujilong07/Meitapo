@@ -112,7 +112,7 @@ export interface AccessView {
 export interface CommandView {
   command: string;
   cwd: string;
-  status: "pending" | "running" | "done" | "rejected" | "timeout";
+  status: "pending" | "running" | "done" | "rejected" | "timeout" | "stopped";
   exit_code: number | null;
   output: string;
   rules: string[]; // the user's rules that allowed it, or the one that refused it

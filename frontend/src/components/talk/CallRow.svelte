@@ -21,6 +21,7 @@
   import Undo2 from "@lucide/svelte/icons/undo-2";
   import type { Component } from "svelte";
   import { lang, t, tf, tn, toolText, tx } from "../../lib/i18n";
+  import { hunks } from "../../lib/format";
   import { decide, notify, undoChange } from "../../lib/store.svelte";
   import type { ToolCall } from "../../lib/types";
   import Out from "./Out.svelte";
@@ -67,11 +68,13 @@
       ? "ask"
       : call.status === "running"
         ? "run"
-        : call.status === "rejected"
-          ? "no"
-          : call.status === "error" && !call.command
-            ? "fail"
-            : "done",
+        : call.command?.status === "stopped"
+          ? "stopped"
+          : call.status === "rejected"
+            ? "no"
+            : call.status === "error" && !call.command
+              ? "fail"
+              : "done",
   );
   const verb = $derived.by(() => {
     if (asksAccess) return t("act.access.ask");
@@ -101,6 +104,7 @@
     if (asksAccess) return "";
     if (denied) return t("act.no.you");
     const c = call.command;
+    if (c?.status === "stopped") return [t("act.stopped"), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (c?.status === "rejected") return c.rules.length ? t("act.no.rule") : t("act.no.you");
     if (call.status === "rejected") return t("act.no.you");
     if (call.status === "running" || awaiting) return "";
@@ -133,8 +137,7 @@
   const output = $derived.by((): { text: string; end?: boolean; kind?: "diff" } | null => {
     if (asksAccess) return null;
     if (call.change) {
-      const diff = call.change.diff.split("\n").filter((l) => l && !l.startsWith("---") && !l.startsWith("+++"));
-      return { text: diff.join("\n"), kind: "diff" };
+      return { text: hunks(call.change.diff), kind: "diff" };
     }
     if (call.command) return { text: call.command.output, end: true };
     if (call.status === "rejected") return null;

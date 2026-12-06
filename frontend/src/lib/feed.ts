@@ -100,13 +100,14 @@ export function blocks(chat: Chat, queued: Task[], busy: boolean): Block[] {
     }
     const streaming = m.status === "streaming";
     if (m.reasoning) row({ kind: "think", key: `think:${m.id}`, message: m });
+    // a call's id comes from the model server and may repeat across steps: keyed by its message
     // the words, or the dots while nothing has come yet
     if (m.content.trim() || m.kind === "question" || (streaming && !m.reasoning && !m.tool_calls.length))
       block({ kind: "text", key: m.id, message: m });
     for (const call of m.tool_calls) {
       const steps = call.name === "update_plan" && call.status === "done" ? planOf(call.detail?.plan) : null;
-      if (steps) block({ kind: "plan", key: call.id, steps, carried: false });
-      else row({ kind: "call", key: call.id, call });
+      if (steps) block({ kind: "plan", key: `${m.id}:${call.id}`, steps, carried: false });
+      else row({ kind: "call", key: `${m.id}:${call.id}`, call });
     }
     if (endOf(m)) row({ kind: "end", key: `end:${m.id}`, message: m });
   }

@@ -522,14 +522,18 @@ def applied_message(change: Change, policy: Policy | None = None) -> str:
 
 
 def run_command(
-    command: Command, timeout: float = COMMAND_TIMEOUT, on_output: Callable[[str], None] | None = None
+    command: Command,
+    timeout: float = COMMAND_TIMEOUT,
+    on_output: Callable[[str], None] | None = None,
+    stop: threading.Event | None = None,
 ) -> tuple[int | None, str]:
-    """Run an approved command; returns (exit code or None on timeout, output tail).
+    """Run an approved command; returns (exit code, or None when it was stopped: the
+    timeout, or `stop` set by the user; the output's end).
 
-    It ends when its output closes, as `communicate` would: a program it left running
-    with the output open is stopped at the timeout with the rest of its group.
-    `on_output` gets the output so far while it runs (at most every LIVE_EVERY seconds,
-    from another thread), so the user sees a long command work."""
+    It ends when it exits and its output closes, as `communicate` would, all within the
+    timeout: a program it leaves running, with the output open or not, is stopped with
+    its group. `on_output` gets the output so far while it runs (at most every LIVE_EVERY
+    seconds, from another thread), so the user sees a long command work."""
     process = subprocess.Popen(
         ["bash", "-lc", command.command] if os.name == "posix" else command.command,
         cwd=command.cwd,
@@ -541,9 +545,10 @@ def run_command(
     )
     kept = bytearray()  # the end of the output; a command may print gigabytes
     cut = False
+    show = on_output
 
     def read() -> None:
-        nonlocal cut
+        nonlocal cut, show
         assert process.stdout is not None
         last = 0.0
         while data := process.stdout.read1(65536):
@@ -551,28 +556,44 @@ def run_command(
             if len(kept) > 8 * OUTPUT_LIMIT:
                 del kept[: len(kept) - 4 * OUTPUT_LIMIT]
                 cut = True
-            if on_output is not None and time.monotonic() - last >= LIVE_EVERY:
+            if show is not None and time.monotonic() - last >= LIVE_EVERY:
                 last = time.monotonic()
-                on_output(_tail(bytes(kept), cut))
+                try:
+                    show(_tail(bytes(kept), cut))
+                except Exception:  # the window went away: the command goes on, the pipe drains
+                    show = None
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
-    reader.join(timeout)
-    code: int | None
-    if reader.is_alive():
-        if os.name == "posix":
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass  # the shell ended; a child holds the output
-        else:
-            process.kill()
+    deadline = time.monotonic() + timeout
+    code: int | None = None
+    while time.monotonic() < deadline and not (stop is not None and stop.is_set()):
+        if reader.is_alive():
+            reader.join(0.1)
+            continue
+        try:
+            code = process.wait(0.1)  # the output closed; the program may still run
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    if code is None:
+        _stop_group(process)
         reader.join(5)  # a program that left the group may keep the output open
-        process.wait()
-        code = None
-    else:
-        code = process.wait()
     return code, _tail(bytes(kept), cut)
+
+
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # the group is gone already
+    else:
+        process.kill()
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _found(matches: list[str], more: bool = False) -> dict[str, int]:

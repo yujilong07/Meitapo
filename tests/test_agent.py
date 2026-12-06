@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import threading
 import time
 from pathlib import Path
 
@@ -182,6 +183,31 @@ def test_a_program_a_command_leaves_running_is_stopped_at_the_timeout(home: Path
     started = time.monotonic()
     code, output = run_command(Command(command="sleep 30 & echo started", cwd=home, shown_cwd="~"), timeout=0.5)
     assert code is None and output.strip() == "started" and time.monotonic() - started < 5
+
+
+def test_a_program_that_closes_its_output_is_still_stopped_at_the_timeout(home: Path):
+    """`npm run dev >/dev/null 2>&1`: the output closes at once, the program goes on."""
+    started = time.monotonic()
+    code, _ = run_command(Command(command="sleep 30 >/dev/null 2>&1", cwd=home, shown_cwd="~"), timeout=0.5)
+    assert code is None and time.monotonic() - started < 3
+
+
+def test_a_command_stops_when_the_user_stops_it(home: Path):
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    started = time.monotonic()
+    code, output = run_command(Command(command="echo on; sleep 30", cwd=home, shown_cwd="~"), stop=stop)
+    assert code is None and output.strip() == "on" and time.monotonic() - started < 3
+
+
+def test_a_failing_output_callback_never_stalls_the_command(home: Path):
+    """The window went away mid-command (the event loop closed): the pipe still drains."""
+
+    def gone(text: str) -> None:
+        raise RuntimeError("Event loop is closed")
+
+    code, output = run_command(Command(command="seq 1 200000; echo end", cwd=home, shown_cwd="~"), timeout=10, on_output=gone)
+    assert code == 0 and output.endswith("end\n")
 
 
 def test_a_command_shows_its_output_while_it_runs_and_keeps_the_end(home: Path):

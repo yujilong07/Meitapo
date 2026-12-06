@@ -54,7 +54,7 @@
     <div class="markdown" onclick={onClick}>{@html html}</div>
     {#if message.options.length}
       <div class="opts">
-        {#each message.options as option (option)}
+        {#each message.options as option, i (i)}
           <button class="opt" class:chosen={option === chosen} disabled={!open} onclick={() => pick(option)}>{option}</button>
         {/each}
       </div>

@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { hunks } from "../lib/format";
+
   let { diff, maxHeight = 360 }: { diff: string; maxHeight?: number } = $props();
 
   const lines = $derived(
-    diff
+    hunks(diff)
       .split("\n")
-      .filter((line) => line && !line.startsWith("---") && !line.startsWith("+++"))
+      .filter(Boolean)
       .map((line) => ({
         text: line,
         kind: line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx",

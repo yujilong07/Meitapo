@@ -26,3 +26,11 @@ export function speed(n: number | null | undefined): string {
   if (n == null) return "—";
   return n >= 10 ? n.toFixed(0) : n.toFixed(1);
 }
+
+/** A unified diff without its file headers ("--- a/x", "+++ b/x" before the first hunk); a
+ * removed line that starts with "--" (an SQL comment) is a line of the change, never a header. */
+export function hunks(diff: string): string {
+  const lines = diff.split("\n");
+  const first = lines.findIndex((line) => line.startsWith("@@"));
+  return (first < 0 ? lines : lines.slice(first)).filter((line, i, all) => line || i < all.length - 1).join("\n");
+}

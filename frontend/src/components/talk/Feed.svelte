@@ -175,6 +175,8 @@
           </div>
         {/if}
       </div>
+    {:else if app.sel?.startsWith("chat:") && !chat}
+      <!-- the chat chosen is loading: no welcome flashes in between -->
     {:else if place.project}
       {@const project = place.project}
       <div class="welcome">
