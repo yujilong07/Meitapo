@@ -487,18 +487,37 @@ def test_the_appearance_is_kept_by_the_core_and_served_with_the_page(tmp_path: P
 
     with TestClient(app, base_url=ORIGIN) as client:
         assert served(client.get("/").text)["theme"] == "system"
-        look = {"theme": "dark", "accent": "cyan", "density": "compact", "size": 15, "language": "en"}
+        look = {"theme": "dark", "accent": "teal", "density": "compact", "size": 16, "language": "en", "reduce_motion": True}
         shown = client.patch("/api/settings", headers=headers, json={"appearance": look}).json()
         assert shown["appearance"] == look
         page = client.get("/")
         assert page.headers["Cache-Control"] == "no-store" and "script-src 'self'" in page.headers["Content-Security-Policy"]
         assert served(page.text) == look
         assert client.get("/index.html").text == page.text
-        for bad in ({"size": 40}, {"theme": "neon"}):
+        for bad in ({"size": 40}, {"theme": "neon"}, {"accent": "neon"}):
             assert client.patch("/api/settings", headers=headers, json={"appearance": look | bad}).status_code == 422
-    assert load_settings(tmp_path / "settings.json").appearance.accent == "cyan"
+    assert load_settings(tmp_path / "settings.json").appearance.accent == "teal"
     (tmp_path / "settings.json").write_text('{"speed": "fast"}')  # saved by a version without it
     assert load_settings(tmp_path / "settings.json").appearance.theme == "system"
+
+
+def test_a_look_saved_by_another_version_never_resets_the_settings(tmp_path: Path):
+    """The accents of the first look become the nearest current ones; a part of the look this
+    version cannot read falls back alone, and the folders, rules and model stay."""
+    path = tmp_path / "settings.json"
+    saved = {"speed": "fast", "command_rules": [{"pattern": "npm test *", "effect": "allow"}]}
+    path.write_text(json.dumps(saved | {"appearance": {"accent": "cyan", "theme": "dark", "size": 15}}))
+    look = load_settings(path).appearance
+    assert (look.accent, look.theme, look.size) == ("teal", "dark", 15)
+    for old, now in {"acid": "blue", "magenta": "pink", "amber": "blue", "white": "graphite"}.items():
+        path.write_text(json.dumps({"appearance": {"accent": old}}))
+        assert load_settings(path).appearance.accent == now
+    path.write_text(json.dumps(saved | {"appearance": {"accent": "neon", "size": 40, "theme": "dark", "glow": 1}}))
+    kept = load_settings(path)
+    assert kept.speed is SpeedPreference.FAST and kept.command_rules[0].pattern == "npm test *"
+    assert (kept.appearance.accent, kept.appearance.size, kept.appearance.theme) == ("blue", 13, "dark")
+    path.write_text(json.dumps(saved | {"appearance": "dark"}))
+    assert load_settings(path).speed is SpeedPreference.FAST and load_settings(path).appearance.theme == "system"
 
 
 def test_the_model_is_never_restarted_under_a_task(tmp_path: Path):

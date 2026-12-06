@@ -283,11 +283,8 @@
   }
 
   .diagnosis strong {
-    font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 400;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
     color: var(--amber);
   }
 
@@ -326,11 +323,9 @@
 
   .diagnosis .label {
     margin-top: 8px;
-    font-family: var(--mono);
     color: var(--faint);
-    font-size: 10.5px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
   }
 
   .diagnosis pre,

@@ -11,20 +11,21 @@
     width: 7px;
     height: 7px;
     flex: none;
-    background: var(--faint);
-    transition: background var(--t) var(--ease);
+    border-radius: 50%;
+    background: var(--tertiary);
+    transition: background-color var(--t) var(--ease);
   }
 
   .ready {
-    background: var(--acid);
+    background: var(--green);
   }
 
   .loading,
   .measuring,
   .installing,
   .detecting {
-    background: var(--amber);
-    animation: pulse 1.2s var(--ease) infinite;
+    background: var(--accent);
+    animation: live 1.6s ease-out infinite;
   }
 
   .error,

@@ -310,10 +310,8 @@
 
   .tabs button {
     padding: 8px 14px 9px;
-    font-family: var(--mono);
-    font-size: 10.5px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--dim);
     box-shadow: inset 0 -1px 0 transparent;
     transition:

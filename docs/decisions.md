@@ -874,6 +874,17 @@ hybrid and settings mockups.
   to choose from), soft shadows, motion on transform and opacity with one easing curve,
   none with reduced motion. Animated layers are removed when they end (WebKitGTK keeps
   stale ones).
+- **Built in stages**, each its own commit: tokens and shared components; the window
+  shell; the conversation and its action timeline; settings, first run and review; task
+  titles. Until a screen is redrawn, the names of the first look (`--acid`, `--rule`, ...)
+  point at the new tokens, so every screen keeps working.
+- **Appearance settings**: the accents are now blue (the default), teal, purple, pink and
+  graphite; each reads as text on the window, and in dark the light ones carry dark text
+  on their fills. A saved accent of the first look becomes the nearest new one (cyan →
+  teal, magenta → pink, white → graphite, acid and amber → blue). Text size goes up to
+  16 px, and "reduce motion" turns animations off as the system setting does. A part of
+  the look a version cannot read falls back to its default alone: before, it reset every
+  setting, folders and rules included.
 
 Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
 complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).

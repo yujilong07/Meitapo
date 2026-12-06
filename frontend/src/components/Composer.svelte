@@ -205,8 +205,6 @@
     padding: 7px 16px;
     font-size: 11.5px;
     font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
     background: var(--acid);
     color: var(--on-acid);
     clip-path: var(--cut);

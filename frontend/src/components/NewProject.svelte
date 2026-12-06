@@ -79,9 +79,8 @@
   }
 
   .field > span {
-    font-size: 10.5px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--faint);
   }
 

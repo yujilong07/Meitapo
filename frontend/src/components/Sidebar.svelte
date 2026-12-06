@@ -192,10 +192,9 @@
     justify-content: center;
     gap: 6px;
     padding: 10px 6px 9px;
-    font-size: 10.5px;
-    letter-spacing: 0.1em;
+    font-size: 11.5px;
+    font-weight: 600;
     white-space: nowrap;
-    text-transform: uppercase;
     color: var(--dim);
     box-shadow: inset 0 -1px 0 transparent;
     transition:

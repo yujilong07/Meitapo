@@ -6,7 +6,7 @@
 import { api } from "./api";
 
 export type Theme = "system" | "dark" | "light";
-export type Accent = "acid" | "cyan" | "magenta" | "amber" | "white";
+export type Accent = "blue" | "teal" | "purple" | "pink" | "graphite";
 export type Density = "normal" | "compact";
 export type Language = "system" | "uk" | "en";
 
@@ -16,13 +16,21 @@ export interface Appearance {
   density: Density;
   size: number; // the interface text size in px; everything scales with it
   language: Language;
+  reduce_motion: boolean; // no animations; the system's own setting does the same
 }
 
-export const ACCENTS: Accent[] = ["acid", "cyan", "magenta", "amber", "white"];
-export const SIZES = [12, 13, 14, 15];
+export const ACCENTS: Accent[] = ["blue", "teal", "purple", "pink", "graphite"];
+export const SIZES = [12, 13, 14, 15, 16];
 export const BASE_SIZE = 13; // the size the interface is drawn for
 
-export const DEFAULT_LOOK: Appearance = { theme: "system", accent: "acid", density: "normal", size: BASE_SIZE, language: "system" };
+export const DEFAULT_LOOK: Appearance = {
+  theme: "system",
+  accent: "blue",
+  density: "normal",
+  size: BASE_SIZE,
+  language: "system",
+  reduce_motion: false,
+};
 
 function pick<T>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
@@ -42,6 +50,7 @@ function loadAppearance(): Appearance {
     density: pick(saved.density, ["normal", "compact"] as const, DEFAULT_LOOK.density),
     size: pick(saved.size, SIZES, DEFAULT_LOOK.size),
     language: pick(saved.language, ["system", "uk", "en"] as const, DEFAULT_LOOK.language),
+    reduce_motion: saved.reduce_motion === true,
   };
 }
 
@@ -55,6 +64,7 @@ export function applyAppearance(): void {
   root.dataset.theme = light ? "light" : "dark";
   root.dataset.accent = look.accent;
   root.dataset.density = look.density;
+  root.dataset.motion = look.reduce_motion ? "reduce" : "system";
   root.style.setProperty("--zoom", String(look.size / BASE_SIZE));
 }
 

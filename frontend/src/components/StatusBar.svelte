@@ -153,9 +153,8 @@
   }
 
   .badge {
-    font-size: 10px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--faint);
   }
 

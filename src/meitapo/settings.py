@@ -24,6 +24,9 @@ class ModelRef(BaseModel):
     quant: str
 
 
+_OLD_ACCENTS = {"acid": "blue", "cyan": "teal", "magenta": "pink", "amber": "blue", "white": "graphite"}
+
+
 class Appearance(BaseModel):
     """How the interface looks. Kept here, not in the window: the window runs in private
     mode on a new port each launch, so it keeps nothing itself. The page is served with it
@@ -32,10 +35,17 @@ class Appearance(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     theme: Literal["system", "dark", "light"] = "system"
-    accent: Literal["acid", "cyan", "magenta", "amber", "white"] = "acid"
+    accent: Literal["blue", "teal", "purple", "pink", "graphite"] = "blue"
     density: Literal["normal", "compact"] = "normal"
-    size: int = Field(default=13, ge=12, le=15)  # the interface text size in px; all scales with it
+    size: int = Field(default=13, ge=12, le=16)  # the interface text size in px; all scales with it
     language: Literal["system", "uk", "en"] = "system"
+    reduce_motion: bool = False  # no animations; the system's own setting does the same
+
+    @field_validator("accent", mode="before")
+    @classmethod
+    def _renamed_accent(cls, value: object) -> object:
+        """The accents of the first look (decision 19), as the nearest of the current ones."""
+        return _OLD_ACCENTS.get(value, value) if isinstance(value, str) else value
 
 
 class Settings(BaseModel):
@@ -68,6 +78,25 @@ class Settings(BaseModel):
                 if isinstance(item, dict) and isinstance(item.get("pattern"), str):
                     folder = item.get("folder")
                     kept.append(CommandRule(pattern=item["pattern"], effect="deny", folder=folder if isinstance(folder, str) else ""))
+        return kept
+
+    @field_validator("appearance", mode="before")
+    @classmethod
+    def _look_field_by_field(cls, value: object) -> object:
+        """Each part of the look read on its own: one this version cannot read (a value from a
+        newer version, an edit by hand) falls back to its default alone, and never resets all
+        the settings (load_settings falls back to the defaults on any error)."""
+        if isinstance(value, Appearance):
+            return value
+        if not isinstance(value, dict):
+            return {}
+        kept = {}
+        for name, item in value.items():
+            try:
+                Appearance.model_validate({name: item})
+            except ValidationError:
+                continue
+            kept[name] = item
         return kept
 
     @field_validator("mcp_servers", mode="before")

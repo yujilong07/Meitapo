@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import { onMount } from "svelte";
   import Board from "./components/Board.svelte";
   import ChatView from "./components/ChatView.svelte";
@@ -32,7 +33,7 @@
 
 {#if !app.runtime}
   <div class="splash">
-    <span class="word">MEITAPO</span>
+    <span class="word">Meitapo</span>
     <span class="sweep" aria-hidden="true"><span></span></span>
     <p>{t("status.connecting")}</p>
   </div>
@@ -66,7 +67,7 @@
 {/if}
 
 {#if app.notice}
-  <div class="toast" role="alert">{app.notice}</div>
+  <div class="toast" role="alert"><CircleAlert size={16} />{app.notice}</div>
 {/if}
 
 <style>
@@ -96,9 +97,9 @@
     display: grid;
     place-content: center;
     justify-items: center;
-    gap: 16px;
-    color: var(--dim);
-    animation: fade var(--t-slow) var(--ease) both;
+    gap: 14px;
+    color: var(--secondary);
+    animation: fade var(--t-slow) var(--ease-out) both;
   }
 
   .splash p {
@@ -106,17 +107,19 @@
   }
 
   .word {
-    font-weight: 700;
-    letter-spacing: 0.3em;
-    color: var(--bright);
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--label);
   }
 
   .sweep {
     position: relative;
     display: block;
-    width: 140px;
-    height: 1px;
-    background: var(--rule-2);
+    width: 120px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--fill);
     overflow: hidden;
   }
 
@@ -124,29 +127,39 @@
     position: absolute;
     inset: 0;
     width: 33%;
-    background: var(--acid);
+    border-radius: 2px;
+    background: var(--accent);
     animation: sweep 1.3s var(--ease) infinite;
   }
 
+  /* an error said in one line, at the top, as the toasts of the design */
   .toast {
     position: fixed;
-    bottom: calc(var(--statusbar) + 16px);
+    top: 16px;
     left: 50%;
-    max-width: min(560px, 90vw);
-    padding: 10px 16px;
-    background: var(--raise);
-    border: 1px solid var(--rule-2);
-    border-left: 2px solid var(--red);
-    font-family: var(--font);
     z-index: 50;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(560px, 90vw);
+    padding: 9px 16px 9px 14px;
+    border-radius: 20px;
+    background: var(--card);
+    border: 1px solid var(--separator);
+    box-shadow: var(--shadow-l);
     transform: translateX(-50%);
     animation: toast var(--t-slow) var(--ease) both;
+  }
+
+  .toast :global(svg) {
+    flex: none;
+    color: var(--red);
   }
 
   @keyframes toast {
     from {
       opacity: 0;
-      transform: translate(-50%, 8px);
+      transform: translate(-50%, -12px);
     }
   }
 </style>

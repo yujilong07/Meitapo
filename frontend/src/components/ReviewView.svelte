@@ -219,10 +219,8 @@
 
   h2 {
     margin: 0 0 10px;
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 400;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
     color: var(--faint);
   }
 
@@ -306,9 +304,8 @@
   }
 
   .badge {
-    font-size: 10px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--dim);
   }
 
@@ -340,9 +337,8 @@
   }
 
   .suggested > span {
-    font-size: 10.5px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--faint);
   }
 

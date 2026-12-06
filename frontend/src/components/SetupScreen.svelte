@@ -340,10 +340,8 @@
 
   h3 {
     margin: 0 0 10px;
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 400;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
     color: var(--faint);
   }
 
@@ -431,10 +429,8 @@
     display: inline-block;
     margin-left: 8px;
     padding: 0 6px;
-    font-family: var(--mono);
-    font-size: 10px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
     border: 1px solid var(--rule-2);
     color: var(--dim);
     vertical-align: 2px;

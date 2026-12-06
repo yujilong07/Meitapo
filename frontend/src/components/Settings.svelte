@@ -7,6 +7,8 @@
   import { onMount, tick } from "svelte";
   import { ACCENTS, DEFAULT_LOOK, SIZES, look, setLook as saveLook } from "../lib/appearance.svelte";
   import type { Accent, Appearance, Density, Language, Theme } from "../lib/appearance.svelte";
+  import Segmented from "./ui/Segmented.svelte";
+  import Switch from "./ui/Switch.svelte";
   import { memory } from "../lib/format";
   import { t, tf, tx } from "../lib/i18n";
   import {
@@ -88,6 +90,7 @@
         { id: "density", changed: look.density !== DEFAULT_LOOK.density },
         { id: "size", changed: look.size !== DEFAULT_LOOK.size },
         { id: "language", changed: look.language !== DEFAULT_LOOK.language },
+        { id: "motion", changed: look.reduce_motion !== DEFAULT_LOOK.reduce_motion },
       ],
     },
     { id: "system", rows: [{ id: "hardware" }] },
@@ -214,13 +217,7 @@
 <svelte:window onkeydown={keydown} />
 
 {#snippet seg(options: readonly string[], value: string | undefined, label: (v: string) => string, pick: (v: string) => void)}
-  <div class="seg" role="radiogroup">
-    {#each options as option (option)}
-      <button role="radio" aria-checked={option === value} class:on={option === value} onclick={() => pick(option)}>
-        {label(option)}
-      </button>
-    {/each}
-  </div>
+  <Segmented {options} {value} {label} onpick={pick} />
 {/snippet}
 
 <div class="settings">
@@ -275,9 +272,7 @@
                     {#if runtime?.speed}· {t("settings.speed.running")} <b>{tx(`settings.speed.${runtime.speed}`)}</b>{/if}
                   </span>
                 {:else if row.id === "thinking"}
-                  {@render seg(["true", "false"], String(settings?.thinking ?? false), (v) =>
-                    v === "true" ? t("settings.on") : t("settings.off"), (v) => run(() => setThinking(v === "true")))}
-                  <span class="auto">{t("settings.default")}: <b>{t("settings.off")}</b></span>
+                  <Switch on={settings?.thinking ?? false} label={t("settings.thinking.name")} onchange={(on) => run(() => setThinking(on))} />
                 {:else if row.id === "folders"}
                   <div class="list">
                     {#each folders as folder (folder.path)}
@@ -428,10 +423,12 @@
                       <button
                         role="radio"
                         aria-checked={look.accent === accent}
+                        aria-label={tx(`settings.accent.${accent}`)}
                         class:on={look.accent === accent}
                         title={tx(`settings.accent.${accent}`)}
+                        data-swatch={accent}
                         onclick={() => setLook("accent", accent as Accent)}
-                      ><i data-swatch={accent}></i></button>
+                      ><i></i></button>
                     {/each}
                   </div>
                   <span class="auto">{tx(`settings.accent.${look.accent}`)}</span>
@@ -442,6 +439,8 @@
                   <span class="auto">{t("settings.default")}: <b>{DEFAULT_LOOK.size}</b></span>
                 {:else if row.id === "language"}
                   {@render seg(LANGUAGES, look.language, (v) => tx(`settings.language.${v}`), (v) => setLanguage(v as Language))}
+                {:else if row.id === "motion"}
+                  <Switch on={look.reduce_motion} label={t("settings.motion.name")} onchange={(on) => setLook("reduce_motion", on)} />
                 {:else if row.id === "hardware" && runtime}
                   <div class="list">
                     <div class="hw"><span>{runtime.hardware.cpu}</span><span>{memory(runtime.hardware.ram_bytes)}</span></div>
@@ -670,34 +669,10 @@
     font-size: 11.5px;
   }
 
-  .seg {
-    display: inline-flex;
-    flex-wrap: wrap;
-    border: 1px solid var(--rule-2);
-  }
 
-  .seg button {
-    padding: 5px 12px;
-    color: var(--dim);
-    border-right: 1px solid var(--rule-2);
-    transition:
-      color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease);
-  }
 
-  .seg button:last-child {
-    border-right: 0;
-  }
 
-  .seg button:hover:not(.on) {
-    color: var(--bright);
-    background: var(--hover);
-  }
 
-  .seg button.on {
-    background: var(--text);
-    color: var(--void);
-  }
 
   .list {
     width: 100%;
@@ -919,57 +894,51 @@
 
   .swatches {
     display: flex;
-    gap: 8px;
+    gap: 10px;
   }
 
   .swatches button {
-    width: 26px;
-    height: 26px;
-    padding: 3px;
-    border: 1px solid var(--rule-2);
-    transition: border-color var(--t-fast) var(--ease);
+    position: relative;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border-radius: 50%;
+    transition: transform var(--t) var(--ease);
   }
 
-  .swatches button.on {
-    border-color: var(--text);
+  .swatches button:hover {
+    transform: scale(1.1);
   }
 
   .swatches i {
     display: block;
     width: 100%;
     height: 100%;
+    border-radius: 50%;
   }
 
-  /* each swatch shows its colour as the current theme would draw it */
-  i[data-swatch="acid"] {
-    background: #d4ff3a;
+  .swatches button.on::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    border: 2px solid var(--sw);
   }
-  i[data-swatch="cyan"] {
-    background: #38f2e0;
-  }
-  i[data-swatch="magenta"] {
-    background: #ff3fa4;
-  }
-  i[data-swatch="amber"] {
-    background: #ffb020;
-  }
-  i[data-swatch="white"] {
-    background: #e8e8e8;
-  }
-  :global(:root[data-theme="light"]) i[data-swatch="acid"] {
-    background: #557000;
-  }
-  :global(:root[data-theme="light"]) i[data-swatch="cyan"] {
-    background: #00756b;
-  }
-  :global(:root[data-theme="light"]) i[data-swatch="magenta"] {
-    background: #c0136b;
-  }
-  :global(:root[data-theme="light"]) i[data-swatch="amber"] {
-    background: #8f5600;
-  }
-  :global(:root[data-theme="light"]) i[data-swatch="white"] {
-    background: #1d1f24;
+
+  /* each swatch shows its colour as the current theme draws it (app.css) */
+  [data-swatch="blue"] { --sw: #0a6cff; }
+  [data-swatch="teal"] { --sw: #0a7f73; }
+  [data-swatch="purple"] { --sw: #7a4fe0; }
+  [data-swatch="pink"] { --sw: #d42a72; }
+  [data-swatch="graphite"] { --sw: #6e6e73; }
+  :global(:root[data-theme="dark"]) [data-swatch="blue"] { --sw: #3b8cff; }
+  :global(:root[data-theme="dark"]) [data-swatch="teal"] { --sw: #2fd4c0; }
+  :global(:root[data-theme="dark"]) [data-swatch="purple"] { --sw: #a988ff; }
+  :global(:root[data-theme="dark"]) [data-swatch="pink"] { --sw: #ff6fa8; }
+  :global(:root[data-theme="dark"]) [data-swatch="graphite"] { --sw: #a1a1a6; }
+
+  .swatches i {
+    background: var(--sw);
   }
 
   .nothing {

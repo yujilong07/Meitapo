@@ -268,8 +268,6 @@
     background: var(--acid);
     color: var(--on-acid);
     font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
     font-size: 11px;
     animation: pulse 2.4s var(--ease) infinite;
   }
@@ -317,8 +315,6 @@
     display: flex;
     justify-content: space-between;
     font-size: 11px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
     color: var(--text);
   }
 
@@ -576,8 +572,6 @@
 
   .stage .n {
     font-size: 11px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
     color: var(--dim);
   }
 
