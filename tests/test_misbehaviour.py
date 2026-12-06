@@ -1001,7 +1001,7 @@ def test_earlier_tasks_that_fill_the_context_are_shortened_once(home: Path, tmp_
     last = model.stepped[-1]["messages"]
     assert last[1]["content"].startswith(spec.strip())  # the chat's first request stays whole
     second = next(m for m in last if str(m.get("content", "")).startswith("Далі:"))
-    assert len(second["content"]) < 1700  # a later one is clipped
+    assert len(second["content"].rsplit("\n\n", 1)[0]) < 1700  # a later one is clipped (the task's note follows it)
     assert all(len(str(m.get("content", ""))) < 1400 for m in last if m["role"] == "assistant")
     assert len(json.dumps(last)) < 0.6 * len(json.dumps(model.stepped[0]["messages"]))
 

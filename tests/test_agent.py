@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from meitapo.agent.changes import ChangeError, ChangeLog
 from meitapo.agent.tools import OUTPUT_LIMIT, Command, Toolbox, run_command, system_prompt
 from meitapo.agent.workspace import PathError, Policy, Workspace
+from meitapo.agent.workflows import guidance
 from meitapo.app.chat import Chat, ChatService, Message, history
 from meitapo.app.events import EventBus
 
@@ -687,11 +688,11 @@ def test_finished_tasks_are_sent_compacted():
     sent = history(chat, None)
     # The chat works on files: its words are a quote in the facts, not a turn of the model's.
     assert sent[:3] == [
-        {"role": "user", "content": "виправ ~/x"},
+        {"role": "user", "content": f"виправ ~/x\n\n{guidance('виправ ~/x')}"},
         {"role": "user", "content": "[Meitapo] Steps taken for that request: read_file ~/x/main.c; run_command make test -> exit 2.\n"
                                     "[Meitapo] The reply that ended it, quoted (only the steps above were done):\n"
                                     "> Не вийшло: бракує ctype.h."},
-        {"role": "user", "content": "спробуй ще"},
+        {"role": "user", "content": f"спробуй ще\n\n{guidance('спробуй ще')}"},
     ]  # fmt: skip
     assert sent[3]["tool_calls"][0]["id"] == "b" and sent[4] == {"role": "tool", "tool_call_id": "b", "content": "int main"}
     chat.messages.append(Message(role="assistant", content="Готово."))
@@ -729,7 +730,7 @@ def test_an_empty_diagnosis_is_not_sent_to_the_model():
         Message(role="user", content="make it"),
         Message(role="note", kind="diagnosis", content=""),
     ])  # fmt: skip
-    assert [m["content"] for m in history(chat, None)] == ["make it"]
+    assert [m["content"] for m in history(chat, None)] == [f"make it\n\n{guidance('make it')}"]
 
 
 def test_junk_lines_and_fake_requirements_are_cleaned():
@@ -844,7 +845,8 @@ def test_the_reply_language_is_named_at_the_end_of_each_message():
 
     chat = Chat(messages=[Message(role="user", content="як запустити?"), Message(role="note", content="[Meitapo] x")])
     sent = [m["content"] for m in history(chat, None, "Ukrainian")]
-    assert sent == ["як запустити?\n\n(Відповідай українською.)", "[Meitapo] x"]
+    # the task's note first, the language last (decision 48)
+    assert sent == [f"як запустити?\n\n{guidance('як запустити?')} (Відповідай українською.)", "[Meitapo] x"]
     assert language_reminder("Ukrainian", "how do I run it?") == ""  # wrote in English: answer in English
     assert language_reminder("German", "wie?") == "(Reply in German.)"
     assert language_reminder(None, "як?") == ""

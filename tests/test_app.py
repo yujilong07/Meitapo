@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from gguf_writer import dense_model
 from starlette.websockets import WebSocketDisconnect
 
+from meitapo.agent.workflows import guidance
 from meitapo.app import runtime as runtime_module
 from meitapo.app.chat import Chat, ChatError, ChatService, Message
 from meitapo.app.events import EventBus
@@ -91,7 +92,7 @@ def test_an_answer_streams_in_and_is_saved(tmp_path: Path):
     assert (answer.content, answer.reasoning, answer.status) == ("Hello", "hmm ", "done")
     assert answer.stats.cached_tokens == 20 and answer.stats.context_used == 27
     # the whole history goes out unchanged, so llama-server can reuse its prompt cache
-    assert seen["messages"] == [{"role": "user", "content": "Hi there"}]
+    assert seen["messages"] == [{"role": "user", "content": f"Hi there\n\n{guidance('Hi there')}"}]
     assert seen["cache_prompt"] is True
     assert seen["chat_template_kwargs"] == {"enable_thinking": True}
     assert "".join(e["content"] for e in bus.events if e["type"] == "delta") == "Hello"

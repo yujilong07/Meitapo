@@ -37,6 +37,11 @@ class RecordingBus(EventBus):
         return out
 
 
+def _asked(content: str) -> str:
+    """The request a user entry carries, without the note the app adds after it (decision 48)."""
+    return content.split("\n\n")[0]
+
+
 def _service(tmp_path: Path, handler, bus: EventBus | None = None, **kwargs) -> ChatService:
     return ChatService(
         bus or EventBus(), lambda: "http://model", root=tmp_path / "chats",
@@ -62,7 +67,7 @@ def test_requests_run_one_at_a_time_in_order(tmp_path: Path):
         gate = asyncio.Event()
 
         def handler(request: httpx.Request) -> httpx.Response:
-            sent.append(json.loads(request.content)["messages"][-1]["content"])
+            sent.append(_asked(json.loads(request.content)["messages"][-1]["content"]))
             if len(sent) == 1:
                 return httpx.Response(200, content=_held(gate, "A"))
             return httpx.Response(200, content=sse({"content": "B"}))
@@ -92,7 +97,7 @@ def test_a_second_request_in_the_same_chat_waits_and_sees_the_first_answer(tmp_p
         gate = asyncio.Event()
 
         def handler(request: httpx.Request) -> httpx.Response:
-            histories.append([m["content"] for m in json.loads(request.content)["messages"]])
+            histories.append([_asked(m["content"]) for m in json.loads(request.content)["messages"]])
             if len(histories) == 1:
                 return httpx.Response(200, content=_held(gate, "відповідь"))
             return httpx.Response(200, content=sse({"content": "ще"}))
@@ -118,7 +123,7 @@ def test_a_waiting_request_can_be_cancelled_and_a_stop_starts_the_next(tmp_path:
         gate = asyncio.Event()
 
         def handler(request: httpx.Request) -> httpx.Response:
-            sent.append(json.loads(request.content)["messages"][-1]["content"])
+            sent.append(_asked(json.loads(request.content)["messages"][-1]["content"]))
             if len(sent) == 1:
                 return httpx.Response(200, content=_held(gate, "A"))
             return httpx.Response(200, content=sse({"content": "C"}))
