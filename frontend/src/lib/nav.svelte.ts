@@ -4,7 +4,7 @@
 
 import { api, initialChat, post } from "./api";
 import { lang, t, tf, toolText, tx } from "./i18n";
-import { app, wanting } from "./store.svelte";
+import { app, cancelledEarly, wanting } from "./store.svelte";
 import type { Chat, ChatSummary, Project, Review, ReviewSummary, Task } from "./types";
 
 /** A place in the sidebar: what waits for the user, what runs, a project (its id), or the
@@ -114,14 +114,16 @@ function reviewItem(review: ReviewSummary): Item {
 }
 
 /** The request that says where a chat is: one under way (an approval it waits for stays
- * in sight when a follow-up is queued), else one waiting its turn, else the latest that
- * started. A request cancelled before it started never counts. */
+ * in sight when a follow-up is queued), else one waiting its turn, else the newest. A
+ * request the user took out of the queue counts only when there is no other (one the app
+ * closed on before it started does count: it was interrupted). */
 function placing(tasks: Task[]): Task | null {
   const newest = (list: Task[]) => list.reduce<Task | null>((a, b) => (!a || b.number > a.number ? b : a), null);
   return (
     newest(tasks.filter((t) => ["running", "checking", "reviewing", "waiting"].includes(t.stage))) ??
     newest(tasks.filter((t) => t.stage === "queued")) ??
-    newest(tasks.filter((t) => t.started != null))
+    newest(tasks.filter((t) => !cancelledEarly(t))) ??
+    newest(tasks)
   );
 }
 
@@ -236,7 +238,13 @@ export async function select(key: string | null): Promise<void> {
     app.review = null;
     if (app.current?.id === id) return;
     app.current = null; // nothing is sent to the chat left while the new one loads
-    const chat = await api<Chat>(`/chats/${id}`);
+    let chat: Chat;
+    try {
+      chat = await api<Chat>(`/chats/${id}`);
+    } catch (error) {
+      if (app.sel === key) app.sel = null; // never a blank pane that silently takes no messages
+      throw error;
+    }
     if (app.sel === key) app.current = chat;
   } else {
     app.current = null;

@@ -534,8 +534,8 @@ def run_command(
     timeout, or `stop` set by the user; the output's end).
 
     It ends when it exits and its output closes, as `communicate` would, all within the
-    timeout: a program it leaves running, with the output open or not, is stopped with
-    its group. `on_output` gets the output so far while it runs (at most every LIVE_EVERY
+    timeout; past it, or on `stop`, its whole group is stopped. (A program it starts in the
+    background with its output closed is not waited for, as before.) `on_output` gets the output so far while it runs (at most every LIVE_EVERY
     seconds, from another thread), so the user sees a long command work."""
     process = subprocess.Popen(
         ["bash", "-lc", command.command] if os.name == "posix" else command.command,
@@ -579,7 +579,9 @@ def run_command(
             break
         except subprocess.TimeoutExpired:
             continue
-    if code is None:
+    if code is None and not reader.is_alive():
+        code = process.poll()  # it ended in the last moment before the deadline
+    if code is None or (stop is not None and stop.is_set()):
         _stop_group(process)
         reader.join(5)  # a program that left the group may keep the output open
     return code, _tail(bytes(kept), cut)

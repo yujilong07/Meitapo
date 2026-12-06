@@ -199,11 +199,17 @@ export async function send(text: string): Promise<void> {
 
 /** Tasks that want the user: one waiting for an approval, or one that ended with a
  * question nobody answered yet (no later request in its chat). */
+/** A request the user took out of the queue before it started: it never answered anything. */
+export function cancelledEarly(task: Task): boolean {
+  return task.started == null && task.outcome === "stopped";
+}
+
 export function wanting(tasks: Task[]): Task[] {
   return tasks.filter(
     (task) =>
       task.stage === "waiting" ||
-      (task.outcome === "asked" && !tasks.some((later) => later.chat_id === task.chat_id && later.number > task.number)),
+      (task.outcome === "asked" &&
+        !tasks.some((later) => later.chat_id === task.chat_id && later.number > task.number && !cancelledEarly(later))),
   );
 }
 

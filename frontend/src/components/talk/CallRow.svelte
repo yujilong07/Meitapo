@@ -68,7 +68,7 @@
       ? "ask"
       : call.status === "running"
         ? "run"
-        : call.command?.status === "stopped"
+        : call.command?.status === "stopped" || call.command?.status === "interrupted"
           ? "stopped"
           : call.status === "rejected"
             ? "no"
@@ -105,6 +105,7 @@
     if (denied) return t("act.no.you");
     const c = call.command;
     if (c?.status === "stopped") return [t("act.stopped"), seconds(c.seconds)].filter(Boolean).join(" · ");
+    if (c?.status === "interrupted") return t("act.interrupted");
     if (c?.status === "rejected") return c.rules.length ? t("act.no.rule") : t("act.no.you");
     if (call.status === "rejected") return t("act.no.you");
     if (call.status === "running" || awaiting) return "";

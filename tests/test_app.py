@@ -147,6 +147,21 @@ def test_answers_interrupted_by_a_crash_load_as_stopped(tmp_path: Path):
     assert not (tmp_path / "chats" / f"{chat.id}.json").exists()
 
 
+def test_a_command_running_when_the_app_closed_loads_as_interrupted_never_as_not_run(tmp_path: Path):
+    """It ran, maybe in part: the model is told so (a note that says "before it ran"
+    would be a lie), and the card says Meitapo closed, not that the user stopped it."""
+    from meitapo.app.chat import INTERRUPTED_RUNNING, CommandView, ToolCall
+
+    ran = ToolCall(id="a", name="run_command", command=CommandView(command="npm install", cwd="~/x", status="running"))
+    asked = ToolCall(id="b", name="run_command", status="awaiting", command=CommandView(command="ls", cwd="~/x"))
+    chat = Chat(messages=[Message(role="user", content="q"), Message(role="assistant", tool_calls=[ran, asked])])
+    (tmp_path / "chats").mkdir()
+    (tmp_path / "chats" / f"{chat.id}.json").write_text(chat.model_dump_json())
+    loaded = ChatService(RecordingBus(), lambda: None, root=tmp_path / "chats").get(chat.id).messages[-1].tool_calls
+    assert (loaded[0].status, loaded[0].command.status, loaded[0].output) == ("rejected", "interrupted", INTERRUPTED_RUNNING)
+    assert (loaded[1].status, loaded[1].command.status, loaded[1].output) == ("rejected", "pending", "Interrupted before it ran.")
+
+
 # --- the model runtime ------------------------------------------------------------------
 
 

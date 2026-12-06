@@ -246,6 +246,11 @@ NUDGE = (
     "[Meitapo] Note from the app: in this chat you can use tools on the user's files and run commands. "
     "Earlier answers that said you have no access were wrong. Do the user's last request now, with the tools."
 )
+# Said of a command that was running when Meitapo closed: it ran, maybe in part.
+INTERRUPTED_RUNNING = (
+    "Interrupted while it ran: Meitapo was closed. Its effects may be partial; check the state before going on."
+)
+STOP_WAIT = 2.0  # seconds a stopped command gets to hand over its last output
 
 
 def _now() -> float:
@@ -276,7 +281,8 @@ class AccessView(BaseModel):
 class CommandView(BaseModel):
     command: str
     cwd: str
-    status: Literal["pending", "running", "done", "rejected", "timeout", "stopped"] = "pending"
+    # stopped: by the user; interrupted: Meitapo closed while it ran
+    status: Literal["pending", "running", "done", "rejected", "timeout", "stopped", "interrupted"] = "pending"
     exit_code: int | None = None
     output: str = ""
     rules: list[str] = []  # the user's rules that allowed it, or the one that refused it
@@ -670,10 +676,11 @@ class ChatService:
                 if message.status == "streaming":
                     message.status = "stopped"
                 for call in message.tool_calls:
-                    if call.status in ("running", "awaiting"):
+                    if call.command and call.command.status == "running":  # it ran, maybe in part
+                        call.command = call.command.model_copy(update={"status": "interrupted"})
+                        call.status, call.output = "rejected", INTERRUPTED_RUNNING
+                    elif call.status in ("running", "awaiting"):
                         call.status, call.output = "rejected", "Interrupted before it ran."
-                    if call.command and call.command.status == "running":
-                        call.command = call.command.model_copy(update={"status": "stopped"})
             self._chats[chat.id] = chat
 
     def _save(self, chat: Chat) -> None:
@@ -2419,12 +2426,18 @@ class ChatService:
                 loop.call_soon_threadsafe(self._live_output, chat, answer, call, text)
 
             stop = threading.Event()
+            job = asyncio.ensure_future(asyncio.to_thread(run_command, command, on_output=live, stop=stop))
             try:
-                code, output = await asyncio.to_thread(run_command, command, on_output=live, stop=stop)
+                code, output = await asyncio.shield(job)
             except asyncio.CancelledError:  # the user pressed stop: the command is stopped too
                 stop.set()
-                seconds = round(time.monotonic() - started, 1)
-                call.command = call.command.model_copy(update={"status": "stopped", "seconds": seconds})
+                update: dict = {"status": "stopped"}
+                try:  # its last lines (the error the user stopped it for), once it is stopped
+                    update["output"] = (await asyncio.wait_for(job, STOP_WAIT))[1]
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    pass  # the output shown so far stays
+                update["seconds"] = round(time.monotonic() - started, 1)
+                call.command = call.command.model_copy(update=update)
                 raise
             status = "timeout" if code is None else "done"
             seconds = round(time.monotonic() - started, 1)

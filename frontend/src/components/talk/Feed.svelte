@@ -124,7 +124,7 @@
                 <span class="tt"><b>{tn("talk.changed", b.calls.length)}</b><span>{t("talk.changed.sub")}</span></span>
               </div>
               <div class="files">
-                {#each b.calls as c (c.id)}
+                {#each b.calls as c (c.change?.id)}
                   {@const change = c.change!}
                   <div class="file">
                     <code>{change.path}</code>

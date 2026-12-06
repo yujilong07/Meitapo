@@ -248,7 +248,9 @@ def test_stop_stops_a_running_command_and_its_card_says_so(tmp_path: Path):
     home = tmp_path / "home"
     (home / ".local" / "share" / "meitapo").mkdir(parents=True)
     done = json.dumps({"waits": False, "goes_on": False, "options": []})
-    model = Model([sse(call("run_command", {"command": "echo start; sleep 30", "cwd": "~"})), words("Ок.")], [done])
+    # "late" comes right after the first output, before the next live update: only the end
+    # result has it
+    model = Model([sse(call("run_command", {"command": "echo start; sleep 0.05; echo late; sleep 30", "cwd": "~"})), words("Ок.")], [done])
     policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
     service = _service(tmp_path, model, policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"),
                        auto_decide=lambda call: "approve")  # fmt: skip
@@ -261,6 +263,7 @@ def test_stop_stops_a_running_command_and_its_card_says_so(tmp_path: Path):
             calls = [c for m in chat.messages for c in m.tool_calls]
             if calls and calls[0].command and calls[0].command.output:
                 break
+        await asyncio.sleep(0.15)
         started = time.monotonic()
         service.stop(chat.id)
         await asyncio.wait_for(service.wait(chat.id), 5)
@@ -268,5 +271,5 @@ def test_stop_stops_a_running_command_and_its_card_says_so(tmp_path: Path):
 
     chat, task, took = asyncio.run(scenario())
     ran = [c for m in chat.messages for c in m.tool_calls][0]
-    assert ran.command.status == "stopped" and ran.status == "rejected" and ran.command.output.strip() == "start"
+    assert ran.command.status == "stopped" and ran.status == "rejected" and ran.command.output.split() == ["start", "late"]
     assert (task.stage, task.outcome) == ("stopped", "stopped") and took < 3
