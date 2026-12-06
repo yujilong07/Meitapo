@@ -38,7 +38,7 @@ from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
-from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web
+from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import mcp, permissions
 from meitapo.agent import plan as taskplan
 from meitapo.agent.tools import (
@@ -450,9 +450,12 @@ def history(
 
 def _user_entry(m: Message, language: str | None) -> dict:
     reminder = language_reminder(language, m.content)
-    # Every user message carries it (not just the last), so earlier turns stay
-    # byte-identical and the prompt cache still holds.
-    return {"role": "user", "content": f"{m.content}\n\n{reminder}" if reminder else m.content}
+    # Derive the same compact workflow for every occurrence of this request. This keeps
+    # history deterministic for prompt caching while giving small models task-shaped steps.
+    notes = [workflows.guidance(m.content)]
+    if reminder:
+        notes.append(reminder)
+    return {"role": "user", "content": f"{m.content}\n\n{' '.join(notes)}"}
 
 
 def _compact(

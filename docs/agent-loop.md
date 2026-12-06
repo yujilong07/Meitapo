@@ -63,6 +63,11 @@ questions are answered in words, as the model would answer them on its own.
   pushed back to them (`plan_open`, again only after work since the last push, at most
   `PUSH_LIMITS`); a model that only re-plans gets its third update in a row refused with
   the plan's next step. The supervisor sees the plan: each step marked done is a claim.
+- **Task-specific guidance** (`agent/workflows.py`): each request gets one compact note
+  for direct answers, analysis, code changes, debugging or review. It is derived
+  deterministically from the request and added to that user entry, so the system prompt
+  and tool list stay stable for prompt-cache reuse. The routing is heuristic and needs
+  eval coverage across model sizes before it can be treated as measured improvement.
 
 ## Who leads
 

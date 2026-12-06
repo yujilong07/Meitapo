@@ -31,6 +31,7 @@ Status: **done** (in the app, with tests), **part** (some of it), **next** (agre
 | Fix the code, not the check | An edit that changes the failing check is refused (`CHECK_EDIT`) | done |
 | Keep going until it is done | No step count (`MAX_STEPS` only ends a loop nobody noticed); announced work with no call is sent back (`goes_on`); ending with plan steps open is sent back (`plan_open`) | done |
 | Ask only when blocked, with one precise question | `ask_user` with options; a question in words becomes the same question | done |
+| Give the model the workflow the task needs | `agent/workflows.py` adds one short note for answers, analysis, changes, debugging or review; no large skill library is loaded | part: lexical routing needs eval across supported models |
 | Independent calls in one step | Up to `MAX_STEP_CALLS` calls a step, run one after another | part: not in parallel |
 
 ## Checking the work

@@ -925,3 +925,13 @@ execution target. A full OS sandbox remains separate work (README roadmap, point
 WebSocket events carry a sequence number. If the bounded queue drops an event, the window
 detects the gap and reloads the current state instead of applying an incomplete stream.
 The task board marks a review complete only after it receives a usable reviewer result.
+
+## 48. Task-specific guidance stays short and outside the system prompt (2026-12-06)
+
+The system prompt already carries the general rules and is part of every cached request.
+Loading a large skill collection would spend prompt tokens on guidance irrelevant to the
+current task and make the cache harder to reuse. `agent/workflows.py` derives one concise
+note from each user request (answer, analysis, change, debug or review) and adds it to the
+same user entry every time. This keeps history deterministic and the system/tool prefix
+stable. The routing is heuristic; evals across model sizes must show its effect before
+the habit is considered measured.
