@@ -1,5 +1,67 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <path d="M6 6H106L122 22V122H22L6 106Z" fill="#07080a" stroke="#2a2d35" stroke-width="3"/>
-  <path d="M34 90V40l30 28 30-28v50" fill="none" stroke="#d9dbe0" stroke-width="10" stroke-linecap="square" stroke-linejoin="miter"/>
-  <rect x="56" y="84" width="16" height="16" fill="#d4ff3a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0.4" y2="1">
+      <stop stop-color="#4fd6c8"/>
+      <stop offset="1" stop-color="#0d6a78"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.3" cy="0.2" r="0.7">
+      <stop stop-color="#ffffff" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="skin" cx="0.42" cy="0.3" r="0.8">
+      <stop stop-color="#ffd9e8"/>
+      <stop offset=".6" stop-color="#f9a9cb"/>
+      <stop offset="1" stop-color="#ec7fb0"/>
+    </radialGradient>
+    <linearGradient id="letter" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dcf3f1"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Water: a rounded square, light from the top left, a few bubbles. -->
+  <rect width="1024" height="1024" rx="230" fill="url(#water)"/>
+  <rect width="1024" height="1024" rx="230" fill="url(#glow)"/>
+  <g fill="#ffffff">
+    <circle cx="870" cy="146" r="24" opacity=".35"/>
+    <circle cx="918" cy="214" r="13" opacity=".28"/>
+    <circle cx="934" cy="296" r="8" opacity=".25"/>
+  </g>
+
+  <!-- Gills: three feathery fronds on each side, behind the head; the right side mirrors the left. -->
+  <g id="gills" stroke-linecap="round" fill="none">
+    <path d="M292 330L302 291 M292 330L252 332 M272 304L282 272 M272 304L238 304 M254 278L264 252 M254 278L226 276 M238 251L248 231 M238 251L217 247 M263 428L245 392 M263 428L235 455 M237 424L221 394 M237 424L214 448 M211 421L196 397 M211 421L192 442 M184 419L172 401 M184 419L170 436 M283 524L244 513 M283 524L283 564 M262 540L229 532 M262 540L264 574 M242 557L215 552 M242 557L245 585 M223 575L201 572 M223 575L226 597" stroke="#e4579a" stroke-width="16"/>
+    <path d="M330 372Q262 304 226 226 M306 436Q236 420 160 418 M318 500Q258 538 206 592" stroke="#e4579a" stroke-width="44"/>
+    <path d="M330 372Q262 304 226 226 M306 436Q236 420 160 418 M318 500Q258 538 206 592" stroke="#ff9cc8" stroke-width="14"/>
+  </g>
+  <use href="#gills" transform="matrix(-1 0 0 1 1024 0)"/>
+
+  <!-- Head, peeking over the letter. -->
+  <ellipse cx="512" cy="452" rx="236" ry="182" fill="url(#skin)"/>
+  <ellipse cx="452" cy="340" rx="96" ry="40" fill="#ffffff" opacity=".35"/>
+
+  <!-- Face: round eyes, blush, a small smile. -->
+  <circle cx="416" cy="452" r="30" fill="#2b1637"/>
+  <circle cx="608" cy="452" r="30" fill="#2b1637"/>
+  <circle cx="405" cy="441" r="10" fill="#ffffff"/>
+  <circle cx="597" cy="441" r="10" fill="#ffffff"/>
+  <ellipse cx="358" cy="512" rx="38" ry="22" fill="#ff6fa6" opacity=".45"/>
+  <ellipse cx="666" cy="512" rx="38" ry="22" fill="#ff6fa6" opacity=".45"/>
+  <path d="M470 510 Q512 548 554 510" fill="none" stroke="#b03f78" stroke-width="14" stroke-linecap="round"/>
+
+  <!-- The M, in front; a soft shadow keeps it apart from the head. -->
+  <path d="M300 846V610L512 772L724 610V846" fill="none" stroke="#0a4d58" stroke-opacity=".28"
+        stroke-width="124" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 14)"/>
+  <path d="M300 846V610L512 772L724 610V846" fill="none" stroke="url(#letter)"
+        stroke-width="118" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Front paws resting on the two tops of the M. -->
+  <g fill="#f7a2c8" stroke="#e4579a" stroke-width="8">
+    <ellipse cx="318" cy="566" rx="54" ry="36"/>
+    <ellipse cx="706" cy="566" rx="54" ry="36"/>
+  </g>
+  <g fill="#ffc2dc">
+    <circle cx="284" cy="578" r="13"/><circle cx="312" cy="586" r="13"/><circle cx="340" cy="584" r="13"/>
+    <circle cx="684" cy="584" r="13"/><circle cx="712" cy="586" r="13"/><circle cx="740" cy="578" r="13"/>
+  </g>
 </svg>
