@@ -1,116 +1,68 @@
+<!-- A new project, in a sheet: its folder (typed, or picked in the window's dialog) and an
+     optional name. What the core refuses (a home folder, a file, a secret) is said under
+     the folder, where it can be fixed. -->
 <script lang="ts">
-  import FolderGit2 from "@lucide/svelte/icons/folder-git-2";
-  import FolderPlus from "@lucide/svelte/icons/folder-plus";
-  import { t } from "../lib/i18n";
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import { ApiError } from "../lib/api";
+  import { refusalText, t } from "../lib/i18n";
+  import { go } from "../lib/nav.svelte";
   import { app, createProject, notify, pickFolder } from "../lib/store.svelte";
+  import Sheet from "./ui/Sheet.svelte";
+
+  let { onclose }: { onclose: () => void } = $props();
 
   let folder = $state("");
   let name = $state("");
   let busy = $state(false);
+  let error = $state("");
 
   async function pick() {
-    const chosen = await pickFolder(folder).catch((error) => (notify(error), null));
+    const chosen = await pickFolder(folder).catch((e) => (notify(e), null));
     if (chosen) folder = chosen;
   }
 
-  async function create() {
+  async function create(event: SubmitEvent) {
+    event.preventDefault();
     busy = true;
+    error = "";
     try {
-      await createProject(folder.trim(), name.trim());
-    } catch (error) {
-      notify(error);
+      const project = await createProject(folder.trim(), name.trim());
+      onclose();
+      await go(project.id);
+    } catch (e) {
+      if (e instanceof ApiError) error = refusalText(e.code, e.params, e.message);
+      else notify(e);
     } finally {
       busy = false;
     }
   }
 </script>
 
-<div class="form">
-  <span class="cap">MEITAPO · {t("nav.projects")}</span>
-  <h1>{t("project.form.title")}</h1>
-  <p class="lead">{t("project.form.text")}</p>
-
-  <label class="field">
-    <span>{t("project.form.folder")}</span>
-    <div class="row">
-      <input bind:value={folder} placeholder="~/projects/shop" spellcheck="false" />
+<Sheet title={t("project.form.title")} text={t("project.form.text")} {onclose}>
+  <form onsubmit={create}>
+    <label class="lbl" for="pf">{t("project.form.folder")}</label>
+    <div class="line">
+      <input id="pf" class="inp mono" class:bad={!!error} bind:value={folder} placeholder="~/projects/shop" spellcheck="false" />
       {#if app.canPickFolder}
-        <button class="btn ghost" onclick={pick}><FolderGit2 size={16} /> {t("project.form.pick")}</button>
+        <button type="button" class="btn" onclick={pick}><FolderOpen size={15} />{t("project.form.pick")}</button>
       {/if}
     </div>
-  </label>
+    {#if error}<div class="err" role="alert">{error}</div>{/if}
 
-  <label class="field">
-    <span>{t("project.form.name")} <small>· {t("project.form.name.hint")}</small></span>
-    <input bind:value={name} spellcheck="false" placeholder={folder.split("/").filter(Boolean).at(-1) ?? ""} />
-  </label>
+    <label class="lbl" for="pn">{t("project.form.name")} <small>· {t("project.form.name.hint")}</small></label>
+    <input id="pn" class="inp" bind:value={name} spellcheck="false" placeholder={folder.split("/").filter(Boolean).at(-1) ?? ""} />
 
-  <div class="actions">
-    <button class="btn primary" disabled={!folder.trim() || busy} onclick={create}>
-      <FolderPlus size={16} /> {t("project.form.create")}
-    </button>
-  </div>
-</div>
+    <div class="footer">
+      <span class="sp"></span>
+      <button type="button" class="btn" onclick={onclose}>{t("sheet.cancel")}</button>
+      <button type="submit" class="btn primary" disabled={!folder.trim() || busy}>{t("project.form.create")}</button>
+    </div>
+  </form>
+</Sheet>
 
 <style>
-  .form {
-    max-width: 640px;
-    margin: 0 auto;
-    padding: 10vh 28px 28px;
-    animation: rise var(--t-slow) var(--ease) both;
-  }
-
-  h1 {
-    margin: 14px 0 8px;
-    font: 300 28px/1.2 var(--font);
-    letter-spacing: -0.01em;
-    color: var(--bright);
-  }
-
-  .lead {
-    margin: 0 0 28px;
-    color: var(--dim);
-  }
-
-  .field {
-    display: grid;
-    gap: 8px;
-    margin-bottom: 22px;
-  }
-
-  .field > span {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--faint);
-  }
-
-  .field small {
-    font-size: inherit;
-    letter-spacing: 0.04em;
-    text-transform: none;
-  }
-
-  .row {
+  .line {
     display: flex;
     gap: 8px;
-  }
-
-  input {
-    flex: 1;
-    padding: 9px 12px;
-    border: 1px solid var(--rule-2);
-    background: var(--void);
-    color: var(--bright);
-    transition: border-color var(--t-fast) var(--ease);
-  }
-
-  input:focus {
-    outline: none;
-    border-color: var(--acid);
-  }
-
-  .actions {
-    display: flex;
-    justify-content: flex-end;
   }
 </style>

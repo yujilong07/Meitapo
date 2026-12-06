@@ -1,6 +1,6 @@
 // The app's state, kept in sync with the core through events.
 
-import { ApiError, api, connectEvents, initialChat, post } from "./api";
+import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
 import type {
   AppEvent,
@@ -20,6 +20,15 @@ import type {
   Workspace,
 } from "./types";
 
+/** What is shown over the window; one at a time. */
+export type Overlay =
+  | { kind: "settings"; section?: string }
+  | { kind: "palette" }
+  | { kind: "task" } // a new task
+  | { kind: "project" } // a new project
+  | { kind: "review"; folder: string } // a new review
+  | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
+
 interface AppState {
   connected: boolean;
   runtime: RuntimeState | null;
@@ -27,13 +36,14 @@ interface AppState {
   tasks: Task[]; // every request, oldest first: the queue and what became of each
   current: Chat | null;
   settings: Settings | null;
-  mode: "projects" | "chats" | "board" | "reviews" | "settings";
-  task: string | null; // the task open in the board's drawer
+  loaded: boolean; // the first state from the core has arrived
+  nav: string; // the place in the sidebar (lib/nav.svelte.ts): waits, runs, loose or a project id
+  view: "list" | "board"; // how a project's tasks are shown
+  sel: string | null; // the open task: "chat:<id>" or "review:<id>"
+  overlay: Overlay | null; // a sheet, the palette or the settings over the window
   projects: Project[];
-  project: string | null; // the open project; null shows the "new project" form
-  projectView: "overview" | "board" | "chat"; // what the open project shows
   reviews: ReviewSummary[];
-  review: Review | null; // the open review; null shows the "new review" form
+  review: Review | null; // the open review
   notice: string | null; // a transient error to show the user
   canPickFolder: boolean; // the window can show its folder dialog (not in a browser tab)
   mcp: McpStatus[]; // the MCP servers, as they run now
@@ -46,11 +56,12 @@ export const app: AppState = $state({
   tasks: [],
   current: null,
   settings: null,
-  mode: "chats",
-  task: null,
+  loaded: false,
+  nav: "loose",
+  view: "list",
+  sel: null,
+  overlay: null,
   projects: [],
-  project: null,
-  projectView: "overview",
   reviews: [],
   review: null,
   notice: null,
@@ -93,6 +104,7 @@ async function refresh(): Promise<void> {
   app.tasks = state.tasks;
   app.reviews = state.reviews;
   app.settings = state.settings;
+  app.loaded = true;
   if (app.current) {
     try {
       app.current = await api<Chat>(`/chats/${app.current.id}`);
@@ -118,7 +130,6 @@ function handle(event: AppEvent): void {
       break;
     case "projects":
       app.projects = event.projects;
-      if (app.project && !app.projects.some((p) => p.id === app.project)) app.project = null;
       break;
     case "reviews":
       app.reviews = event.reviews;
@@ -150,7 +161,6 @@ function handle(event: AppEvent): void {
 }
 
 export function start(): () => void {
-  if (initialChat) openChat(initialChat).catch(() => undefined);
   return connectEvents(
     handle,
     () => {
@@ -163,32 +173,16 @@ export function start(): () => void {
 
 // -- commands ---------------------------------------------------------------
 
-export async function openChat(id: string): Promise<void> {
-  app.current = await api<Chat>(`/chats/${id}`);
-}
-
-/** A chat to write in: an empty one already there (nothing written, nothing queued) is
- * reused, so "new chat" pressed twice does not leave untitled chats behind. */
-export async function newChat(): Promise<void> {
-  const empty = emptyChat((c) => !c.project);
-  if (empty) await openChat(empty.id);
-  else app.current = await post<Chat>("/chats");
-}
-
-function emptyChat(where: (chat: ChatSummary) => boolean): ChatSummary | undefined {
-  const waiting = new Set(app.tasks.filter((t) => t.stage === "queued").map((t) => t.chat_id));
-  return app.chats.find((c) => where(c) && !c.feature && c.messages === 0 && !waiting.has(c.id));
-}
 
 export async function deleteChat(id: string): Promise<void> {
   await api(`/chats/${id}`, { method: "DELETE" });
   if (app.current?.id === id) app.current = null;
+  if (app.sel === `chat:${id}`) app.sel = null;
 }
 
+/** A request in the open chat (a new chat is made by nav.startTask). */
 export async function send(text: string): Promise<void> {
-  if (!app.current) await newChat();
-  const chat = app.current!;
-  await post(`/chats/${chat.id}/messages`, { text });
+  if (app.current) await post(`/chats/${app.current.id}/messages`, { text });
 }
 
 /** Tasks that want the user: one waiting for an approval, or one that ended with a
@@ -199,15 +193,6 @@ export function wanting(tasks: Task[]): Task[] {
       task.stage === "waiting" ||
       (task.outcome === "asked" && !tasks.some((later) => later.chat_id === task.chat_id && later.number > task.number)),
   );
-}
-
-/** Show a task on the board with its drawer open; its chat is loaded for the steps.
- * `here`: on the board where it was clicked (a project's), not the board of all tasks. */
-export async function openTask(id: string, here = false): Promise<void> {
-  if (!here) app.mode = "board";
-  app.task = id;
-  const task = app.tasks.find((t) => t.id === id);
-  if (task && app.current?.id !== task.chat_id) await openChat(task.chat_id);
 }
 
 export async function cancelTask(id: string): Promise<void> {
@@ -281,17 +266,15 @@ export async function pickFolder(start = ""): Promise<string | null> {
 
 // -- code review ----------------------------------------------------------------
 
-export async function startReview(folder: string, mode: ReviewMode, base: string): Promise<void> {
-  app.review = await post<Review>("/reviews", { folder, mode, base: base.trim() || null });
+export async function startReview(folder: string, mode: ReviewMode, base: string): Promise<Review> {
+  return post<Review>("/reviews", { folder, mode, base: base.trim() || null });
 }
 
-export async function openReview(id: string): Promise<void> {
-  app.review = await api<Review>(`/reviews/${id}`);
-}
 
 export async function deleteReview(id: string): Promise<void> {
   await api(`/reviews/${id}`, { method: "DELETE" });
   if (app.review?.id === id) app.review = null;
+  if (app.sel === `review:${id}`) app.sel = null;
 }
 
 export async function stopReview(): Promise<void> {
@@ -347,24 +330,8 @@ export function placeOf(chatId: string): { project?: Project; feature?: Feature 
   return { project };
 }
 
-export function openProject(id: string | null): void {
-  app.mode = "projects";
-  app.project = id;
-  app.projectView = "overview";
-  app.task = null;
-}
-
-/** A chat of a project (a feature's, or one about the whole project), shown in the project. */
-export async function openProjectChat(chatId: string): Promise<void> {
-  await openChat(chatId);
-  app.mode = "projects";
-  app.project = app.current?.project || app.project;
-  app.projectView = "chat";
-}
-
-export async function createProject(folder: string, name: string): Promise<void> {
-  const project = await post<Project>("/projects", { folder, name });
-  openProject(project.id);
+export async function createProject(folder: string, name: string): Promise<Project> {
+  return post<Project>("/projects", { folder, name });
 }
 
 export async function renameProject(id: string, name: string): Promise<void> {
@@ -373,59 +340,18 @@ export async function renameProject(id: string, name: string): Promise<void> {
 
 export async function deleteProject(id: string): Promise<void> {
   await api(`/projects/${id}`, { method: "DELETE" });
-  if (app.current?.project === id) app.current = null;
-  if (app.project === id) app.project = null;
+  if (app.current?.project === id) {
+    app.current = null;
+    app.sel = null;
+  }
+  if (app.nav === id) app.nav = "loose";
 }
 
-/** A chat about the whole project: an empty one of the project is reused. */
-export async function newProjectChat(projectId: string): Promise<void> {
-  const empty = emptyChat((c) => c.project === projectId);
-  if (empty) await openProjectChat(empty.id);
-  else await openProjectChat((await post<Chat>(`/projects/${projectId}/chats`)).id);
-}
-
-/** A chat of the project where the model writes its AGENTS.md (the write is approved). */
-export async function writeInstructions(projectId: string, request: string): Promise<void> {
-  await newProjectChat(projectId);
-  await send(request);
-}
-
-export async function createFeature(projectId: string, title: string, details: string, begin: boolean): Promise<void> {
-  const feature = await post<Feature>(`/projects/${projectId}/features`, { title, details });
-  if (begin) await post(`/features/${feature.id}/start`, {});
-}
-
+/** Start a feature that was added but not started (features of the first projects view). */
 export async function startFeature(feature: Feature): Promise<void> {
   await post(`/features/${feature.id}/start`, {});
-  await openProjectChat(feature.chat_id);
 }
 
 export async function updateFeature(id: string, patch: { title?: string; details?: string; done?: boolean }): Promise<void> {
   await api(`/features/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
-}
-
-export async function deleteFeature(feature: Feature): Promise<void> {
-  await api(`/features/${feature.id}`, { method: "DELETE" });
-  if (app.current?.id === feature.chat_id) {
-    app.current = null;
-    app.projectView = "overview";
-  }
-}
-
-export type FeatureState = "new" | "queued" | "running" | "checking" | "reviewing" | "wants" | "work" | "done";
-
-/** Where a feature is, from its tasks: not started, one running (and in which stage),
- * waiting for the user, worked on (nothing running now), or done (the user said so). */
-export function featureState(feature: Feature, tasks: Task[] = app.tasks): FeatureState {
-  if (feature.done) return "done";
-  const own = tasks.filter((task) => task.chat_id === feature.chat_id);
-  if (own.length === 0) return "new";
-  if (wanting(tasks).some((task) => task.chat_id === feature.chat_id)) return "wants";
-  const active = own.find((task) => ["queued", "running", "checking", "reviewing"].includes(task.stage));
-  return active ? (active.stage as FeatureState) : "work";
-}
-
-/** A project's features as a backlog reads: unfinished first, in the order they were added. */
-export function backlog(project: Project): Feature[] {
-  return [...project.features].sort((a, b) => Number(a.done) - Number(b.done) || a.created - b.created);
 }

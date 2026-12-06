@@ -1,25 +1,26 @@
 <script lang="ts">
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import { onMount } from "svelte";
-  import Board from "./components/Board.svelte";
-  import ChatView from "./components/ChatView.svelte";
   import NewProject from "./components/NewProject.svelte";
   import NewReview from "./components/NewReview.svelte";
-  import ProjectView from "./components/ProjectView.svelte";
-  import ReviewView from "./components/ReviewView.svelte";
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
-  import Sidebar from "./components/Sidebar.svelte";
-  import StatusBar from "./components/StatusBar.svelte";
+  import NewTask from "./components/shell/NewTask.svelte";
+  import Palette from "./components/shell/Palette.svelte";
+  import Sidebar from "./components/shell/Sidebar.svelte";
+  import TaskList from "./components/shell/TaskList.svelte";
+  import WorkPane from "./components/shell/WorkPane.svelte";
+  import Sheet from "./components/ui/Sheet.svelte";
   import { t } from "./lib/i18n";
-  import { app, start } from "./lib/store.svelte";
+  import { pop } from "./lib/motion";
+  import { chooseStart, keepPlace } from "./lib/nav.svelte";
+  import { app, notify, start } from "./lib/store.svelte";
 
   let pickingModel = $state(false);
-  let before: "projects" | "chats" | "board" | "reviews" = "chats"; // where "back" from the settings returns
-  const project = $derived(app.projects.find((p) => p.id === app.project) ?? null);
-  const openSettings = () => {
-    if (app.mode !== "settings") before = app.mode;
-    app.mode = "settings";
+  const close = () => (app.overlay = null);
+  const changeModel = () => {
+    close();
+    pickingModel = true;
   };
 
   onMount(() => start());
@@ -29,7 +30,50 @@
     const phase = app.runtime?.phase;
     return phase === "detecting" || phase === "needs_setup" || phase === "installing" || phase === "error";
   });
+
+  // Where the window opens, once the core has sent its state.
+  let started = false;
+  $effect(() => {
+    if (!app.loaded || started) return;
+    started = true;
+    chooseStart().catch(notify);
+  });
+
+  // A place or task the core removed is left.
+  $effect(() => {
+    void app.chats;
+    void app.reviews;
+    void app.projects;
+    void app.tasks;
+    if (started) keepPlace();
+  });
+
+  function keydown(event: KeyboardEvent) {
+    const mod = event.ctrlKey || event.metaKey;
+    if (!mod || blocking) return;
+    const key = event.key.toLowerCase();
+    if (key === "k" || key === "л") app.overlay = { kind: "palette" };
+    else if (key === "n" || key === "т") app.overlay = { kind: "task" };
+    else if (key === "," || key === "б") app.overlay = { kind: "settings" };
+    else return;
+    event.preventDefault();
+  }
+
+  let confirming = $state(false);
+  async function confirmed(run: () => Promise<unknown>) {
+    confirming = true;
+    try {
+      await run();
+      close();
+    } catch (error) {
+      notify(error);
+    } finally {
+      confirming = false;
+    }
+  }
 </script>
+
+<svelte:window onkeydown={keydown} />
 
 {#if !app.runtime}
   <div class="splash">
@@ -38,29 +82,35 @@
     <p>{t("status.connecting")}</p>
   </div>
 {:else}
-  <div class="layout">
-    {#if app.mode === "settings"}
-      <Settings onBack={() => (app.mode = before)} onChangeModel={() => (pickingModel = true)} />
-    {:else}
-      <Sidebar onChangeModel={() => (pickingModel = true)} onSettings={openSettings} />
-      <main class:scroll={app.mode === "reviews"}>
-        {#if app.mode === "projects"}
-          {#if project}
-            {#key project.id}<ProjectView {project} />{/key}
-          {:else}
-            <div class="scrolling"><NewProject /></div>
-          {/if}
-        {:else if app.mode === "reviews"}
-          {#if app.review}<ReviewView />{:else}<NewReview />{/if}
-        {:else if app.mode === "board"}
-          <Board />
-        {:else}
-          <ChatView />
-        {/if}
-      </main>
-    {/if}
-    <StatusBar onChangeModel={() => (pickingModel = true)} />
+  <div class="app">
+    <Sidebar onChangeModel={changeModel} />
+    <TaskList />
+    <WorkPane />
   </div>
+
+  {#if app.overlay?.kind === "settings"}
+    <div class="settings-layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}>
+      <Settings onBack={close} onChangeModel={changeModel} section={app.overlay.section} />
+    </div>
+  {:else if app.overlay?.kind === "palette"}
+    <Palette onclose={close} onChangeModel={changeModel} />
+  {:else if app.overlay?.kind === "task"}
+    <NewTask onclose={close} />
+  {:else if app.overlay?.kind === "project"}
+    <NewProject onclose={close} />
+  {:else if app.overlay?.kind === "review"}
+    <NewReview folder={app.overlay.folder} onclose={close} />
+  {:else if app.overlay?.kind === "confirm"}
+    {@const ask = app.overlay}
+    <Sheet title={ask.title} text={ask.text} onclose={close}>
+      <div class="footer">
+        <span class="sp"></span>
+        <button class="btn" onclick={close}>{t("sheet.cancel")}</button>
+        <button class="btn danger-fill" disabled={confirming} onclick={() => confirmed(ask.run)}>{ask.action}</button>
+      </div>
+    </Sheet>
+  {/if}
+
   {#if blocking || pickingModel}
     <SetupScreen dismissible={!blocking} onClose={() => (pickingModel = false)} />
   {/if}
@@ -71,25 +121,17 @@
 {/if}
 
 <style>
-  .layout {
+  .app {
     display: grid;
-    grid-template-columns: var(--sidebar) 1fr;
-    grid-template-rows: 1fr var(--statusbar);
+    grid-template-columns: var(--sidebar) 336px minmax(0, 1fr);
     height: 100%;
   }
 
-  main {
-    min-width: 0;
-    min-height: 0;
-  }
-
-  main.scroll,
-  .scrolling {
-    overflow-y: auto;
-  }
-
-  .scrolling {
-    height: 100%;
+  .settings-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: var(--window);
   }
 
   .splash {

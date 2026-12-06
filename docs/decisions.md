@@ -885,6 +885,15 @@ hybrid and settings mockups.
   16 px, and "reduce motion" turns animations off as the system setting does. A part of
   the look a version cannot read falls back to its default alone: before, it reset every
   setting, folders and rules included.
+- **The shell on the core's data** (`frontend/src/lib/nav.svelte.ts`): a task in the list
+  is a chat, placed by its latest request (waiting for the user, running, queued, done)
+  with one line on why; a review is a task of the project whose folder it reviewed. A
+  chat nothing was written in is not listed. Features of the first project view stay: one
+  not started is "not started", and the task menu marks it done. A new task is a new
+  chat with the request sent, in the chosen project or none. Rows are one keyed list, so
+  a task that changes group slides to its new place and the highlight follows it.
+  Not yet: renaming a task (stage 5, the core has no rename), "next in the queue" (the
+  core's queue has no order to change), and showing a folder or AGENTS.md in the system.
 
 Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
 complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).

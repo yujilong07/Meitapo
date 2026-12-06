@@ -1,183 +1,136 @@
+<!-- A new code review, in a sheet: the repository (the project's folder when opened from a
+     project), what to review, and the base for a branch or a commit. -->
 <script lang="ts">
-  import FolderGit2 from "@lucide/svelte/icons/folder-git-2";
-  import ScanSearch from "@lucide/svelte/icons/scan-search";
-  import { t, tx } from "../lib/i18n";
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import { ApiError } from "../lib/api";
+  import { refusalText, t, tx } from "../lib/i18n";
+  import { reveal, reviewKey } from "../lib/nav.svelte";
   import { app, notify, pickFolder, startReview } from "../lib/store.svelte";
   import type { ReviewMode } from "../lib/types";
+  import Sheet from "./ui/Sheet.svelte";
 
-  let folder = $state("");
+  let { folder: start = "", onclose }: { folder?: string; onclose: () => void } = $props();
+
+  // svelte-ignore state_referenced_locally
+  let folder = $state(start);
   let mode = $state<ReviewMode>("working");
   let base = $state("");
   let busy = $state(false);
+  let error = $state("");
   const ready = $derived(app.runtime?.phase === "ready");
   const modes: ReviewMode[] = ["working", "branch", "commit"];
 
   async function pick() {
-    const chosen = await pickFolder(folder).catch((error) => (notify(error), null));
+    const chosen = await pickFolder(folder).catch((e) => (notify(e), null));
     if (chosen) folder = chosen;
   }
 
-  async function start() {
+  async function begin(event: SubmitEvent) {
+    event.preventDefault();
     busy = true;
+    error = "";
     try {
-      await startReview(folder, mode, mode === "working" ? "" : base);
-    } catch (error) {
-      notify(error);
+      const review = await startReview(folder.trim(), mode, mode === "working" ? "" : base);
+      onclose();
+      // listed at once (the core's event follows), so the review opens where it lives
+      const { id, repo, target, status, created } = review;
+      app.reviews = [...app.reviews.filter((r) => r.id !== id), { id, repo, target, status, created, files: review.files.length, findings: 0 }];
+      await reveal(reviewKey(review.id));
+    } catch (e) {
+      if (e instanceof ApiError) error = refusalText(e.code, e.params, e.message);
+      else notify(e);
     } finally {
       busy = false;
     }
   }
 </script>
 
-<div class="form">
-  <span class="cap">MEITAPO · {t("nav.reviews")}</span>
-  <h1>{t("review.form.title")}</h1>
-  <p class="lead">{t("review.form.text")}</p>
-
-  <label class="field">
-    <span>{t("review.form.folder")}</span>
-    <div class="row">
-      <input bind:value={folder} placeholder="~/Документи/project" spellcheck="false" />
+<Sheet title={t("review.form.title")} text={t("review.form.text")} {onclose}>
+  <form onsubmit={begin}>
+    <label class="lbl" for="rf">{t("review.form.folder")}</label>
+    <div class="line">
+      <input id="rf" class="inp mono" class:bad={!!error} bind:value={folder} placeholder="~/projects/shop" spellcheck="false" />
       {#if app.canPickFolder}
-        <button class="btn ghost" onclick={pick}><FolderGit2 size={16} /> {t("review.form.pick")}</button>
+        <button type="button" class="btn" onclick={pick}><FolderOpen size={15} />{t("review.form.pick")}</button>
       {/if}
     </div>
-  </label>
+    {#if error}<div class="err" role="alert">{error}</div>{/if}
 
-  <div class="field">
-    <span>{t("review.form.what")}</span>
-    <div class="modes" role="radiogroup">
-      {#each modes as m}
-        <button class="mode" class:selected={mode === m} role="radio" aria-checked={mode === m} onclick={() => (mode = m)}>
-          <strong>{tx(`review.mode.${m}`)}</strong>
-          <small>{tx(`review.mode.${m}.hint`)}</small>
+    <span class="lbl">{t("review.form.what")}</span>
+    <div class="choice" role="radiogroup">
+      {#each modes as m (m)}
+        <button type="button" role="radio" aria-checked={mode === m} class:on={mode === m} onclick={() => (mode = m)}>
+          <span class="rd"></span>
+          <span><b>{tx(`review.mode.${m}`)}</b><span>{tx(`review.mode.${m}.hint`)}</span></span>
         </button>
       {/each}
     </div>
-  </div>
 
-  {#if mode !== "working"}
-    <label class="field">
-      <span>{mode === "branch" ? t("review.form.base.branch") : t("review.form.base.commit")}</span>
-      <input bind:value={base} placeholder={mode === "branch" ? "main" : "HEAD"} spellcheck="false" />
-    </label>
-  {/if}
+    {#if mode !== "working"}
+      <label class="lbl" for="rb">{mode === "branch" ? t("review.form.base.branch") : t("review.form.base.commit")}</label>
+      <input id="rb" class="inp mono" bind:value={base} placeholder={mode === "branch" ? "main" : "HEAD"} spellcheck="false" />
+    {/if}
 
-  <div class="actions">
-    {#if !ready}<span class="hint">{t("review.form.notready")}</span>{/if}
-    <button class="btn primary" disabled={!ready || !folder.trim() || busy} onclick={start}>
-      <ScanSearch size={16} /> {t("review.form.start")}
-    </button>
-  </div>
-</div>
+    {#if !ready}<p class="note">{t("review.form.notready")}</p>{/if}
+    <div class="footer">
+      <span class="sp"></span>
+      <button type="button" class="btn" onclick={onclose}>{t("sheet.cancel")}</button>
+      <button type="submit" class="btn primary" disabled={!ready || !folder.trim() || busy}>{t("review.form.start")}</button>
+    </div>
+  </form>
+</Sheet>
 
 <style>
-  .form {
-    max-width: 640px;
-    margin: 0 auto;
-    padding: 10vh 28px 28px;
-    animation: rise var(--t-slow) var(--ease) both;
-  }
-
-  h1 {
-    margin: 14px 0 8px;
-    font: 300 28px/1.2 var(--font);
-    letter-spacing: -0.01em;
-    color: var(--bright);
-  }
-
-  .lead {
-    margin: 0 0 28px;
-    color: var(--dim);
-  }
-
-  .field {
-    display: grid;
-    gap: 8px;
-    margin-bottom: 22px;
-  }
-
-  .field > span {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--faint);
-  }
-
-  .row {
+  .line {
     display: flex;
     gap: 8px;
   }
 
-  input {
-    flex: 1;
-    padding: 9px 12px;
-    border: 1px solid var(--rule-2);
-    background: var(--void);
-    color: var(--bright);
-    transition: border-color var(--t-fast) var(--ease);
-  }
-
-  input:focus {
-    outline: none;
-    border-color: var(--acid);
-  }
-
-  .modes {
+  .choice {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    border: 1px solid var(--rule-2);
+    gap: 6px;
   }
 
-  .mode {
-    display: grid;
-    align-content: start;
-    gap: 4px;
-    padding: 12px;
+  .choice button {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: var(--r-m);
+    border: 1px solid var(--separator);
     text-align: left;
-    box-shadow: inset 0 0 0 transparent;
     transition:
-      background var(--t-fast) var(--ease),
-      box-shadow var(--t) var(--ease);
+      border-color var(--t),
+      background-color var(--t);
   }
 
-  .mode + .mode {
-    border-left: 1px solid var(--rule-2);
+  .choice button.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 
-  .mode strong {
-    font-weight: 500;
-    color: var(--text);
+  .rd {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+    border-radius: 50%;
+    border: 1.5px solid var(--tertiary);
+    transition: border var(--t) var(--ease);
   }
 
-  .mode:hover {
-    background: var(--hover);
+  .on .rd {
+    border: 5px solid var(--accent);
   }
 
-  .mode.selected {
-    background: var(--raise);
-    box-shadow: inset 0 2px 0 var(--acid);
+  .choice b {
+    display: block;
+    font-weight: 600;
   }
 
-  .mode.selected strong {
-    color: var(--bright);
-  }
-
-  .mode small {
-    font-family: var(--font);
-    color: var(--dim);
-    font-size: 12px;
-    line-height: 1.4;
-  }
-
-  .actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 14px;
-  }
-
-  .hint {
-    color: var(--faint);
+  .choice span span {
+    color: var(--secondary);
     font-size: 12px;
   }
 </style>

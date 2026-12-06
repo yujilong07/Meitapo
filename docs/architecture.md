@@ -76,8 +76,10 @@ can tell when a restart is due (`POST /api/runtime/restart`, refused while a tas
    waits for the user; the queue waits too); it ends `done` (answered, asked, reported)
    or `stopped`. The UI gets every change as a `tasks` event. A task also says which
    tool call runs now (`step`), how many it made, the stage it waits in (`waiting_in`)
-   and whether the app checked the work (`checked`): the board (`Board.svelte`) puts
-   each task in the column of its stage and opens its part of the chat in a drawer.
+   and whether the app checked the work (`checked`). The window (decision 46) lists a
+   chat by its latest task (`frontend/src/lib/nav.svelte.ts`): waiting for the user,
+   running, queued or done, with one line on why; the open chat shows the stages of
+   that task, and a project's board puts its chats in the column of their stage.
 2. `_turn` decides who leads (see [agent-loop.md](agent-loop.md)): a guided build,
    an app-led repair, or the free loop of one tool call per step.
 3. Every tool call that touches the user (reads outside trusted folders, writes,
@@ -90,8 +92,8 @@ A chat can belong to a project (`Chat.project`), as a chat about the whole proje
 the chat of one of its features (`Chat.feature`). Such a chat tells the model the project's
 folder (and the feature) in the system prompt, the same text at every request, and the
 app reads a request that names no path as being about that folder (`_placed`): it opens
-the folder first, checks it after changes and builds into it. The project's board is the
-board of all tasks, filtered to its chats.
+the folder first, checks it after changes and builds into it. In the window a project is
+a place in the sidebar: its chats and its reviews (by folder) are its tasks.
 
 See also: [agent-loop.md](agent-loop.md) (how a task runs), [testing.md](testing.md)
 (how failures are found), [decisions.md](decisions.md) (why things are the way they are).

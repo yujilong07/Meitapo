@@ -1,0 +1,263 @@
+<!-- The open task: its title, where it lives, the stages of its latest request, and its
+     conversation or review. With nothing open, a new conversation in the chosen place. -->
+<script lang="ts">
+  import Check from "@lucide/svelte/icons/check";
+  import Copy from "@lucide/svelte/icons/copy";
+  import Ellipsis from "@lucide/svelte/icons/ellipsis";
+  import MessageSquare from "@lucide/svelte/icons/message-square";
+  import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
+  import Square from "@lucide/svelte/icons/square";
+  import Trash from "@lucide/svelte/icons/trash-2";
+  import X from "@lucide/svelte/icons/x";
+  import { t, tf, tx } from "../../lib/i18n";
+  import { STAGES, listed, stageMarks } from "../../lib/nav.svelte";
+  import type { StageMark } from "../../lib/nav.svelte";
+  import { app, cancelTask, deleteChat, deleteReview, notify, placeOf, stop, stopReview, updateFeature } from "../../lib/store.svelte";
+  import ChatView from "../ChatView.svelte";
+  import ReviewView from "../ReviewView.svelte";
+  import Menu from "../ui/Menu.svelte";
+  import type { MenuItem } from "../ui/Menu.svelte";
+
+  const item = $derived(listed().find((i) => i.key === app.sel) ?? null);
+  // A chat just made is open before its row is listed.
+  const chat = $derived(app.sel?.startsWith("chat:") ? app.current : null);
+  const title = $derived(item?.title ?? chat?.title ?? "");
+  const project = $derived(item?.project ?? (chat ? (placeOf(chat.id).project ?? null) : null));
+  const feature = $derived(chat ? (placeOf(chat.id).feature ?? null) : null);
+  const task = $derived(item?.task ?? null);
+  const marks = $derived(task ? stageMarks(task) : null);
+
+  function stageLabel(i: number, mark: StageMark): string {
+    const name = tx(`board.col.${STAGES[i]}`);
+    if (mark === "wait") return `${name} · ${t("list.stage.waits")}`;
+    if (mark !== "bad" || !task) return name;
+    if (i === 1) return `${name} · ${tx(`board.outcome.${task.outcome}`)}`;
+    return `${name} · ${t(i === 2 ? "list.stage.check.failed" : "list.stage.review.failed")}`;
+  }
+
+  function stageHint(i: number, mark: StageMark): string {
+    const stage = STAGES[i];
+    if (mark === "skip") return tx(`board.stage.${stage}.skipped`);
+    return stage === "queued" || stage === "done" ? tx(`list.stage.${stage}.d`) : tx(`board.stage.${stage}.d`);
+  }
+
+  let menuFor: HTMLElement | null = $state(null);
+
+  const answer = $derived(chat?.messages.findLast((m) => m.role === "assistant" && m.content.trim())?.content ?? "");
+
+  const menu = $derived.by((): MenuItem[] => {
+    const items: MenuItem[] = [];
+    if (app.review && item?.kind === "review") {
+      const review = app.review;
+      if (review.status === "running") items.push({ icon: Square, label: t("task.menu.stop"), run: () => stopReview().catch(notify) });
+      items.push(
+        { icon: Trash, label: t("review.menu.delete"), danger: true, run: () => confirm(tf("review.delete.title", { title }), t("review.delete.text"), () => deleteReview(review.id)) },
+      );
+      return items;
+    }
+    if (!chat) return items;
+    const id = chat.id;
+    if (answer) items.push({ icon: Copy, label: t("task.menu.copy"), run: () => void navigator.clipboard.writeText(answer).catch(notify) });
+    items.push({ icon: MessageSquare, label: t("task.menu.follow"), run: () => (app.overlay = { kind: "task" }) });
+    if (item?.group === "work" || item?.group === "wait") items.push({ icon: Square, label: t("task.menu.stop"), run: () => stop().catch(notify) });
+    if (item?.group === "queue" && task) items.push({ icon: X, label: t("task.cancel"), run: () => cancelTask(task.id).catch(notify) });
+    if (feature)
+      items.push(
+        feature.done
+          ? { icon: RotateCcw, label: t("feature.reopen"), run: () => updateFeature(feature.id, { done: false }).catch(notify) }
+          : { icon: Check, label: t("feature.done"), run: () => updateFeature(feature.id, { done: true }).catch(notify) },
+      );
+    items.push("-", {
+      icon: Trash,
+      label: t("task.menu.delete"),
+      danger: true,
+      run: () => confirm(tf("task.delete.title", { title }), t("task.delete.text"), () => deleteChat(id)),
+    });
+    return items;
+  });
+
+  function confirm(title: string, text: string, run: () => Promise<unknown>) {
+    app.overlay = { kind: "confirm", title, text, action: t("task.delete.action"), run };
+  }
+</script>
+
+<section class="work">
+  {#if app.sel && (chat || app.review)}
+    <header>
+      <div class="row">
+        <h2 title={title}>{title}</h2>
+        <button class="round" title={t("task.menu")} aria-label={t("task.menu")} onclick={(e) => (menuFor = e.currentTarget)}><Ellipsis size={17} /></button>
+      </div>
+      <div class="where">{project ? `${project.name} · ${project.folder}` : app.review ? app.review.repo : t("place.loose")}</div>
+      {#if item?.kind === "review" && app.review}
+        <div class="stages">
+          <span class="stage" class:on={app.review.status === "running"} class:done={app.review.status !== "running"}>
+            {#if app.review.status !== "running"}<Check size={12} />{/if}{tx(`list.review.stage.${app.review.status}`)}
+          </span>
+        </div>
+      {:else if marks}
+        <div class="stages">
+          {#each marks as mark, i (i)}
+            <span class="stage {mark}" title={stageHint(i, mark)}>{#if mark === "done"}<Check size={12} />{/if}{stageLabel(i, mark)}</span>
+          {/each}
+        </div>
+      {/if}
+    </header>
+  {/if}
+
+  <div class="body" class:scroll={!!app.review && app.sel?.startsWith("review:")}>
+    {#if app.sel?.startsWith("review:")}
+      {#if app.review}<ReviewView />{/if}
+    {:else}
+      <ChatView />
+    {/if}
+  </div>
+</section>
+
+{#if menuFor}
+  <Menu anchor={menuFor} items={menu} onclose={() => (menuFor = null)} />
+{/if}
+
+<style>
+  .work {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--window);
+  }
+
+  header {
+    padding: 16px 24px 14px;
+    border-bottom: 1px solid var(--separator);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  h2 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .round {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    color: var(--secondary);
+    transition: background-color var(--t-fast);
+  }
+
+  .round:hover {
+    background: var(--fill);
+    color: var(--label);
+  }
+
+  .where {
+    margin-top: 2px;
+    color: var(--secondary);
+    font-size: 12px;
+  }
+
+  .stages {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 10px;
+    overflow: hidden;
+    border-radius: 12px;
+    background: var(--fill);
+    color: var(--tertiary);
+    font-size: 11.5px;
+    font-weight: 550;
+    transition:
+      background-color 0.5s var(--ease-out),
+      color 0.5s var(--ease-out);
+  }
+
+  .stage.done {
+    color: var(--secondary);
+  }
+
+  .stage.skip {
+    text-decoration: line-through;
+    text-decoration-color: var(--fill-2);
+  }
+
+  .stage.on {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .stage.wait {
+    background: var(--orange-soft);
+    color: var(--orange);
+  }
+
+  .stage.bad {
+    background: var(--red-soft);
+    color: var(--red);
+  }
+
+  /* a sheen passes over the stage that runs now */
+  .stage.on::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 40%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+    transform: translateX(-120%);
+    animation: sheen 2.2s var(--ease-out) infinite;
+  }
+
+  :global(:root[data-theme="dark"]) .stage.on::after {
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  }
+
+  @keyframes sheen {
+    60%,
+    100% {
+      transform: translateX(260%);
+    }
+  }
+
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .body > :global(*) {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .body.scroll {
+    display: block;
+    overflow-y: auto;
+  }
+</style>

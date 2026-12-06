@@ -4,6 +4,7 @@
   import Folder from "@lucide/svelte/icons/folder";
   import Square from "@lucide/svelte/icons/square";
   import { t } from "../lib/i18n";
+  import { placeProject, startTask } from "../lib/nav.svelte";
   import { app, notify, send, setThinking, stop } from "../lib/store.svelte";
 
   let text = $state("");
@@ -48,7 +49,9 @@
     if (!value || !ready) return; // while the model works, it joins the queue
     text = "";
     try {
-      await send(value);
+      // In an open chat, a request there; with none open, a new task in the place shown.
+      if (app.current) await send(value);
+      else await startTask(value, placeProject()?.id ?? null);
     } catch (error) {
       text = value;
       notify(error);

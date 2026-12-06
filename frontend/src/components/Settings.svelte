@@ -31,7 +31,7 @@
   } from "../lib/store.svelte";
   import type { CommandRule, Speed, Workspace } from "../lib/types";
 
-  let { onBack, onChangeModel }: { onBack: () => void; onChangeModel: () => void } = $props();
+  let { onBack, onChangeModel, section }: { onBack: () => void; onChangeModel: () => void; section?: string } = $props();
 
   const settings = $derived(app.settings);
   const runtime = $derived(app.runtime);
@@ -206,7 +206,8 @@
     }
   }
 
-  onMount(() => search.focus());
+  // Opened at a section (from the search of the window), else at the settings search.
+  onMount(() => (section ? void go(section) : search.focus()));
 
   const SPEEDS: Speed[] = ["fast", "balanced", "quality"];
   const THEMES: Theme[] = ["dark", "light", "system"];
@@ -473,12 +474,11 @@
 
 <style>
   .settings {
-    grid-column: 1 / -1;
     display: grid;
     grid-template-columns: 250px 1fr;
+    height: 100%;
     min-height: 0;
     position: relative;
-    animation: fade var(--t) var(--ease) both;
   }
 
   nav {
