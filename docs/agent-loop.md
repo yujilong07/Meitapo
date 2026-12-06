@@ -184,6 +184,12 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   assignment before the command, or a word naming a secret or Meitapo's data are always
   shown to the user. "Always allow" on a command card keeps the rules shown on the card,
   for the chat's project (else the folder it ran in). Only the user makes rules.
+- **What the window sees of a call** (decision 46): who allowed it (`ToolCall.approved`,
+  or the rule in `CommandView.rules`), what a read or search found as numbers
+  (`ToolResult.counts`), how long a command ran, and a running command's output as it
+  comes (`run_command`'s `on_output`, at most every `LIVE_EVERY` seconds, not saved until
+  it ends). A command ends when its output closes; a program it leaves running with the
+  output open is stopped with its group at the timeout.
 - **MCP servers** (`agent/mcp.py`, decision 45): programs the user adds in the settings
   (the model never can), started in the background over stdio. Their tools are offered as
   `mcp__SERVER__TOOL` with their schemas cut to what a grammar can hold, at most

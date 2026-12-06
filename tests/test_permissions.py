@@ -293,6 +293,7 @@ def test_an_allowed_command_runs_without_asking(home: Path, tmp_path: Path):
     ran = _commands(chat)[0]
     assert (home / "project" / "made").exists()
     assert ran.status == "done" and ran.command.rules == ["touch *", "ls *"] and ran.command.suggest == []
+    assert ran.approved == "" and ran.command.seconds is not None  # the rule said so, not the user
 
 
 def test_a_forbidden_command_is_never_run_and_the_model_is_told_why(home: Path, tmp_path: Path):
@@ -312,6 +313,7 @@ def test_always_allow_keeps_the_rule_for_the_folder_and_runs(home: Path, tmp_pat
     folder = str(home / "project")
     assert rules == [CommandRule(pattern="touch made.txt", folder=folder), CommandRule(pattern="ls *", folder=folder)]
     assert ran.command.rules == ["touch made.txt", "ls *"] and ran.command.suggest == []
+    assert ran.approved == "always"
     (home / "project" / "made.txt").unlink()
     again, _ = _task(home, tmp_path / "again", "touch made.txt && ls -la", rules)  # now without asking
     assert _commands(again)[0].status == "done" and (home / "project" / "made.txt").exists()
@@ -331,6 +333,26 @@ def test_always_allow_keeps_each_rule_for_where_its_part_ran(home: Path, tmp_pat
     again, _ = _task(home, tmp_path / "again", "cd ../other && ls -a", rules)
     assert _commands(again)[0].status == "done"
 
+
+def test_a_running_command_is_shown_with_its_output_so_far(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Every action is seen as it happens (decision 46): a long command's output reaches the
+    window while it runs, and the card keeps who allowed it and how long it took."""
+    from meitapo.app.events import EventBus
+
+    shown: list[str] = []
+    publish = EventBus.publish
+
+    def watch(self: EventBus, kind: str, **data):
+        for c in data.get("message", {}).get("tool_calls", []) if kind == "message" else []:
+            if c["command"] and c["command"]["status"] == "running" and c["command"]["output"]:
+                shown.append(c["command"]["output"])
+        return publish(self, kind, **data)
+
+    monkeypatch.setattr(EventBus, "publish", watch)
+    chat, _ = _task(home, tmp_path, "echo one; sleep 0.8; echo two", [], decide="approve")
+    ran = _commands(chat)[0]
+    assert ran.approved == "once" and ran.command.output.split() == ["one", "two"] and ran.command.seconds >= 0.7
+    assert shown and shown[0].split() == ["one"]
 
 
 # -- the second review ------------------------------------------------------------------

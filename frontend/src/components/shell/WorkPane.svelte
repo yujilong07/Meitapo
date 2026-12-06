@@ -13,7 +13,7 @@
   import { STAGES, listed, stageMarks } from "../../lib/nav.svelte";
   import type { StageMark } from "../../lib/nav.svelte";
   import { app, cancelTask, deleteChat, deleteReview, notify, placeOf, stop, stopReview, updateFeature } from "../../lib/store.svelte";
-  import ChatView from "../ChatView.svelte";
+  import Feed from "../talk/Feed.svelte";
   import ReviewView from "../ReviewView.svelte";
   import Menu from "../ui/Menu.svelte";
   import type { MenuItem } from "../ui/Menu.svelte";
@@ -109,7 +109,7 @@
     {#if app.sel?.startsWith("review:")}
       {#if app.review}<ReviewView />{/if}
     {:else}
-      <ChatView />
+      <Feed />
     {/if}
   </div>
 </section>

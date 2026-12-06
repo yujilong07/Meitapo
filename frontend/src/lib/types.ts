@@ -118,6 +118,7 @@ export interface CommandView {
   rules: string[]; // the user's rules that allowed it, or the one that refused it
   suggest: string[]; // while it waits: the rules "always allow" keeps
   scopes: string[]; // where each of them counts; "" for everywhere
+  seconds: number | null; // how long it ran
 }
 
 export interface CommandRule {
@@ -170,6 +171,9 @@ export interface ToolCall {
   web: WebView | null;
   mcp?: McpView | null;
   detail?: Record<string, string>; // as the app read the call: "plan" (update_plan), the plan kept, JSON
+  counts?: Record<string, number>; // what a read or a search found: lines, from, to, entries, found, files, more
+  // who let it happen: the user this time, everything in the task, "always", a folder trusted to change
+  approved?: "" | "once" | "task" | "always" | "folder";
 }
 
 export interface Workspace {

@@ -894,6 +894,22 @@ hybrid and settings mockups.
   a task that changes group slides to its new place and the highlight follows it.
   Not yet: renaming a task (stage 5, the core has no rename), "next in the queue" (the
   core's queue has no order to change), and showing a folder or AGENTS.md in the system.
+- **The conversation as a timeline** (`frontend/src/lib/feed.ts`, `components/talk/`): the
+  chat's messages become blocks in the order things happened. Each tool call, each step
+  of reasoning and each note of Meitapo (a push, a diagnosis, compaction, stopping the
+  attempts, a cut or stopped step) is a row; rows that follow each other are one timeline.
+  A row says what was done in the model's tense (asks, runs, done, refused), to what, how
+  it ended ("240 рядків", "код 0 · 1,2 с", "+12 −3") and who allowed it. Output, file text
+  and diffs fold to six lines (a command shows its end, where errors are). After a request:
+  the files it changed (with undo), the pages it read, speed and tokens.
+  For this the core now keeps, per call, who allowed it (`ToolCall.approved`: once, the
+  whole task, always, a folder trusted with changes), what a read or search found as numbers
+  (`ToolCall.counts`: the window never parses the English the model reads), how long a
+  command ran, and sends a running command's output as it comes (every 0.25 s; not saved
+  until it ends). `run_command` still ends when the output closes, as `communicate` did,
+  so a server a command leaves running with the output open is stopped at the timeout.
+  Not yet: "only rows" (the brief view, stage 4), and an interrupted task cannot resume in
+  place: "ask to continue" sends a request in the same chat.
 
 Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
 complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).

@@ -1,0 +1,214 @@
+<!-- One row of a timeline: an icon on the line, what was done, to what, and how it ended;
+     under it, the details (output, file text, a diff, the buttons of a request).
+     tone: "" done · run (now) · wait (asks the user) · bad (failed or refused) ·
+     app (Meitapo's own step) · warn (Meitapo stepped in). -->
+<script lang="ts">
+  import type { Component, Snippet } from "svelte";
+
+  let {
+    tone = "",
+    icon: Icon,
+    verb,
+    target = "",
+    result = "",
+    tail,
+    children,
+  }: {
+    tone?: "" | "run" | "wait" | "bad" | "app" | "warn";
+    icon: Component;
+    verb: string;
+    target?: string;
+    result?: string;
+    tail?: Snippet; // the result, when it needs more than words (+12 −3)
+    children?: Snippet;
+  } = $props();
+</script>
+
+<div class="act {tone}">
+  <span class="ico">{#if tone === "run"}<span class="spinner"></span>{:else}<Icon size={12} strokeWidth={2.2} />{/if}</span>
+  <div class="ab">
+    <div class="al">
+      <b>{verb}</b>
+      {#if target}<code title={target}>{target}</code>{/if}
+      {#if result || tail}<span class="ar">{result}{@render tail?.()}</span>{/if}
+    </div>
+    {@render children?.()}
+  </div>
+</div>
+
+<style>
+  .act {
+    position: relative;
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    column-gap: 10px;
+    padding: 3px 0 calc(7px * var(--dense));
+    animation: rise var(--t-slow) var(--ease) both;
+  }
+
+  /* the line that joins the rows of one timeline */
+  .act::before {
+    content: "";
+    position: absolute;
+    left: 10.5px;
+    top: 27px;
+    bottom: -1px;
+    width: 1px;
+    background: var(--separator);
+  }
+
+  .act:last-child::before {
+    display: none;
+  }
+
+  .ico {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--fill);
+    color: var(--secondary);
+  }
+
+  .bad .ico {
+    background: var(--red-soft);
+    color: var(--red);
+  }
+
+  .wait .ico {
+    background: var(--orange);
+    color: #fff;
+  }
+
+  .run .ico {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .app .ico {
+    background: var(--purple-soft);
+    color: var(--purple);
+  }
+
+  .warn .ico {
+    background: var(--orange-soft);
+    color: var(--orange);
+  }
+
+  .ab {
+    min-width: 0;
+  }
+
+  .al {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 22px;
+    min-width: 0;
+    font-size: 13px;
+  }
+
+  .al b {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .al code {
+    min-width: 0;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--fill);
+    font: 12px var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ar {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    padding-left: 8px;
+    font-size: 12px;
+    color: var(--secondary);
+    white-space: nowrap;
+  }
+
+  .bad .ar {
+    color: var(--red);
+  }
+
+  .run .ar {
+    color: var(--accent);
+  }
+
+  .wait .ar {
+    color: var(--orange);
+  }
+
+  /* a request for approval: the row is the request, and stays as the record */
+  .wait .ab {
+    margin-top: -4px;
+    padding: 10px 12px 12px;
+    border-radius: var(--r-l);
+    background: var(--orange-soft);
+  }
+
+  .wait .ab :global(.ao) {
+    background: var(--card);
+  }
+
+  /* shared by the rows' details */
+  .ab :global(.atext) {
+    margin-top: 2px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .ab :global(.aside) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--secondary);
+  }
+
+  .ab :global(.aside code) {
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--fill);
+    font: 11.5px var(--mono);
+  }
+
+  .ab :global(.aside .ok) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--green);
+  }
+
+  .ab :global(.aside .no) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--red);
+  }
+
+  .ab :global(.plus) {
+    color: var(--green);
+    font: 12px var(--mono);
+  }
+
+  .ab :global(.minus) {
+    color: var(--red);
+    font: 12px var(--mono);
+  }
+</style>

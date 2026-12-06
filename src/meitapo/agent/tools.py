@@ -18,8 +18,10 @@ import platform
 import re
 import signal
 import subprocess
+import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from meitapo.agent import codecheck, escapes, facts, plan, web
@@ -33,6 +35,7 @@ MISSING_LIST = 40  # names shown when a file the model named is not there
 MATCH_LIMIT = 50
 EDIT_HELP_LINES = 60  # a file this short is shown whole when an edit misses
 FIND_LIMIT = 100
+LIVE_EVERY = 0.25  # seconds between updates of a running command's output
 OUTPUT_LIMIT = 4000  # characters of command output the model sees (the end, where errors are)
 COMMAND_TIMEOUT = 120
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
@@ -216,6 +219,8 @@ class ToolResult:
     # Said before the result, however the change ends (applied at once, approved, rejected):
     # what the app did with the call (the file it changed instead, line breaks it read).
     note: str = ""
+    # For the window, as numbers (the output is English for the model): what the call found.
+    counts: dict[str, int] = field(default_factory=dict)
 
 
 BREAKS_NOTE = (
@@ -270,7 +275,9 @@ class Toolbox:
         entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
         lines = [f"{e.name}/" if e.is_dir() else f"{e.name}  ({_size(e)})" for e in entries[:LIST_LIMIT]]
         more = f"\n… and {len(entries) - LIST_LIMIT} more" if len(entries) > LIST_LIMIT else ""
-        return ToolResult(f"{self.policy.show(target)}/\n" + ("\n".join(lines) or "(empty)") + more)
+        return ToolResult(
+            f"{self.policy.show(target)}/\n" + ("\n".join(lines) or "(empty)") + more, counts={"entries": len(entries)}
+        )
 
     def _missing(self, path: str, target: Path) -> ValueError:
         """A file that is not there, with what is: small models guess names (app.js for
@@ -296,7 +303,7 @@ class Toolbox:
         end = start + len(chunk) - 1
         header = f"{self.policy.show(target)} — lines {start}-{end} of {len(lines)}"
         more = f"\n[more: read_file with start_line={end + 1}]" if end < len(lines) else ""
-        return ToolResult(header + "\n" + "\n".join(chunk) + more)
+        return ToolResult(header + "\n" + "\n".join(chunk) + more, counts={"lines": len(lines), "from": start, "to": end})
 
     def _find_files(self, pattern: str, path: str = "~") -> ToolResult:
         root = self._readable(path)
@@ -324,8 +331,10 @@ class Toolbox:
                 ):
                     found.append(self.policy.show(full))
                     if len(found) >= FIND_LIMIT:
-                        return ToolResult("\n".join(found) + f"\n[stopped at {FIND_LIMIT} files]")
-        return ToolResult("\n".join(found) or "no files found")
+                        return ToolResult(
+                            "\n".join(found) + f"\n[stopped at {FIND_LIMIT} files]", counts={"found": len(found), "more": 1}
+                        )
+        return ToolResult("\n".join(found) or "no files found", counts={"found": len(found)})
 
     def _search_files(self, text: str, path: str = "~") -> ToolResult:
         root = self._readable(path)
@@ -351,8 +360,10 @@ class Toolbox:
                     if needle in line.lower():
                         matches.append(f"{self.policy.show(full)}:{number}: {line.strip()[:200]}")
                         if len(matches) >= MATCH_LIMIT:
-                            return ToolResult("\n".join(matches) + f"\n[stopped at {MATCH_LIMIT} matches]")
-        return ToolResult("\n".join(matches) or "no matches")
+                            return ToolResult(
+                                "\n".join(matches) + f"\n[stopped at {MATCH_LIMIT} matches]", counts=_found(matches, more=True)
+                            )
+        return ToolResult("\n".join(matches) or "no matches", counts=_found(matches))
 
     def _walked(self, folder: str, dirs: list[str]) -> list[str]:
         """The subfolders a walk goes into: not skipped ones, hidden ones, or ones that
@@ -510,8 +521,15 @@ def applied_message(change: Change, policy: Policy | None = None) -> str:
     return text
 
 
-def run_command(command: Command, timeout: float = COMMAND_TIMEOUT) -> tuple[int | None, str]:
-    """Run an approved command; returns (exit code or None on timeout, output tail)."""
+def run_command(
+    command: Command, timeout: float = COMMAND_TIMEOUT, on_output: Callable[[str], None] | None = None
+) -> tuple[int | None, str]:
+    """Run an approved command; returns (exit code or None on timeout, output tail).
+
+    It ends when its output closes, as `communicate` would: a program it left running
+    with the output open is stopped at the timeout with the rest of its group.
+    `on_output` gets the output so far while it runs (at most every LIVE_EVERY seconds,
+    from another thread), so the user sees a long command work."""
     process = subprocess.Popen(
         ["bash", "-lc", command.command] if os.name == "posix" else command.command,
         cwd=command.cwd,
@@ -521,20 +539,54 @@ def run_command(command: Command, timeout: float = COMMAND_TIMEOUT) -> tuple[int
         start_new_session=os.name == "posix",
         shell=os.name != "posix",
     )
-    try:
-        out, _ = process.communicate(timeout=timeout)
-        code: int | None = process.returncode
-    except subprocess.TimeoutExpired:
+    kept = bytearray()  # the end of the output; a command may print gigabytes
+    cut = False
+
+    def read() -> None:
+        nonlocal cut
+        assert process.stdout is not None
+        last = 0.0
+        while data := process.stdout.read1(65536):
+            kept.extend(data)
+            if len(kept) > 8 * OUTPUT_LIMIT:
+                del kept[: len(kept) - 4 * OUTPUT_LIMIT]
+                cut = True
+            if on_output is not None and time.monotonic() - last >= LIVE_EVERY:
+                last = time.monotonic()
+                on_output(_tail(bytes(kept), cut))
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    code: int | None
+    if reader.is_alive():
         if os.name == "posix":
-            os.killpg(process.pid, signal.SIGKILL)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # the shell ended; a child holds the output
         else:
             process.kill()
-        out, _ = process.communicate()
+        reader.join(5)  # a program that left the group may keep the output open
+        process.wait()
         code = None
-    text = out.decode(errors="replace")
-    if len(text) > OUTPUT_LIMIT:
+    else:
+        code = process.wait()
+    return code, _tail(bytes(kept), cut)
+
+
+def _found(matches: list[str], more: bool = False) -> dict[str, int]:
+    """Matches ("path:line: text") and the files they are in."""
+    files = {found.group(1) for m in matches if (found := re.match(r"(.*?):\d+: ", m))}
+    counts = {"found": len(matches), "files": len(files)}
+    return {**counts, "more": 1} if more else counts
+
+
+def _tail(data: bytes, cut: bool) -> str:
+    text = data.decode(errors="replace")
+    if cut or len(text) > OUTPUT_LIMIT:
         text = "[… earlier output cut]\n" + text[-OUTPUT_LIMIT:]
-    return code, text
+    return text
 
 
 def _size(path: Path) -> str:

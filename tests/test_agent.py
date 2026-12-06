@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import time
 from pathlib import Path
 
 import httpx
@@ -10,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from meitapo.agent.changes import ChangeError, ChangeLog
-from meitapo.agent.tools import Command, Toolbox, run_command, system_prompt
+from meitapo.agent.tools import OUTPUT_LIMIT, Command, Toolbox, run_command, system_prompt
 from meitapo.agent.workspace import PathError, Policy, Workspace
 from meitapo.app.chat import Chat, ChatService, Message, history
 from meitapo.app.events import EventBus
@@ -173,6 +174,33 @@ def test_commands_wait_for_approval_then_run(home: Path, tmp_path: Path):
 def test_commands_that_hang_are_stopped(home: Path):
     code, _ = run_command(Command(command="sleep 30", cwd=home, shown_cwd="~"), timeout=0.5)
     assert code is None
+
+
+def test_a_program_a_command_leaves_running_is_stopped_at_the_timeout(home: Path):
+    """As `communicate` did: the command ends when its output closes, so a server started
+    in the background with the output open is stopped, never left running."""
+    started = time.monotonic()
+    code, output = run_command(Command(command="sleep 30 & echo started", cwd=home, shown_cwd="~"), timeout=0.5)
+    assert code is None and output.strip() == "started" and time.monotonic() - started < 5
+
+
+def test_a_command_shows_its_output_while_it_runs_and_keeps_the_end(home: Path):
+    seen: list[str] = []
+    code, output = run_command(Command(command="echo one; sleep 0.6; echo two", cwd=home, shown_cwd="~"), on_output=seen.append)
+    assert code == 0 and output.split() == ["one", "two"] and seen[0].split() == ["one"]
+    code, output = run_command(Command(command="seq 1 100000", cwd=home, shown_cwd="~"))
+    assert output.startswith("[… earlier output cut]\n") and output.endswith("99999\n100000\n")
+    assert len(output) < OUTPUT_LIMIT + 30
+
+
+def test_reads_and_searches_say_what_they_found_in_numbers(home: Path, tmp_path: Path):
+    """The window shows "240 рядків", "11 збігів у 2 файлах" from numbers, not from the
+    English the model reads."""
+    box = toolbox(home, tmp_path, ("project", "read"))
+    assert box.run("list_dir", '{"path": "~/project"}').counts == {"entries": 3}
+    assert box.run("read_file", '{"path": "~/project/notes.txt"}').counts == {"lines": 2, "from": 1, "to": 2}
+    assert box.run("search_files", '{"text": "i", "path": "~/project"}').counts == {"found": 2, "files": 2}
+    assert box.run("find_files", '{"pattern": "*.py", "path": "~/project"}').counts == {"found": 1}
 
 
 # --- changes ----------------------------------------------------------------------------------

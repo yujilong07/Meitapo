@@ -280,6 +280,7 @@ class CommandView(BaseModel):
     # each counts (shown; "" for everywhere).
     suggest: list[str] = []
     scopes: list[str] = []
+    seconds: float | None = None  # how long it ran
 
 
 class McpView(BaseModel):
@@ -312,6 +313,12 @@ class ToolCall(BaseModel):
     mcp: McpView | None = None
     # For the interface, as the app read the call: "plan" (update_plan): the plan as kept, JSON.
     detail: dict[str, str] = {}
+    counts: dict[str, int] = {}  # what a read or a search found (lines, entries, matches, files)
+    # Who let it happen, when someone had to: "once" (the user, this time), "task" (the user
+    # allowed everything in this task), "always" (a folder trusted, a tool or a rule kept
+    # with this approval), "folder" (a write in a folder the user trusts to change at once).
+    # A command a rule allowed says so in CommandView.rules, an MCP tool in McpView.allowed.
+    approved: Literal["", "once", "task", "always", "folder"] = ""
 
 
 # "rule": approve, and keep the command's suggested rules (CommandView.suggest).
@@ -1871,25 +1878,30 @@ class ChatService:
 
     async def _ask(self, chat: Chat, answer: Message, call: ToolCall) -> Decision:
         """Show the request in the chat and wait for the user's decision. For changes and
-        commands, "always" means: allow everything else in this task without asking."""
-        if self._auto_decide is not None:
-            return self._auto_decide(call)
+        commands, "always" means: allow everything else in this task without asking. The
+        call keeps who allowed it (`ToolCall.approved`)."""
         acting = call.change is not None or call.command is not None or call.web is not None or call.mcp is not None
-        if acting and chat.id in self._auto_approve:
+        if self._auto_decide is not None:
+            decision = self._auto_decide(call)
+        elif acting and chat.id in self._auto_approve:
+            call.approved = "task"
             return "approve"
-        call.status = "awaiting"
-        self._save(chat)
-        self._publish_message(chat, answer)
-        future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
-        self._approvals[call.id] = future
-        before = self._stage(chat, "waiting")  # the queue waits too: see app/tasks.py
-        try:
-            decision = await future
-        finally:
-            self._approvals.pop(call.id, None)
-            self._stage(chat, before)
-        if acting and decision == "always":
-            self._auto_approve.add(chat.id)
+        else:
+            call.status = "awaiting"
+            self._save(chat)
+            self._publish_message(chat, answer)
+            future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
+            self._approvals[call.id] = future
+            before = self._stage(chat, "waiting")  # the queue waits too: see app/tasks.py
+            try:
+                decision = await future
+            finally:
+                self._approvals.pop(call.id, None)
+                self._stage(chat, before)
+            if acting and decision == "always":
+                self._auto_approve.add(chat.id)
+        if decision != "reject":
+            call.approved = "once" if decision == "approve" else "task" if acting and decision == "always" else "always"
         return decision
 
     def _rule_scope(self, chat: Chat, place: Path, policy: Policy) -> Path | None:
@@ -2156,13 +2168,16 @@ class ChatService:
             call.status = "running"
             call.command = call.command.model_copy(update={"status": "running"})
             self._publish_message(chat, answer)
+            started = time.monotonic()
             outcome = await asyncio.to_thread(trial.trial, start, root, kind, chain.bin if chain else "")
         except asyncio.CancelledError:
             call.command = call.command.model_copy(update={"status": "rejected"})
             self._finish(chat, answer, call, "rejected", "The user stopped the task.")
             raise
         report = outcome.report()
-        call.command = call.command.model_copy(update={"status": "done", "exit_code": 0 if outcome.ok else 1, "output": report})
+        seconds = round(time.monotonic() - started, 1)
+        update = {"status": "done", "exit_code": 0 if outcome.ok else 1, "output": report, "seconds": seconds}
+        call.command = call.command.model_copy(update=update)
         self._finish(chat, answer, call, "done" if outcome.ok else "error", report)
         return outcome
 
@@ -2317,6 +2332,7 @@ class ChatService:
         if result.change is not None:
             call.change = _view(result.change)
             if result.applied:
+                call.approved = "folder"
                 return self._finish(chat, answer, call, "done", result.output)
             if await self._ask(chat, answer, call) == "reject":
                 self.changes.reject(result.change.id)
@@ -2371,9 +2387,16 @@ class ChatService:
             call.status = "running"
             call.command = call.command.model_copy(update={"status": "running"})
             self._publish_message(chat, answer)
-            code, output = await asyncio.to_thread(run_command, command)
+            loop, started = asyncio.get_running_loop(), time.monotonic()
+
+            def live(text: str) -> None:  # the runner's thread: the output so far
+                loop.call_soon_threadsafe(self._live_output, chat, answer, call, text)
+
+            code, output = await asyncio.to_thread(run_command, command, on_output=live)
             status = "timeout" if code is None else "done"
-            call.command = call.command.model_copy(update={"status": status, "exit_code": code, "output": output})
+            seconds = round(time.monotonic() - started, 1)
+            update = {"status": status, "exit_code": code, "output": output, "seconds": seconds}
+            call.command = call.command.model_copy(update=update)
             summary = "timed out and was stopped" if code is None else f"exit code {code}"
             return self._finish(chat, answer, call, "done" if code == 0 else "error", f"[{summary}]\n{output}")
 
@@ -2398,7 +2421,16 @@ class ChatService:
             call.web = call.web.model_copy(update={"status": "done"})
             return self._finish(chat, answer, call, "done", output)
 
+        call.counts = result.counts
         self._finish(chat, answer, call, "error" if result.failed else "done", result.output)
+
+    def _live_output(self, chat: Chat, answer: Message, call: ToolCall, text: str) -> None:
+        """Show what a running command printed so far (not saved: the end result is). An
+        update that comes after the end is dropped: it would replace the whole output."""
+        if call.command is None or call.command.status != "running":
+            return
+        call.command = call.command.model_copy(update={"output": text})
+        self._publish_message(chat, answer)
 
     # -- events ---------------------------------------------------------------------
 
