@@ -1,37 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="face" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#e4fff5"/>
-      <stop offset="1" stop-color="#9be6d6"/>
-    </linearGradient>
-    <linearGradient id="gill" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ff9bb5"/>
-      <stop offset="1" stop-color="#e85d89"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" shape-rendering="crispEdges">
+  <rect x="5" y="5" width="118" height="118" rx="20" fill="#10131b" stroke="#2b303b" stroke-width="3"/>
 
-  <rect x="5" y="5" width="118" height="118" rx="27" fill="#10131b" stroke="#2b303b" stroke-width="3"/>
+  <!-- Pixel M behind the axolotl. -->
+  <path d="M20 108V24h17l27 30 27-30h17v84H91V53L64 82 37 53v55Z" fill="#d4ff3a"/>
+  <path d="M28 94V42l36 39 36-39v52h-8V61L64 92 36 61v33Z" fill="#20252f"/>
 
-  <!-- The M doubles as the axolotl's broad, feathery silhouette. -->
-  <path d="M22 96V34l23 24 19-25 19 25 23-24v62" fill="none" stroke="#d4ff3a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- External gills, kept bold enough to read at app-icon size. -->
-  <g fill="none" stroke="url(#gill)" stroke-linecap="round" stroke-linejoin="round" stroke-width="5">
-    <path d="M39 64 25 55M39 70 21 70M40 77 27 87"/>
-    <path d="m89 64 14-9m-14 15h18m-18 7 13 10"/>
+  <!-- Minecraft-inspired axolotl: square head, frilled gills, short legs. -->
+  <g fill="#d65d83">
+    <path d="M36 48h8v8h-8v8h-8V48h-8v-8h8v-8h8v8h8v8Zm0 16h8v8h-8v8h-8v8h-8v-8h8v-8h8Z"/>
+    <path d="M36 48h8v8h-8v8h-8V48h-8v-8h8v-8h8v8h8v8Zm0 16h8v8h-8v8h-8v8h-8v-8h8v-8h8Z" transform="translate(128 0) scale(-1 1)"/>
   </g>
-  <g fill="#ffc4d2">
-    <circle cx="24" cy="54" r="3"/><circle cx="20" cy="70" r="3"/><circle cx="26" cy="88" r="3"/>
-    <circle cx="104" cy="54" r="3"/><circle cx="108" cy="70" r="3"/><circle cx="102" cy="88" r="3"/>
+  <g fill="#f49ab2">
+    <path d="M28 32h8v8h-8Zm-8 8h8v8h-8Zm8 24h8v8h-8Zm-8 16h8v8h-8Z"/>
+    <path d="M28 32h8v8h-8Zm-8 8h8v8h-8Zm8 24h8v8h-8Zm-8 16h8v8h-8Z" transform="translate(128 0) scale(-1 1)"/>
   </g>
 
-  <!-- Friendly axolotl face. -->
-  <path d="M43 69c0-15 9-25 21-25s21 10 21 25-9 24-21 24-21-9-21-24Z" fill="url(#face)" stroke="#10131b" stroke-width="3"/>
-  <ellipse cx="55" cy="68" rx="3.2" ry="4.3" fill="#17212a"/>
-  <ellipse cx="73" cy="68" rx="3.2" ry="4.3" fill="#17212a"/>
-  <path d="M59 78q5 5 10 0" fill="none" stroke="#327c76" stroke-width="2.6" stroke-linecap="round"/>
-  <circle cx="49" cy="77" r="3" fill="#ff9bb5" opacity=".8"/>
-  <circle cx="79" cy="77" r="3" fill="#ff9bb5" opacity=".8"/>
+  <path d="M44 44h40v8h8v28h-8v8H44v-8h-8V52h8Z" fill="#f4b4c3" stroke="#6e394a" stroke-width="3"/>
+  <path d="M44 52h8v-8h24v8h8v8h8v20h-8v8H52v-8h-8V72h-8V56h8Z" fill="#f4b4c3"/>
+  <path d="M44 80h40v8H44Z" fill="#e58ba3"/>
 
-  <path d="m64 27 2.2 4.8 4.8 2.2-4.8 2.2-2.2 4.8-2.2-4.8-4.8-2.2 4.8-2.2Z" fill="#f5f7ff"/>
+  <path d="M51 58h8v10h-8Zm18 0h8v10h-8Z" fill="#252532"/>
+  <path d="M53 59h3v3h-3Zm18 0h3v3h-3Z" fill="#fff4e8"/>
+  <path d="M60 74h8v3h-8Zm-3-3h3v3h-3Zm11 0h3v3h-3Z" fill="#753c50"/>
+  <path d="M45 73h6v5h-6Zm32 0h6v5h-6Z" fill="#ee91aa"/>
+
+  <path d="M48 88h32v8H48Zm-4 8h8v8h-8Zm32 0h8v8h-8Z" fill="#db7894"/>
+  <path d="M44 96h8v4h-8Zm32 0h8v4h-8Z" fill="#f4b4c3"/>
 </svg>
