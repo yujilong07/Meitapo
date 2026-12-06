@@ -1,29 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" shape-rendering="crispEdges">
-  <rect x="5" y="5" width="118" height="118" rx="20" fill="#10131b" stroke="#2b303b" stroke-width="3"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#54c8c0"/>
+      <stop offset="1" stop-color="#167c83"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#ffe4ee"/>
+      <stop offset="1" stop-color="#e8a4c4"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#f4b4d0"/>
+      <stop offset="1" stop-color="#c96799"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#e58ab7"/>
+      <stop offset="1" stop-color="#8d3c78"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#f5b5d3"/>
+      <stop offset="1" stop-color="#c75b91"/>
+    </linearGradient>
+  </defs>
 
-  <!-- Pixel M behind the axolotl. -->
-  <path d="M20 108V24h17l27 30 27-30h17v84H91V53L64 82 37 53v55Z" fill="#d4ff3a"/>
-  <path d="M28 94V42l36 39 36-39v52h-8V61L64 92 36 61v33Z" fill="#20252f"/>
+  <rect x="4" y="4" width="120" height="120" rx="25" fill="url(#water)"/>
+  <path d="M4 31h29v29H4zm91 61h29v32H95zM84 4h40v19H84z" fill="#8ce2d2" opacity=".24"/>
+  <path d="M7 95 39 69l31 14 26 25-32 16H7Z" fill="#176d76" opacity=".42"/>
 
-  <!-- Minecraft-inspired axolotl: square head, frilled gills, short legs. -->
-  <g fill="#d65d83">
-    <path d="M36 48h8v8h-8v8h-8V48h-8v-8h8v-8h8v8h8v8Zm0 16h8v8h-8v8h-8v8h-8v-8h8v-8h8Z"/>
-    <path d="M36 48h8v8h-8v8h-8V48h-8v-8h8v-8h8v8h8v8Zm0 16h8v8h-8v8h-8v8h-8v-8h8v-8h8Z" transform="translate(128 0) scale(-1 1)"/>
-  </g>
-  <g fill="#f49ab2">
-    <path d="M28 32h8v8h-8Zm-8 8h8v8h-8Zm8 24h8v8h-8Zm-8 16h8v8h-8Z"/>
-    <path d="M28 32h8v8h-8Zm-8 8h8v8h-8Zm8 24h8v8h-8Zm-8 16h8v8h-8Z" transform="translate(128 0) scale(-1 1)"/>
-  </g>
+  <!-- Tail and compact body, angled like the supplied Minecraft render. -->
+  <path d="m61 76 25 5 17 20-10 8-20-13-24 5-12-9Z" fill="url(#body)"/>
+  <path d="m86 81 18 18-7 7-16-13Z" fill="#f2a4c6"/>
+  <path d="m38 94-11 13-9 2 3-9 12-15Zm27 7 11 9-2 7-7-5-8-10Z" fill="#ed8ab7"/>
+  <path d="m42 78 35 8-4 12-31-8Z" fill="#983e7a" opacity=".76"/>
 
-  <path d="M44 44h40v8h8v28h-8v8H44v-8h-8V52h8Z" fill="#f4b4c3" stroke="#6e394a" stroke-width="3"/>
-  <path d="M44 52h8v-8h24v8h8v8h8v20h-8v8H52v-8h-8V72h-8V56h8Z" fill="#f4b4c3"/>
-  <path d="M44 80h40v8H44Z" fill="#e58ba3"/>
+  <!-- Three-dimensional square head. -->
+  <path d="m25 39 25-22 52 12-26 22Z" fill="url(#top)"/>
+  <path d="m25 39 51 12v37L25 74Z" fill="url(#front)"/>
+  <path d="m76 51 26-22v36L76 88Z" fill="url(#side)"/>
+  <path d="m29 42 46 11v4L29 46Z" fill="#fff0f5" opacity=".65"/>
+  <path d="m80 53 18-15v5L80 59Z" fill="#f4b4d0" opacity=".6"/>
 
-  <path d="M51 58h8v10h-8Zm18 0h8v10h-8Z" fill="#252532"/>
-  <path d="M53 59h3v3h-3Zm18 0h3v3h-3Z" fill="#fff4e8"/>
-  <path d="M60 74h8v3h-8Zm-3-3h3v3h-3Zm11 0h3v3h-3Z" fill="#753c50"/>
-  <path d="M45 73h6v5h-6Zm32 0h6v5h-6Z" fill="#ee91aa"/>
+  <!-- Dark square eyes, a small smile, and blocky pink gills. -->
+  <path d="m40 49 9 2v10l-9-2Zm25 6 8 2v10l-8-2Z" fill="#32104b"/>
+  <path d="m53 69 8 2v3l-8-2Zm8 2 7-3v3l-7 3Z" fill="#813e72"/>
+  <path d="m25 42-7-6-2-10 7 2 2 8 5 4Zm4-10-1-11 6-5 3 6-4 7 4 5Zm3 22-10-2-6-7 6-3 6 6 6 1Z" fill="#d44491"/>
+  <path d="m101 34 8-8-2-9-7 3 2 7-7 5Zm-5-7 1-10-7-7-5 5 5 7-4 7Zm5 22 11-2 7-8-6-4-7 7-6 1Z" fill="#d44491"/>
+  <path d="m21 26 4 2-1 6-4-2Zm12-7 4 2-2 6-4-2Zm-14 20 5-1 3 5-5 2Zm75-30 4 3-2 6-4-3Zm13 8 4 2-2 6-4-2Zm-1 27 5 1-1 6-5-2Z" fill="#f078b4"/>
 
-  <path d="M48 88h32v8H48Zm-4 8h8v8h-8Zm32 0h8v8h-8Z" fill="#db7894"/>
-  <path d="M44 96h8v4h-8Zm32 0h8v4h-8Z" fill="#f4b4c3"/>
+  <!-- Meitapo mark as a badge, kept clear of the character's face. -->
+  <rect x="87" y="88" width="31" height="31" rx="8" fill="#10131b" stroke="#d4ff3a" stroke-width="2"/>
+  <path d="M93 111V96h3l5 6 5-6h3v15h-4v-9l-4 5-4-5v9Z" fill="#d4ff3a"/>
 </svg>
