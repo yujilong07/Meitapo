@@ -163,3 +163,27 @@ def test_a_syntax_error_the_app_does_not_find_is_dismissed(home: Path, tmp_path:
     assert "(read by the app: it parses, with no syntax error)" in seen
     assert supervisor.parses(home / "project" / "admin.py")
     assert not supervisor.parses(tmp_path / "missing.py")
+
+
+@pytest.mark.parametrize(
+    ("quoted", "blocks"),
+    [
+        ("return {'occupancy': booked / (db.open_minutes() - 1)}", False),  # the old line, gone
+        ("return {'occupancy':  booked / db.open_minutes()}", True),  # in the file (spacing aside)
+    ],
+)
+def test_a_finding_that_quotes_a_line_not_in_the_file_is_dismissed(
+    home: Path, tmp_path: Path, quoted: str, blocks: bool
+):
+    """Qwen3 1.7B, reviewing a fix that had passed its check, reported the old line as
+    still there; the model changed the working code after it and broke it."""
+    finding = json.dumps({"requirements": [], "claims": [], "findings": [
+        {"severity": "P1", "kind": "logic", "file": "admin.py", "line": 3, "code": quoted,
+         "problem": "divides by one too few", "fix": "divide by open_minutes()"}]})  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "Напиши admin.py зі статистикою зайнятості.", [write(REAL), words("Готово."), words("Готово.")],
+        guided=[NO_PLAN, ENDS, LIBRARY, ENDS, finding, json.dumps({"requirements": [], "claims": [], "findings": []})],
+        supervise=True,
+    )  # fmt: skip
+    form = json.loads(next(m for m in chat.messages if m.kind == "supervisor").detail["review"])
+    assert form["blocking"] is blocks and len(form["dismissed"]) == (0 if blocks else 1)

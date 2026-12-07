@@ -1949,7 +1949,8 @@ class ChatService:
         try:
             async with self._client_factory() as client:
                 parsed = frozenset(c.shown for c in changed if supervisor.parses(c.path))
-                found = await supervisor.review(client, base_url, message, unseen, self._language, parsed)
+                texts = {c.shown: text for c in changed if (text := _read_text(c.path)) is not None}
+                found = await supervisor.review(client, base_url, message, unseen, self._language, parsed, texts)
                 task = self._running
                 if task is not None and task.chat_id == chat.id:
                     task.reviewed = True  # attempted is not reviewed; only a usable verdict counts

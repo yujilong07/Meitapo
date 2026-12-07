@@ -24,6 +24,11 @@ A finding is a claim too. Gemma 4 12B, reviewing its own model's work, reported 
 refused. The app states what it read (each Python file parses, or where it does not), and
 a finding of kind "syntax" in a file the app parsed is dismissed: kept in the form, never
 sent to the model.
+
+So is a finding whose quoted line is not in the file. Qwen3 1.7B, reviewing a fix that
+had passed its check, reported the old line `sum(numbers) / (len(numbers) - 1)` as still
+there; the model "fixed" the working code after it and broke it. Each finding copies its
+line (`code`), and the app looks for it in the file as it is now.
 """
 
 from __future__ import annotations
@@ -83,10 +88,11 @@ SCHEMA = {
                     "kind": {"type": "string", "enum": list(KINDS)},
                     "file": {"type": "string"},
                     "line": {"type": "integer"},
+                    "code": {"type": "string"},
                     "problem": {"type": "string"},
                     "fix": {"type": "string"},
                 },
-                "required": ["severity", "kind", "file", "line", "problem", "fix"],
+                "required": ["severity", "kind", "file", "line", "code", "problem", "fix"],
             },
         },
     },
@@ -106,7 +112,7 @@ SYSTEM = (
     "or fixed values where logic is required, wrong logic, unsafe code, a rule of the instructions broken. "
     "severity: P0 breaks everything, P1 a requirement or a crash, P2 a real bug, P3 a minor note. kind: "
     "syntax (the file cannot be parsed), import, stub, logic, safety, rule, or other. file and line as "
-    "shown; problem: what is wrong; fix: what to change. Lines marked \"read by the app\" are facts.\n"
+    "shown; code: that line copied exactly from the file as shown; problem: what is wrong; fix: what to change. Lines marked \"read by the app\" are facts.\n"
     "Do not report style or wishes. An empty list is a fine answer when nothing is wrong."
 )
 
@@ -249,10 +255,11 @@ def parses(path: Path) -> bool:
 
 async def review(
     client: httpx.AsyncClient, base_url: str, message: str, unseen: list[str], language: str | None,
-    parsed: frozenset[str] = frozenset(),
+    parsed: frozenset[str] = frozenset(), texts: dict[str, str] | None = None,
 ) -> Review:
     """One review. Raises structured.StructuredError when no usable form came back.
-    `parsed`: changed files (as shown) the app parsed without a syntax error."""
+    `parsed`: changed files (as shown) the app parsed without a syntax error; `texts`:
+    the changed files as they are now (as shown -> content), for the quoted lines."""
     system = SYSTEM + (f"\nWrite requirement, evidence, problem and fix in {language}." if language else "")
     text = await structured.ask_json(
         client, base_url, [{"role": "system", "content": system}, {"role": "user", "content": message}],
@@ -267,12 +274,26 @@ async def review(
     found = Review(
         requirements=_items(data.get("requirements"), ("requirement", "status", "where")),
         claims=_items(data.get("claims"), ("claim", "label", "evidence")),
-        findings=_items(data.get("findings"), ("severity", "file", "line", "problem", "fix", "kind")),
+        findings=_items(data.get("findings"), ("severity", "file", "line", "problem", "fix", "kind", "code")),
         unseen=unseen,
     )
-    found.dismissed = [f for f in found.findings if f.get("kind") == "syntax" and _names(f.get("file"), parsed)]
+    found.dismissed = [
+        f for f in found.findings
+        if f.get("kind") == "syntax" and _names(f.get("file"), parsed) or _misquoted(f, texts or {})
+    ]  # fmt: skip
     found.findings = [f for f in found.findings if f not in found.dismissed]
     return found
+
+
+def _misquoted(finding: dict, texts: dict[str, str]) -> bool:
+    """The finding quotes a line that is not in the file it names (as the file is now)."""
+    quoted = " ".join(str(finding.get("code") or "").split())
+    if not quoted:
+        return False  # nothing to check against
+    for shown, text in texts.items():
+        if _names(finding.get("file"), frozenset((shown,))):
+            return quoted not in " ".join(text.split())
+    return False  # a file the app did not give: cannot tell
 
 
 def _names(file: object, shown: frozenset[str]) -> bool:

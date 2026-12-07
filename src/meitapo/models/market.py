@@ -1,0 +1,222 @@
+"""The model store: models a user can install, and how each would run on this machine.
+
+A model comes from the catalog (known models, judged without the network) or from a
+search of Hugging Face (any GGUF repo: its files are listed, and one file's header is
+read over HTTP ranges, so its architecture is known without downloading it). Every
+quantisation is judged by the planner (`assign`): whether it fits in the memory free
+now, where it runs, how long a context it gets and how fast it writes. One is
+recommended: the best quality that reaches the speed the user chose, else the fastest
+that fits.
+
+Network code takes an `httpx.Client`; it only talks to Hugging Face.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+
+import httpx
+from pydantic import BaseModel, ConfigDict
+
+from meitapo.catalog import Catalog
+from meitapo.catalog.estimate import compute_overhead_bytes, kv_cache_bytes, model_quant_quality, weight_bytes
+from meitapo.catalog.spec import ModelSpec
+from meitapo.calibration import Calibration
+from meitapo.hardware import HardwareProfile
+from meitapo.models.hub import HF_URL, HubError, RemoteQuant, list_quants, remote_spec
+from meitapo.planner.planner import SPEED_TARGET_TPS, NoFeasiblePlan, Preferences, assign
+
+SEARCH_LIMIT = 24
+# "owner/name": what Hugging Face allows in a repo id; anything else never reaches a URL.
+REPO_RE = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,96}$")
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Listing(_Frozen):
+    """A search result: a repo with GGUF files."""
+
+    repo: str
+    downloads: int = 0
+    likes: int = 0
+    updated: str = ""
+    license: str | None = None
+    gated: bool = False  # the authors ask for an agreement first: it cannot be downloaded here
+
+
+class Fit(_Frozen):
+    """How one quantisation would run here."""
+
+    quant: str
+    size_bytes: int
+    fits: bool
+    placement: str | None = None  # "gpu", "split", "cpu"; None when it does not fit
+    gpu_layers: int = 0
+    total_layers: int = 0
+    context: int = 0
+    est_decode_tps: float = 0.0
+    needed_bytes: int | None = None  # memory it needs, when it does not fit
+    quality: float = 0.0  # 0..1, from the bits per weight
+    recommended: bool = False
+    installed: bool = False
+
+
+class Offer(_Frozen):
+    """A model and each of its quantisations, judged for this machine."""
+
+    model_id: str
+    name: str
+    repo: str | None
+    params_b: float
+    context_max: int
+    source: str  # "catalog" or "hf"
+    fits: tuple[Fit, ...]
+
+    @property
+    def best(self) -> Fit | None:
+        return next((f for f in self.fits if f.recommended), None)
+
+
+def valid_repo(repo: str) -> bool:
+    return bool(REPO_RE.match(repo)) and ".." not in repo
+
+
+def search(client: httpx.Client, query: str, limit: int = SEARCH_LIMIT) -> list[Listing]:
+    """Hugging Face repos with GGUF files matching `query`, most downloaded first."""
+    params = {"filter": "gguf", "sort": "downloads", "direction": "-1", "limit": str(limit)}
+    if query.strip():
+        params["search"] = " ".join(query.split())[:100]
+    response = client.get(f"{HF_URL}/api/models", params=params)
+    response.raise_for_status()
+    found: list[Listing] = []
+    for item in response.json():
+        repo = item.get("id") or item.get("modelId") or ""
+        if not valid_repo(repo) or item.get("private"):
+            continue
+        tags = item.get("tags") or []
+        license_ = next((t.split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")), None)
+        found.append(
+            Listing(
+                repo=repo,
+                downloads=int(item.get("downloads") or 0),
+                likes=int(item.get("likes") or 0),
+                updated=str(item.get("lastModified") or item.get("createdAt") or ""),
+                license=license_,
+                gated=bool(item.get("gated")),
+            )
+        )
+    return found
+
+
+def remote_offer(
+    client: httpx.Client,
+    repo: str,
+    profile: HardwareProfile,
+    prefs: Preferences,
+    calibration: Calibration | None = None,
+    installed: set[tuple[str, str]] | None = None,
+) -> Offer:
+    """A repo's model, judged for this machine. Several models in one repo: the base one
+    (the shortest name), as `find_quant` picks it."""
+    if not valid_repo(repo):
+        raise HubError(f"not a Hugging Face repo id: {repo!r}")
+    groups: dict[str, list[RemoteQuant]] = defaultdict(list)
+    for quant in list_quants(client, repo):
+        groups[quant.model_id].append(quant)
+    if not groups:
+        raise HubError(f"{repo} has no GGUF files llama.cpp can load")
+    model_id = min(groups, key=len)
+    quants = sorted(groups[model_id], key=lambda q: q.size)
+    header = remote_spec(client, quants[0], model_id=model_id)  # the architecture is the same in each
+    spec = header.model_copy(
+        update={
+            "quants": tuple(q.quant for q in quants),
+            "file_size_gb": {q.quant: q.size / 1e9 for q in quants},
+            "gguf_repo": repo,
+        }
+    )
+    return offer(spec, profile, prefs, calibration, installed, source="hf")
+
+
+def offer(
+    spec: ModelSpec,
+    profile: HardwareProfile,
+    prefs: Preferences,
+    calibration: Calibration | None = None,
+    installed: set[tuple[str, str]] | None = None,
+    source: str = "catalog",
+) -> Offer:
+    """`spec`'s quantisations, each judged by the planner, one recommended."""
+    catalog = Catalog([spec])
+    judged = [_fit(profile, catalog, spec, quant, prefs, calibration) for quant in spec.quants]
+    target = SPEED_TARGET_TPS[prefs.speed]
+    fitting = [f for f in judged if f.fits]
+    fast = [f for f in fitting if f.est_decode_tps >= target]
+    best = (
+        max(fast, key=lambda f: (f.quality, f.est_decode_tps))
+        if fast
+        else max(fitting, key=lambda f: f.est_decode_tps, default=None)
+    )
+    have = installed or set()
+    fits = tuple(
+        f.model_copy(update={"recommended": f is best, "installed": (spec.id, f.quant) in have}) for f in judged
+    )
+    return Offer(
+        model_id=spec.id,
+        name=spec.name,
+        repo=spec.gguf_repo,
+        params_b=spec.params_b,
+        context_max=spec.context_max,
+        source=source,
+        fits=fits,
+    )
+
+
+def catalog_offers(
+    catalog: Catalog,
+    profile: HardwareProfile,
+    prefs: Preferences,
+    calibration: Calibration | None = None,
+    installed: set[tuple[str, str]] | None = None,
+) -> list[Offer]:
+    """The catalog's main models for this machine: those that fit first, the strongest
+    first (the planner's score of the recommended quantisation), then the rest."""
+    offers = [offer(spec, profile, prefs, calibration, installed) for spec in catalog if "main" in spec.roles]
+
+    def rank(o: Offer) -> tuple[int, float]:
+        spec = catalog.get(o.model_id)
+        best = o.best
+        return (0, -model_quant_quality(spec, best.quant) * spec.params_b) if best else (1, spec.params_b)
+
+    return sorted(offers, key=rank)
+
+
+def _fit(
+    profile: HardwareProfile,
+    catalog: Catalog,
+    spec: ModelSpec,
+    quant: str,
+    prefs: Preferences,
+    calibration: Calibration | None,
+) -> Fit:
+    size = weight_bytes(spec, quant)
+    quality = model_quant_quality(spec, quant)
+    try:
+        a = assign(profile, catalog, spec.id, quant, prefs, calibration)
+    except NoFeasiblePlan:
+        needed = size + kv_cache_bytes(spec, "q8_0", prefs.min_context) + compute_overhead_bytes(spec, quant)
+        return Fit(quant=quant, size_bytes=size, fits=False, needed_bytes=needed, quality=quality)
+    return Fit(
+        quant=quant,
+        size_bytes=size,
+        fits=True,
+        placement=a.placement.value,
+        gpu_layers=a.gpu_layers,
+        total_layers=a.total_layers,
+        context=a.context,
+        est_decode_tps=a.est_decode_tps,
+        quality=quality,
+    )

@@ -1091,3 +1091,7 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: a bigger push limit (the owner wants no stop while work remains; progress
   already bounds it); stripping apologies from the words (the model would still spend
   its steps on them).
+- (Added the same day.) A reviewer's finding copies the line it is about (`code`); one
+  whose line is not in the file as it is now is dismissed like a syntax error the app
+  does not find. Qwen3 1.7B, reviewing a fix that had passed its check, reported the old
+  line as still there, and the model broke the working code after it.
