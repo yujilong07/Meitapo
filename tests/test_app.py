@@ -1240,3 +1240,12 @@ def test_a_name_the_user_gave_before_chats_knew_who_named_them_is_kept(tmp_path:
     assert sorted((c.title, c.named) for c in service._chats.values()) == [
         ("Мій звіт", "user"), ("Порахуй рядки", "request"),
     ]
+
+
+def test_the_hardware_shown_has_each_gpus_own_memory():
+    from meitapo.app.runtime import _summary
+
+    laptop = _summary(load_profile("laptop_rtx4060_intel_16gb"))
+    assert len(laptop.gpus) == len(laptop.gpu_vram_bytes) == 1 and laptop.gpu_vram_bytes[0] > 7 * 1024**3
+    mac = _summary(load_profile("macbook_m3_max_64gb"))
+    assert mac.gpus and all(v is None for v in mac.gpu_vram_bytes)  # unified memory: the RAM itself

@@ -18,6 +18,7 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import httpx
@@ -27,6 +28,7 @@ from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.app.chat import Chat, ChatService, Decision, ToolCall
 from meitapo.app.events import EventBus
+from meitapo.app.reviewer import Helper
 from meitapo.eval.scenarios import Scenario
 from meitapo.paths import data_dir
 
@@ -194,8 +196,10 @@ async def run_scenario(
     home: Path | None = None,
     model: str = "",
     client_factory: Callable[[], httpx.AsyncClient] | None = None,
+    reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None,
 ) -> Result:
-    """Run one scenario to its end (or its time limit) and judge it."""
+    """Run one scenario to its end (or its time limit) and judge it. `reviewer`: the
+    stronger model that reviews the work (app/reviewer.py), as the app uses it."""
     root = root or work_root()
     workdir = prepare(scenario, root)
     policy = Policy(
@@ -208,6 +212,7 @@ async def run_scenario(
         EventBus(), lambda: base_url, root=chats, client_factory=client_factory, policy=lambda: policy,
         language=scenario.language, changes=ChangeLog(root / ".changes" / scenario.id),
         auto_decide=confined(workdir, shown), supervise=True,  # the pipeline as the app runs it
+        reviewer=reviewer,
     )  # fmt: skip
     chat = service.create()
     started = time.monotonic()

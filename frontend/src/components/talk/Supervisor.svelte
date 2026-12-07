@@ -13,7 +13,7 @@
   type Requirement = { requirement: string; status: "done" | "partial" | "missing" | "wrong"; where: string };
   type Claim = { claim: string; label: "confirmed" | "wrong" | "unconfirmed"; evidence: string };
   type Finding = { severity: "P0" | "P1" | "P2" | "P3"; file: string; line: number; problem: string; fix: string };
-  type Form = { requirements: Requirement[]; claims: Claim[]; findings: Finding[]; unseen: string[]; blocking: boolean };
+  type Form = { requirements: Requirement[]; claims: Claim[]; findings: Finding[]; unseen: string[]; blocking: boolean; by?: string };
 
   const form = $derived.by((): Form | null => {
     try {
@@ -23,6 +23,9 @@
     }
   });
   const round = $derived(message.detail?.round ?? "");
+  // A stronger model reviewed (decision 55); none named: the model itself, with a fresh context.
+  const by = $derived(message.detail?.reviewer || form?.by || "");
+  const fellBack = $derived(message.detail?.reviewer_failed ?? "");
   const met = $derived(form?.requirements.filter((r) => r.status === "done").length ?? 0);
   const tone = { done: "ok", partial: "part", missing: "no", wrong: "no", confirmed: "ok", unconfirmed: "", P0: "no", P1: "no", P2: "part", P3: "" } as const;
   let open = $state(false);
@@ -41,6 +44,9 @@
         {#if !form}{t("supervisor.failed")}
         {:else if form.requirements.length}{tf("supervisor.met", { n: String(met), of: String(form.requirements.length) })}
         {:else}{t("supervisor.what")}{/if}
+      </span>
+      <span class="who" title={fellBack}>
+        {by ? tf("supervisor.by", { name: by }) : fellBack ? t("supervisor.by.fallback") : t("supervisor.by.self")}
       </span>
     </span>
     {#if form}
@@ -118,6 +124,10 @@
   .tt span {
     font-size: 12px;
     color: var(--secondary);
+  }
+
+  .tt .who {
+    display: block;
   }
 
   .state {

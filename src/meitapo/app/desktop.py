@@ -88,6 +88,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         supervise=True,
         resume_interrupted=True,
         name_chats=True,
+        reviewer=runtime.review_session,
     )
     reviews = ReviewService(bus, lambda: runtime.base_url, policy=_policy, changes=changes, language=language)
     port = port or free_port()

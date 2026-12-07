@@ -40,7 +40,7 @@ export interface ModelChoice {
 export interface RuntimeState {
   phase: Phase;
   step: string;
-  hardware: { cpu: string; ram_bytes: number; gpus: string[] };
+  hardware: { cpu: string; ram_bytes: number; gpus: string[]; gpu_vram_bytes: (number | null)[] };
   engine_installed: boolean;
   engine_notes: { code: string; message: string }[];
   calibrated: boolean;
@@ -56,6 +56,8 @@ export interface RuntimeState {
   build_trial: BuildTrial | null;
   substitute: Substitute | null;
   ollama_skipped: { name: string; reason: "vision_in_file" | "unreadable"; detail: string }[];
+  // The stronger installed model that reviews the work (decision 55); null: the model itself.
+  reviewer: { model_id: string; name: string; quant: string; alongside: boolean; est_decode_tps: number } | null;
 }
 
 export interface Substitute {

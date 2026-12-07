@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meitapo import __version__
 from meitapo.app.events import EventBus
+from meitapo.app.reviewer import Helper, Reviewer, ReviewerError
 from meitapo.calibration import Calibration, CalibrationStore
 from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import compute_overhead_bytes, kv_cache_bytes, weight_bytes
@@ -47,7 +48,15 @@ from meitapo.engines.llamacpp import (
     system_libraries,
 )
 from meitapo.engines.trial import BuildSpeed, BuildTrial, CudaOffer, TrialStore, can_try_cuda, current_speed, fastest
-from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, killed_for_memory, server_command
+from meitapo.engines.server import (
+    DEFAULT_HOST,
+    LlamaServer,
+    free_port,
+    killed_for_memory,
+    restore_slot,
+    save_slot,
+    server_command,
+)
 from meitapo.errors import Refusal
 from meitapo.hardware import HardwareProfile, detect
 from meitapo.hardware.types import Backend, GiB, Note
@@ -56,12 +65,23 @@ from meitapo.models.ollama import OllamaModel, Skipped, find_models
 from meitapo.models.store import InstalledModel, ModelStore, with_installed
 from meitapo.paths import data_dir
 from meitapo.catalog.spec import ModelSpec
-from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, SpeedPreference, assign, plan, threads_for
+from meitapo.planner import (
+    Assignment,
+    NoFeasiblePlan,
+    Preferences,
+    ReviewerChoice,
+    SpeedPreference,
+    assign,
+    choose_reviewer,
+    plan,
+    threads_for,
+)
 from meitapo.planner.measuring import cpu_alternative, pool_measured, pools, should_measure, worth_checking_cpu
 from meitapo.planner.planner import free_for_models, raised_reserve
 from meitapo.settings import ModelRef, load_settings, update_settings
 
 WATCH_INTERVAL = 2.0
+MAIN_SLOT = "main.bin"  # the main model's prompt cache while it makes way for the reviewer
 PROGRESS_INTERVAL = 0.25
 # A first-run measurement: one short and one long run (bench.py), short enough to wait for.
 MEASURE_PROMPT_TOKENS = 1024
@@ -103,6 +123,7 @@ class HardwareSummary(BaseModel):
     cpu: str = ""
     ram_bytes: int = 0
     gpus: tuple[str, ...] = ()  # accelerators the planner can use
+    gpu_vram_bytes: tuple[int | None, ...] = ()  # each one's own memory (None: not reported)
 
 
 class DownloadProgress(BaseModel):
@@ -111,6 +132,16 @@ class DownloadProgress(BaseModel):
     label: str
     done: int
     total: int
+
+
+class ReviewerView(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    model_id: str
+    name: str
+    quant: str
+    alongside: bool  # beside the main model; else the main model makes way for each review
+    est_decode_tps: float
 
 
 class RuntimeState(BaseModel):
@@ -141,6 +172,10 @@ class RuntimeState(BaseModel):
     build_trial: BuildTrial | None = None  # how the last try went
     substitute: Substitute | None = None
     ollama_skipped: tuple[Skipped, ...] = ()  # the user's Ollama models that cannot run here
+    # The stronger installed model that reviews the work (decision 55); None: the main
+    # model reviews its own work with a fresh context.
+    reviewer: ReviewerView | None = None
+
 
 
 class Substitute(BaseModel):
@@ -212,6 +247,8 @@ class RuntimeDeps:
     trials: TrialStore = field(default_factory=TrialStore)
     settings_path: Path | None = None
     logs_dir: Path = field(default_factory=lambda: data_dir() / "logs")
+    # Where the main model's prompt cache is saved while it makes way for the reviewer.
+    slots_dir: Path = field(default_factory=lambda: data_dir() / "cache" / "slots")
 
 
 class ModelRuntime:
@@ -227,6 +264,9 @@ class ModelRuntime:
         self._trying_cuda = False
         self._offer_lock = threading.Lock()  # the offer's check and set, against a trial starting
         self._target: ModelRef | None = None  # the model a worker downloads or starts
+        self._launcher: _Launcher | None = None  # how the running main model was started
+        self._reviewer: Reviewer | None = None
+        self._cache_saved = False  # the main model's prompt cache waits on disk (a review)
 
     # -- public -----------------------------------------------------------------
 
@@ -261,6 +301,21 @@ class ModelRuntime:
         target = self._target
         return self._busy.locked() and target is not None and (target.id, target.quant) == (model_id, quant)
 
+    @contextmanager
+    def review_session(self) -> Iterator[Helper | None]:
+        """The reviewer, running, for one review; None when the main model reviews (no
+        stronger model is installed, or the model is being changed now). A reviewer that
+        does not start: ReviewerError, the main model running again."""
+        reviewer = self._reviewer
+        if reviewer is None or self.state.phase is not Phase.READY or not self._busy.acquire(blocking=False):
+            yield None
+            return
+        try:
+            with reviewer.session() as helper:
+                yield helper
+        finally:
+            self._busy.release()
+
     def choose(self, model_id: str, quant: str) -> None:
         """Use this model from now on: download what is missing, then launch it."""
         self._spawn(self._install_and_launch, ModelRef(id=model_id, quant=quant))
@@ -283,7 +338,8 @@ class ModelRuntime:
         server, self._server = self._server, None
         if server:
             server.stop()
-        self._set(phase=Phase.STOPPED, step="Stopped", model=None, speed=None, share=None)
+        self._reviewer = None
+        self._set(phase=Phase.STOPPED, step="Stopped", model=None, speed=None, share=None, reviewer=None)
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until no worker is running (for tests and shutdown)."""
@@ -399,7 +455,11 @@ class ModelRuntime:
         assert profile is not None
         catalog = self._catalog()
         spec = catalog.get(ref.id)
-        self._set(phase=Phase.LOADING, step=f"Loading {spec.name}", progress=None, error=None, error_code=None, model=None)
+        self._set(
+            phase=Phase.LOADING, step=f"Loading {spec.name}", progress=None, error=None, error_code=None, model=None,
+            reviewer=None,
+        )  # fmt: skip
+        self._reviewer = None
         old, self._server = self._server, None
         if old:
             old.stop()
@@ -440,6 +500,7 @@ class ModelRuntime:
             self._set(
                 phase=Phase.READY, step="Ready", model=assignment, calibrated=measured, speed=prefs.speed, share=prefs.share
             )
+            self._plan_reviewer(profile, assignment)
 
     def _offer_cuda(self, engine: EngineInstall | None, model_id: str | None) -> None:
         """Offer the CUDA build when the NVIDIA GPU runs without it and it was never
@@ -588,10 +649,68 @@ class ModelRuntime:
         return profile, self._prefs(), self._calibration(profile)
 
     def refresh_choices(self) -> None:
-        """The models to choose from again, after the store installed or removed one."""
+        """The models to choose from again, after the store installed or removed one (and
+        the reviewer: a stronger model may be there now, or gone)."""
         profile = self._profile
         if profile is not None:
             self._set(choices=self._choices(profile))
+            launch = self._launcher
+            if launch is not None and launch.running is not None and self.state.phase is Phase.READY:
+                self._plan_reviewer(profile, launch.running)
+
+    # -- the reviewer (decision 55) ------------------------------------------------------
+
+    def _plan_reviewer(self, profile: HardwareProfile, main: Assignment) -> None:
+        installed = {(m.id, m.quant) for m in self.deps.store.list()}
+        try:
+            choice = choose_reviewer(profile, self._catalog(), main, installed, self._prefs(), self._calibration(profile))
+        except (KeyError, NoFeasiblePlan):
+            choice = None
+        if choice is None:
+            self._reviewer = None
+            self._set(reviewer=None)
+            return
+        a = choice.assignment
+        self._reviewer = Reviewer(choice, self._reviewer_server, _MainModel(self))
+        self._set(reviewer=ReviewerView(
+            model_id=a.model_id, name=a.model_name, quant=a.quant, alongside=choice.alongside,
+            est_decode_tps=a.est_decode_tps,
+        ))  # fmt: skip
+
+    def _reviewer_server(self, choice: ReviewerChoice) -> LlamaServer:
+        profile, engine = self._profile, self.deps.find_engine()
+        a = choice.assignment
+        installed = self.deps.store.find(a.model_id, a.quant)
+        if profile is None or engine is None or installed is None:
+            raise ReviewerError(f"{a.model_name} {a.quant} is not installed any more")
+        launch = _Launcher(self, profile, engine, installed.path, self._catalog().get(a.model_id), self._prefs().share)
+        port = free_port()
+        return self.deps.make_server(
+            launch.command(a, port, slots=False), port, self.deps.logs_dir / f"llama-server-{a.model_id}.log",
+            launch.share < 100,
+        )  # fmt: skip
+
+    def _pause_main(self) -> None:
+        server, launch = self._server, self._launcher
+        if server is None or launch is None or launch.running is None:
+            raise ReviewerError("the main model is not running")
+        self.deps.slots_dir.mkdir(parents=True, exist_ok=True)
+        self._cache_saved = save_slot(server.base_url, MAIN_SLOT)
+        self._server = None  # an intended stop: the watcher stays quiet; base_url is None meanwhile
+        server.stop()
+
+    def _resume_main(self) -> None:
+        launch = self._launcher
+        assert launch is not None and launch.running is not None
+        try:
+            server = launch.start(launch.running)
+        except Exception as exc:
+            self._set(phase=Phase.ERROR, model=None, error=f"the main model did not start again: {exc}", progress=None)
+            raise
+        if self._cache_saved:
+            restore_slot(server.base_url, MAIN_SLOT)  # failed: the next prompt is read in full
+            (self.deps.slots_dir / MAIN_SLOT).unlink(missing_ok=True)
+            self._cache_saved = False
 
     def _prefs(self) -> Preferences:
         settings = load_settings(self.deps.settings_path)
@@ -686,7 +805,8 @@ class _Launcher:
         self.share = share  # the part of the machine it may use: its threads and priority
         self.running: Assignment | None = None
 
-    def command(self, a: Assignment | None, port: int = 0) -> list[str]:
+    def command(self, a: Assignment | None, port: int = 0, slots: bool = True) -> list[str]:
+        """`slots`: its prompt cache may be saved (the main model, for a review)."""
         if a is None:
             return []
         calibration = self.runtime._calibration(self.profile)
@@ -701,16 +821,19 @@ class _Launcher:
             flags=flags,
             sampling=self.spec.sampling,
             device=device_args(self.profile, self.engine.devices, a.backend, a.gpu_layers > 0),
+            slot_dir=self.runtime.deps.slots_dir if slots else None,
         )  # fmt: skip
 
     def start(self, a: Assignment) -> LlamaServer:
         runtime = self.runtime
+        runtime.deps.slots_dir.mkdir(parents=True, exist_ok=True)  # llama-server refuses a missing one
         port = free_port()
         server = runtime.deps.make_server(
             self.command(a, port), port, runtime.deps.logs_dir / f"llama-server-{a.model_id}.log", self.share < 100
         )
         server.start()
         runtime._server = server
+        runtime._launcher = self
         self.running = a
         threading.Thread(target=runtime._watch, args=(server,), name="meitapo-watch", daemon=True).start()
         return server
@@ -768,10 +891,27 @@ def describe_model(state: RuntimeState) -> str:
 
 
 def _summary(profile: HardwareProfile) -> HardwareSummary:
-    gpus = tuple(g.name for g in profile.gpus if g.usable and (not g.integrated or profile.unified_memory))
-    return HardwareSummary(cpu=profile.cpu.name, ram_bytes=profile.memory.total_bytes, gpus=gpus)
+    shown = [g for g in profile.gpus if g.usable and (not g.integrated or profile.unified_memory)]
+    return HardwareSummary(
+        cpu=profile.cpu.name, ram_bytes=profile.memory.total_bytes, gpus=tuple(g.name for g in shown),
+        # Unified memory is the RAM itself: no memory of its own to show.
+        gpu_vram_bytes=tuple(None if profile.unified_memory else g.vram_bytes for g in shown),
+    )  # fmt: skip
 
 
 def _source(model: InstalledModel | None) -> str | None:
     """Where an installed model came from: "hf:org/repo" -> "hf"."""
     return model.source.split(":", 1)[0] if model else None
+
+
+class _MainModel:
+    """The runtime's main model as the reviewer sees it (`MainServer`)."""
+
+    def __init__(self, runtime: ModelRuntime) -> None:
+        self._runtime = runtime
+
+    def pause(self) -> None:
+        self._runtime._pause_main()
+
+    def resume(self) -> None:
+        self._runtime._resume_main()

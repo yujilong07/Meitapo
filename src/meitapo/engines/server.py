@@ -39,11 +39,14 @@ def server_command(
     flags: EngineFlags | None = None,
     sampling: Sampling | None = None,
     device: Sequence[str] = (),
+    slot_dir: Path | None = None,
 ) -> list[str]:
     """The llama-server command line. `flags`: the settings `meitapo bench --tune` found
     fastest on this machine (None: llama.cpp's defaults). `sampling`: the model authors'
     settings, the server's defaults for every request that does not set its own.
-    `device`: `--device` and the planned GPUs (engines/devices.py `device_args`)."""
+    `device`: `--device` and the planned GPUs (engines/devices.py `device_args`).
+    `slot_dir`: where its prompt cache may be saved (`save_slot`), for a restart that
+    should not read the whole conversation again."""
     command = [
         str(server),
         "--model", str(model_path),
@@ -71,9 +74,36 @@ def server_command(
         ):  # fmt: skip
             if value is not None:
                 command += [flag, f"{value:g}"]
+    if slot_dir is not None:
+        command += ["--slot-save-path", str(slot_dir)]
     if not webui:
         command.append("--no-webui")
     return command
+
+
+# Saving or restoring the cache writes or reads as much as the context holds (gigabytes).
+SLOT_TIMEOUT = 300.0
+
+
+def save_slot(base_url: str, filename: str) -> bool:
+    """Save the server's prompt cache (slot 0: one agent at a time) into its slot folder.
+    False when it could not (an older build, no slot folder): the next prompt is then
+    read again in full, slower but the same."""
+    return _slot(base_url, "save", filename)
+
+
+def restore_slot(base_url: str, filename: str) -> bool:
+    return _slot(base_url, "restore", filename)
+
+
+def _slot(base_url: str, action: str, filename: str) -> bool:
+    try:
+        response = httpx.post(
+            f"{base_url}/slots/0", params={"action": action}, json={"filename": filename}, timeout=SLOT_TIMEOUT
+        )
+    except httpx.HTTPError:
+        return False
+    return response.status_code == 200
 
 
 def killed_for_memory(exit_code: int | None) -> bool:

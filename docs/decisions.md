@@ -1139,3 +1139,31 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   GGUF files; possible later); downloading files to read their header (gigabytes to judge
   one model); a separate "advanced" quantisation list (the select lists them all, the
   recommended one marked).
+
+## 55. A stronger model reviews the work, started only for the review (2026-12-07)
+- The supervisor was the main model with a fresh context. Qwen3 1.7B reviewing its own
+  fix invented findings (a line "still there" that was gone, a wrong verdict on a test),
+  and the model broke working code to satisfy them. Quoting the line (decision 53) drops
+  invented lines, not wrong judgements: those need a model that knows more.
+- The reviewer is the strongest installed model at least REVIEWER_MIN_GAIN (1.5) times as
+  strong as the main one (score by parameters, weighted by the quantisation), with the
+  reviewer role, that reviews at REVIEWER_MIN_TPS (3 tok/s, the "quality" speed: a review
+  runs once or twice per task) or faster (`planner.choose_reviewer`). Same strength: one
+  that fits beside the main model first, then another family. A stronger model of the same
+  family is taken over a weaker one of another (the planner's old reviewer rule wanted only
+  another family at 0.6 of the strength: "different mistakes", not fewer).
+- It runs only for the review and stops after it: its memory is the user's the rest of
+  the time. Beside the main model when both fit in the memory the main model leaves;
+  otherwise the main model makes way: its prompt cache is saved (`--slot-save-path`,
+  `/slots/0?action=save`), it stops, the reviewer runs alone, and the main model starts
+  again with the cache restored, so the task does not read its conversation again
+  (minutes on a CPU). While it is away, no task step runs (`base_url` is None).
+- Only installed models: nothing is downloaded without the user. The store says who
+  reviews, or that a stronger model would.
+- No stronger model fits at that speed (a weak CPU-only laptop): the main model reviews
+  with a fresh context, as before. The note on a review names who reviewed; a reviewer
+  that does not start leaves the review to the main model and says so.
+- `meitapo eval --reviewer auto|none|ID` runs the same pipeline; a reviewer gets its own
+  rounds (the label names both models).
+- Rejected: keeping the reviewer loaded (its memory taken for a step that runs once per
+  task); a reviewer chosen by family before strength; downloading one unasked.

@@ -116,7 +116,8 @@
         <span><Cpu size={14} /><b>{runtime.hardware.cpu}</b></span>
         <span><MemoryStick size={14} /><b>{memory(runtime.hardware.ram_bytes)}</b> {t("setup.ram")}</span>
         {#each runtime.hardware.gpus as gpu, i (i)}
-          <span><Gpu size={14} /><b>{gpu}</b></span>
+          {@const vram = runtime.hardware.gpu_vram_bytes?.[i]}
+          <span><Gpu size={14} /><b>{gpu}</b>{#if vram}<b>{memory(vram)}</b> {t("setup.vram")}{/if}</span>
         {:else}
           <span><Gpu size={14} />{t("setup.hardware.nogpu")}</span>
         {/each}

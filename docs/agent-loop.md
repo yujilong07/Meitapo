@@ -152,6 +152,12 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   dismissed (kept in the form, never sent): Gemma 4 12B reported such a P0 twice, and the
   model chased it until the same step was refused.
 - Plain answers and questions are not reviewed; a task that only read files is not either.
+- **Who reviews** (`app/reviewer.py`, decision 55): the strongest installed model at least
+  1.5 times as strong as the main one that reviews at 3 tok/s or faster, started for the
+  review and stopped after it; beside the main model when both fit, else in its place (the
+  main model's prompt cache is saved to disk and restored). None installed: the main model
+  with a fresh context. The note names who reviewed; a reviewer that does not start leaves
+  the review to the main model, and says so.
 
 ## What the model is sent
 

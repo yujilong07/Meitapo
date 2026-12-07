@@ -30,6 +30,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
@@ -56,6 +57,7 @@ from meitapo.agent.tools import (
 )
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
+from meitapo.app.reviewer import Helper, ReviewerError
 from meitapo.app import projects as _projects
 from meitapo.app import titles as _titles
 from meitapo.app.projects import ProjectError, ProjectStore
@@ -701,6 +703,7 @@ class ChatService:
         keep_mcp_tool: Callable[[str, str], None] = lambda server, tool: None,
         resume_interrupted: bool = False,
         name_chats: bool = False,
+        reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -725,6 +728,9 @@ class ChatService:
         self._seen: dict[str, dict[Path, str]] = {}
         self._starts: dict[str, Path] = {}  # chat id -> where its task's relative paths start (Policy.start)
         self._supervise_on = supervise  # review the work of tasks that change code (agent/supervisor.py)
+        # A stronger model for that review, started for it (app/reviewer.py); None or a
+        # session that gives None: the main model reviews with a fresh context.
+        self._reviewer = reviewer
         self._granted: dict[str, set[Path]] = {}  # chat id -> folders allowed once
         self.changes = changes or ChangeLog()
         self._chats: dict[str, Chat] = {}
@@ -1421,7 +1427,16 @@ class ChatService:
                     # "Continuing." with no call has stopped: sent back before anything is checked.
                     if reply is not None and reply.goes_on:
                         answer.detail = {**answer.detail, "announced": "1"}  # said work, did none (see _compact)
-                    if reply is not None and reply.goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
+                    checked = False
+                    if reply is not None and reply.goes_on and repro and changed:
+                        # A repair: the failing check, run on the changed code, says whether it
+                        # is done, not the words. Qwen3 1.7B fixed py-average (PASS), wrote "the
+                        # next step is to confirm the fix", was sent back to make a step, and
+                        # rewrote the program and its check. Passed: it goes on to the review.
+                        result, changed, checked = await self._verify(chat, answer, request, changed, repro), [], True
+                    fixed = checked and result is not None and not result.problem
+                    goes_on = reply is not None and reply.goes_on and not fixed
+                    if goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
                         pushed["goes_on"] = pushed.get("goes_on", 0) + 1
                         self._add_note(chat, answer, Message(
                             role="note", kind="push", detail={"reason": "goes_on"},
@@ -1429,7 +1444,8 @@ class ChatService:
                         ))  # fmt: skip
                         continue
                     read = answer
-                    result = await self._verify(chat, answer, request, changed, repro)
+                    if not checked:
+                        result = await self._verify(chat, answer, request, changed, repro)
                     changed = []  # checked: only later changes need another check
                     if result is not None and result.problem:
                         if not final and handoffs < MAX_HANDOFFS:
@@ -1969,25 +1985,48 @@ class ChatService:
             supervisor.budget(self._context()), plan=taskplan.render(plan) if plan else "",
         )  # fmt: skip
         before = self._stage(chat, "reviewing")
+        by: dict[str, str] = {}  # who reviewed, for the note: a stronger model, or none said
+        session = self._reviewer() if self._reviewer is not None else nullcontext(None)
         try:
-            async with self._client_factory() as client:
-                parsed = frozenset(c.shown for c in changed if supervisor.parses(c.path))
-                texts = {c.shown: text for c in changed if (text := _read_text(c.path)) is not None}
-                found = await supervisor.review(client, base_url, message, unseen, self._language, parsed, texts)
-                task = self._running
-                if task is not None and task.chat_id == chat.id:
-                    task.reviewed = True  # attempted is not reviewed; only a usable verdict counts
-                    self.tasks.save()
-                    self._publish_tasks()
+            try:
+                helper = await asyncio.to_thread(session.__enter__)
+            except ReviewerError as exc:  # the main model runs again: it reviews instead
+                log.warning("the reviewer did not start: %s", exc)
+                helper, session, by = None, nullcontext(None), {"reviewer_failed": str(exc)[:200]}
+            try:
+                if helper is not None:
+                    by = {"reviewer": helper.name}
+                    if helper.context != self._context():
+                        message, unseen = supervisor.prompt(
+                            requests, self._rules.get(chat.id, ""), changed, _listing(root) if root else [],
+                            answer.content, top, supervisor.budget(helper.context),
+                            plan=taskplan.render(plan) if plan else "",
+                        )  # fmt: skip
+                url = helper.base_url if helper is not None else base_url
+                async with self._client_factory() as client:
+                    parsed = frozenset(c.shown for c in changed if supervisor.parses(c.path))
+                    texts = {c.shown: text for c in changed if (text := _read_text(c.path)) is not None}
+                    found = await supervisor.review(client, url, message, unseen, self._language, parsed, texts)
+            finally:
+                await asyncio.to_thread(session.__exit__, None, None, None)
+            task = self._running
+            if task is not None and task.chat_id == chat.id:
+                task.reviewed = True  # attempted is not reviewed; only a usable verdict counts
+                self.tasks.save()
+                self._publish_tasks()
         except (structured.StructuredError, httpx.HTTPError) as exc:
             # Said, never a silent pass: the result was not reviewed.
-            self._add_note(chat, answer, Message(role="note", kind="supervisor", detail={"failed": str(exc)[:200]}))
+            self._add_note(chat, answer, Message(
+                role="note", kind="supervisor", detail={"failed": str(exc)[:200], **by},
+            ))  # fmt: skip
             return None
         finally:
             self._stage(chat, before)
+        found.by = by.get("reviewer", "")
         if not found.blocking:
             self._add_note(chat, answer, Message(
-                role="note", kind="supervisor", detail={"review": json.dumps(found.view(), ensure_ascii=False)},
+                role="note", kind="supervisor",
+                detail={"review": json.dumps(found.view(), ensure_ascii=False), **by},
             ))  # fmt: skip
         return found
 

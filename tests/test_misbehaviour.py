@@ -11,6 +11,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     asks the user right after a failed step        sends it back to correct the step
     calls a repair done without doing anything     sends it back once: run, read, fix
     repeats the same step                          does not run it again; it must report or ask
+    says it will confirm a fix the failing check   the check runs: it passes, so the task goes on
+    already passes; pushed, rewrites everything    to its end and review, not back to work
+    (Qwen3 1.7B, py-average)
     repeats a write it just made, then believes    the repeat says the file holds that change
     writes are blocked (Gemma 4 12B, DeskFlow)     already and that another change is applied
     (the app) fails inside a task (a defect)       a note says Meitapo itself failed; never silence
@@ -865,6 +868,32 @@ def test_changes_the_failed_check_in_its_own_steps(home: Path, tmp_path: Path):
     assert all("assert double(2) == 4" in c.output for c in edits[:2])
     assert "== 4" in (project / "check.py").read_text()
     assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+
+
+def test_says_it_will_confirm_a_fix_the_check_already_passes(home: Path, tmp_path: Path):
+    """Qwen3 1.7B on py-average: fixed the code (the check printed PASS), then wrote "The
+    next step is to confirm that the fix works" with no call. Sent back to make a step, it
+    rewrote the program and its check. The failing check decides, not the words: it passes,
+    so the task goes on to its end (and the review), not back to work."""
+    project = _calc(home)
+    fix = call("edit_file", {"path": "~/project/calc/calc.py", "old_text": "x + x + 1", "new_text": "x + x"})
+    goes = json.dumps({"waits": False, "goes_on": True, "options": []})
+    chat, model = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[sse(fix), words("Виправлено. Наступний крок — підтвердити, що виправлення працює."),
+               words("Виправив double у calc.py: check.py проходить.")],
+        guided=[
+            json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"}),
+            json.dumps({"cause": "x", "action": "give_up", "path": "", "old": "", "new": "", "content": "", "command": ""}),
+            goes, ENDS, ENDS,
+        ],
+    )  # fmt: skip
+    assert kinds(chat, "push") == []
+    assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+    assert "== 4" in (project / "check.py").read_text()
+    trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+    assert trials[-1].status == "done"  # the check ran on the fixed code and passed
+    assert model.stepped[-1]["tool_choice"] == "none"  # what is left: the closing words
 
 
 def test_asks_the_user_in_words(home: Path, tmp_path: Path):

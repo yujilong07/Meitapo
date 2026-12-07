@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import httpx
@@ -20,6 +21,7 @@ from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.app.chat import Chat, ChatService, Decision, Message
 from meitapo.app.events import EventBus
+from meitapo.app.reviewer import Helper
 
 
 def sse(*deltas: dict) -> bytes:
@@ -50,10 +52,12 @@ class Model:
     def __init__(self, steps: Iterable[bytes], guided: Iterable[str | dict] = ()) -> None:
         self.steps, self.guided = list(steps), list(guided)
         self.requests: list[dict] = []
+        self.hosts: list[str] = []  # which server each request went to (the model, a reviewer)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         self.requests.append(body)
+        self.hosts.append(request.url.host)
         if body.get("stream"):
             step = self.steps.pop(0)
             return step if isinstance(step, httpx.Response) else httpx.Response(200, content=step)
@@ -75,13 +79,15 @@ def run_task(
     earlier: Iterable[Message] = (), about: str = "", chat: Callable[[ChatService], Chat] | None = None,
     instructions: str = "", context: int = 0, supervise: bool = False, rules: list[CommandRule] | None = None,
     mcp_hub: McpHub | None = None, kept_tools: list[tuple[str, str]] | None = None,
+    reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None,
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
     `chat`: makes the chat to send in (a project's), else a new chat of its own;
     `instructions`: the user's own (settings); `context`: the model's context size;
     `supervise`: review the work (the app does; off by default, as most tests script no review);
     `rules`: the user's command rules (rules kept from a command card are added to it);
-    `mcp_hub`: MCP servers (agent/mcp.py), `kept_tools`: tools the user allows "always" from a card."""
+    `mcp_hub`: MCP servers (agent/mcp.py), `kept_tools`: tools the user allows "always" from a card;
+    `reviewer`: a stronger model's review session (app/reviewer.py)."""
     model = Model(steps, guided)
     rules = rules if rules is not None else []
     policy = Policy(
@@ -98,6 +104,7 @@ def run_task(
         about=lambda: about, user_instructions=lambda: instructions, context=lambda: context,
         supervise=supervise, command_rules=lambda: rules, keep_rules=rules.extend, mcp_hub=mcp_hub,
         keep_mcp_tool=lambda server, tool: (kept_tools if kept_tools is not None else []).append((server, tool)),
+        reviewer=reviewer,
     )  # fmt: skip
 
     async def scenario() -> Chat:

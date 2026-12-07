@@ -264,7 +264,10 @@
     <div class="hw" aria-label={t("setup.hardware")}>
       <span><Cpu size={14} />{runtime.hardware.cpu}</span>
       <span><MemoryStick size={14} />{memory(runtime.hardware.ram_bytes)} {t("setup.ram")}</span>
-      {#each runtime.hardware.gpus as gpu, i (i)}<span><Gpu size={14} />{gpu}</span>{/each}
+      {#each runtime.hardware.gpus as gpu, i (i)}
+        {@const vram = runtime.hardware.gpu_vram_bytes?.[i]}
+        <span><Gpu size={14} />{gpu}{#if vram}<span class="mem">· {memory(vram)} {t("setup.vram")}</span>{/if}</span>
+      {/each}
     </div>
     <SubstituteWarning />
 
@@ -294,6 +297,14 @@
     <div class="list">
       {#if tab === "for_you"}
         <p class="lead">{t("store.for_you.lead")}</p>
+        <p class="lead small">
+          {#if runtime.reviewer}
+            {tf("store.reviewer", {
+              name: runtime.reviewer.name,
+              how: t(runtime.reviewer.alongside ? "store.reviewer.alongside" : "store.reviewer.swap"),
+            })}
+          {:else}{t("store.reviewer.none")}{/if}
+        </p>
         <EngineNotes />
         {#if recommended === null}
           <div class="wait"><span class="spinner"></span>{t("store.loading")}</div>
@@ -403,6 +414,10 @@
     gap: 6px;
   }
 
+  .hw .mem {
+    font-weight: 600;
+  }
+
   .list {
     display: flex;
     flex-direction: column;
@@ -415,6 +430,10 @@
   .lead {
     margin: 0;
     color: var(--text-2);
+  }
+
+  .lead.small {
+    font-size: 0.9em;
   }
 
   .card {

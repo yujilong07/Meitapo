@@ -89,6 +89,12 @@ GUARD_MIN_TPS = 15.0  # the guard runs before every risky action, so it must be 
 SHARED_GUARD_MIN_TPS = 10.0  # main model is fast enough to double as the guard
 REVIEWER_MIN_CONTEXT = 8_192
 REVIEWER_MIN_RELATIVE_SCORE = 0.6  # a much weaker reviewer adds noise, not signal
+# The reviewer of the work (`choose_reviewer`): only a clearly stronger model is worth a
+# second model (a model as strong as the author repeats its judgement, and Qwen3 1.7B
+# reviewing itself invented findings). A review runs once or twice per task, so the
+# "quality" speed is fast enough for it.
+REVIEWER_MIN_GAIN = 1.5
+REVIEWER_MIN_TPS = 3.0
 
 _BACKEND_PRIORITY = (Backend.CUDA, Backend.ROCM, Backend.METAL, Backend.VULKAN)
 
@@ -143,6 +149,15 @@ class RuntimePlan(_Frozen):
     ram_budget_bytes: int
     gpu_budget_bytes: int
     notes: tuple[Note, ...] = ()
+
+
+class ReviewerChoice(_Frozen):
+    """The model that reviews the main model's work, and how it runs."""
+
+    assignment: Assignment
+    # True: it fits in the memory the main model leaves, and starts beside it. False: it
+    # runs alone, so the main model makes way for the review (and comes back after it).
+    alongside: bool
 
 
 class NoFeasiblePlan(Exception):
@@ -732,3 +747,50 @@ def _check_disk(
 
 def _gib(n: int) -> str:
     return f"{n / GiB:.1f} GiB"
+
+
+def choose_reviewer(
+    profile: HardwareProfile,
+    catalog: Catalog,
+    main: Assignment,
+    installed: set[tuple[str, str]],
+    prefs: Preferences | None = None,
+    calibration: Calibration | None = None,
+) -> ReviewerChoice | None:
+    """The strongest installed model, at least REVIEWER_MIN_GAIN times as strong as the
+    running main model, that reviews at REVIEWER_MIN_TPS or faster: beside the main model
+    when it fits in what that leaves, else alone. Equal strength: beside first (no swap),
+    then another family (it tends to catch other mistakes). None: the main model reviews
+    its own work with a fresh context."""
+    prefs = prefs or Preferences()
+    author = catalog.get(main.model_id)
+    floor = author.score * model_quant_quality(author, main.quant) * REVIEWER_MIN_GAIN
+    found: list[tuple[float, bool, bool, Assignment]] = []
+    for model_id, quant in sorted(installed):
+        try:
+            spec = catalog.get(model_id)
+        except KeyError:
+            continue
+        if model_id == main.model_id or "reviewer" not in spec.roles or quant not in spec.quants:
+            continue
+        strength = spec.score * model_quant_quality(spec, quant)
+        if strength < floor:
+            continue
+        one = [spec.model_copy(update={"quants": (quant,)})]
+        beside = _budget(profile, prefs, [], calibration)
+        beside.take(main)
+        for alongside, budget in ((True, beside), (False, _budget(profile, prefs, [], calibration))):
+            best = _best(
+                _candidates(
+                    one, budget, top_context=prefs.preferred_context, min_context=REVIEWER_MIN_CONTEXT,
+                    preferred_context=prefs.preferred_context, speed_target=REVIEWER_MIN_TPS,
+                ),
+                REVIEWER_MIN_TPS,
+            )  # fmt: skip
+            if best is not None:
+                found.append((strength, alongside, spec.family != author.family, best.assignment))
+                break
+    if not found:
+        return None
+    _, alongside, _, assignment = max(found, key=lambda f: f[:3])
+    return ReviewerChoice(assignment=assignment, alongside=alongside)

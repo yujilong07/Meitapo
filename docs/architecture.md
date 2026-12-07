@@ -13,6 +13,8 @@ the internet except model downloads and, when the user approves it, web search.
  app/server.py ──► app/runtime.py ──► engines/ (install llama.cpp, start llama-server)
    │                     ▲                         ▲
    │                     └── planner/ ◄── hardware/ + catalog/ + models/ + calibration.py
+   ├──► app/reviewer.py (a stronger installed model reviews the work, started for it;
+   │                     the planner picks it: choose_reviewer)
    ├──► app/market.py (the model store: catalog and Hugging Face models judged by the
    │                   planner, downloads beside the running model; models/market.py)
    ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py,

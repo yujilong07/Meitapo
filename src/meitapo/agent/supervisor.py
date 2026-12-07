@@ -131,6 +131,7 @@ class Review:
     findings: list[dict] = field(default_factory=list)
     unseen: list[str] = field(default_factory=list)  # changed files that did not fit
     dismissed: list[dict] = field(default_factory=list)  # findings the app's own reading contradicts
+    by: str = ""  # the stronger model that reviewed (app/reviewer.py); "": the main model
 
     @property
     def blocking(self) -> bool:
@@ -152,7 +153,7 @@ class Review:
         """For the interface: the whole form, and what blocks."""
         return {
             "requirements": self.requirements, "claims": self.claims, "findings": self.findings,
-            "unseen": self.unseen, "blocking": self.blocking, "dismissed": self.dismissed,
+            "unseen": self.unseen, "blocking": self.blocking, "dismissed": self.dismissed, "by": self.by,
         }  # fmt: skip
 
     def note(self) -> str:
