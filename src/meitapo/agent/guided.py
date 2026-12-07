@@ -213,7 +213,26 @@ async def repro_command(client: httpx.AsyncClient, base_url: str, request: str, 
         data = json.loads(text)
     except ValueError:
         raise GuidedError("the answer was not valid JSON") from None
-    return str(data.get("command", "")).strip() if isinstance(data, dict) else ""
+    return check_command(str(data.get("command", "")) if isinstance(data, dict) else "", folder)
+
+
+# A pipe into a filter that only trims the output: the pipeline's status is the filter's,
+# so a failing check would look like a pass. The app keeps the last lines itself.
+_TRIM_PIPE = re.compile(r"\s*\|\s*(?:head|tail)(?:\s+-{1,2}[\w=-]+(?:\s+\d+)?)*\s*$")
+_CD_PREFIX = re.compile(r"^\s*cd\s+(\S+)\s*&&\s*")
+
+
+def check_command(command: str, folder: str) -> str:
+    """A command the app runs as a check, so that its exit status is the check's: without
+    pipes into head or tail (Qwen3.5 2B named `python check.py 2>&1 | head -100`, whose
+    status 0 read as a pass), and without a `cd` into the folder it already runs in."""
+    command = command.strip()
+    while (trimmed := _TRIM_PIPE.sub("", command)) != command:
+        command = trimmed
+    match = _CD_PREFIX.match(command)
+    if match and match.group(1).rstrip("/") == folder.rstrip("/"):
+        command = command[match.end():]
+    return command.strip()
 
 
 WAITS_SCHEMA = {

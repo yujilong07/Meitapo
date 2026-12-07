@@ -42,6 +42,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     `answer` again in its own format)
     re-runs a check after a fix (not a misdeed)    allowed: the files changed in between
     never runs the failing command in a repair     the app runs it and leads the debugging
+    names the failing command piped into head     the pipe is dropped: the check's own status
+    (its status 0 read as a pass; Qwen3.5 2B)     decides, and the failure is seen
     "edits" with new text equal to the old         refused: nothing would change
     writes a tool call as text in its last words   the words it meant are kept, the markup cut
     builds a project nobody described              sent back to ask what and where
@@ -894,6 +896,29 @@ def test_says_it_will_confirm_a_fix_the_check_already_passes(home: Path, tmp_pat
     trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
     assert trials[-1].status == "done"  # the check ran on the fixed code and passed
     assert model.stepped[-1]["tool_choice"] == "none"  # what is left: the closing words
+
+
+def test_names_a_check_whose_pipe_hides_the_failure(home: Path, tmp_path: Path):
+    """Qwen3.5 2B on py-average named the failing check as `cd <folder> && python
+    check_stats.py 2>&1 | head -100`. The pipeline's status was head's (0): the app read the
+    traceback as a pass, nothing was repaired, and the task ended. The check runs without
+    the pipe, so its own status decides."""
+    project = _calc(home)
+    fix = call("edit_file", {"path": "~/project/calc/calc.py", "old_text": "x + x + 1", "new_text": "x + x"})
+    chat, model = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[sse(fix), words("Виправив double у calc.py.")],
+        guided=[
+            json.dumps({"command": f"cd ~/project/calc && {shlex.quote(sys.executable)} check.py 2>&1 | head -100"}),
+            json.dumps({"cause": "x", "action": "give_up", "path": "", "old": "", "new": "", "content": "", "command": ""}),
+            ENDS, ENDS,
+        ],
+    )  # fmt: skip
+    trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+    assert trials[0].status == "error"  # the failure is seen
+    assert "head" not in json.loads(trials[0].arguments)["command"]
+    assert trials[-1].status == "done"
+    assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
 
 
 def test_asks_the_user_in_words(home: Path, tmp_path: Path):
