@@ -29,7 +29,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -344,6 +344,7 @@ class ToolCall(BaseModel):
     # with this approval), "folder" (a write in a folder the user trusts to change at once).
     # A command a rule allowed says so in CommandView.rules, an MCP tool in McpView.allowed.
     approved: Literal["", "once", "task", "always", "folder"] = ""
+    app: bool = False  # Meitapo made it itself (a look, a planned write, a trial run), not the model
 
 
 # "rule": approve, and keep the command's suggested rules (CommandView.suggest).
@@ -607,6 +608,18 @@ def _step(call: ToolCall) -> str:
     return f"{call.name}{target}{end}"
 
 
+@dataclass
+class _Earlier:
+    """What a resumed task did before it stopped (ChatService._earlier_work)."""
+
+    acted: bool = False  # the model made a call of its own
+    worked: bool = False  # a file changed or a command ran
+    repro: tuple[Path, str] | None = None  # a repair's folder and the command that shows the problem
+    checks: dict[str, list[str]] = field(default_factory=dict)  # check lines the repair points at
+    handoffs: int = 0
+    reviews: int = 0
+
+
 class ChatService:
     def __init__(
         self,
@@ -631,6 +644,7 @@ class ChatService:
         keep_rules: Callable[[Sequence[permissions.CommandRule]], None] = lambda rules: None,
         mcp_hub: mcp.McpHub | None = None,
         keep_mcp_tool: Callable[[str, str], None] = lambda server, tool: None,
+        resume_interrupted: bool = False,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -677,7 +691,11 @@ class ChatService:
         self.projects = projects or ProjectStore(self.root.parent / "projects.json")
         self._resumed: dict[str, str] = {}  # task id -> what stopped it, until it goes on
         self._load()
-        self._restore()
+        # The app's own tasks go on after it closed; an eval sitting starts clean (its round
+        # shares one tasks.json, and an old scenario must not run in a new one's time).
+        if resume_interrupted:
+            self._restore()
+        self.tasks.interrupted = []
         bus.listen("runtime", lambda event: event.get("state", {}).get("phase") == "ready" and self.model_ready())
 
     # -- storage --------------------------------------------------------------
@@ -704,11 +722,19 @@ class ChatService:
     def _restore(self) -> None:
         """Tasks that waited or ran when Meitapo closed go on once the model is ready: a
         waiting one keeps its turn, a running one continues where it stopped. Up to
-        AUTO_RESUMES times each; after that it stays interrupted (the user may resume it)."""
+        AUTO_RESUMES times each; after that it stays interrupted (the user may resume it), and
+        the chat's requests after it wait too: one of them starting first would make it
+        impossible to go on with."""
+        held: set[str] = set()  # chats whose interrupted task waits for the user
         for task in self.tasks.interrupted:
-            if task.resumes < AUTO_RESUMES and self._resumable(task):
+            if task.chat_id in held:
+                continue
+            if task.auto_resumes < AUTO_RESUMES and self._resumable(task):
                 self._requeue(task, "interrupted")
-        self.tasks.interrupted = []
+                if task.message_id:
+                    task.auto_resumes += 1
+            elif task.message_id:
+                held.add(task.chat_id)
         self.tasks.save()
 
     def model_ready(self) -> None:
@@ -848,6 +874,7 @@ class ChatService:
 
     def _requeue(self, task: Task, why: str) -> None:
         task.stage, task.outcome, task.finished, task.step, task.waiting_in = "queued", "", None, None, None
+        task.checked = task.reviewed = False  # this run has checked and reviewed nothing yet
         if task.message_id:
             task.resumes += 1
             self._resumed[task.id] = why
@@ -882,7 +909,7 @@ class ChatService:
                 why = self._resumed.pop(task.id, "interrupted")
                 note = Message(role="note", kind="resumed", detail={"why": why}, content=RESUMED[why])
                 chat.messages += [note, answer]
-                task.stage = "running"
+                task.stage, task.started = "running", _now()  # the card counts this run's time
             else:
                 question = Message(role="user", content=task.request)
                 chat.messages += [question, answer]
@@ -911,6 +938,7 @@ class ChatService:
             self._pump()
 
     def _end(self, task: Task, outcome: str) -> None:
+        self._resumed.pop(task.id, None)  # taken out of the queue before it went on
         task.outcome = outcome  # type: ignore[assignment]
         task.stage = "stopped" if outcome in ("stopped", "interrupted") else "done"
         task.finished, task.waiting_in, task.step = _now(), None, None
@@ -1112,7 +1140,11 @@ class ChatService:
         self._starts.pop(chat.id, None)
         if not chat.project and (folder := self._named_folder(chat, request)) is not None:
             self._starts[chat.id] = folder  # relative paths start in the folder the request is about
-        self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
+        if not resumed:
+            self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
+        # A resumed one keeps what it read before the stop in this session (each is checked
+        # against the file as it is now); after Meitapo closed it reads again.
+        self._seen.setdefault(chat.id, {})
         self._rules[chat.id] = self._read_rules(chat)
         self._mcp[chat.id] = {}  # filled in the `try`: a stop while servers start ends the task as stopped
         if not resumed:
@@ -1135,7 +1167,9 @@ class ChatService:
         plan_updates = 0  # update_plan calls in a row, with no other step between
         plan_armed = True  # a plan_open push may come: none yet, or work was done since the last
         if resumed:
-            acted, worked = self._earlier_work(chat, changed, touched)
+            earlier = self._earlier_work(chat, changed, touched)
+            acted, worked, repro, checks = earlier.acted, earlier.worked, earlier.repro, earlier.checks
+            handoffs, reviews = earlier.handoffs, earlier.reviews
         try:
             self._mcp[chat.id] = await self._mcp_tools()
             if resumed:
@@ -1166,7 +1200,10 @@ class ChatService:
                             return
                         handoffs += 1  # the app could not fix it: the model debugs it with the tools
                         checks = await asyncio.to_thread(guided.failed_checks, result.output, folder)
-                        self._handoff(chat, result)
+                        # kept on the note, so a resumed task still guards the same check
+                        self._handoff(chat, result, repro={
+                            "repro": str(folder), "repro_command": command, "checks": json.dumps(checks),
+                        })  # fmt: skip
                         answer = self._next_answer(chat)
             for step in range(MAX_STEPS):
                 if step:
@@ -1433,23 +1470,34 @@ class ChatService:
                 # Without the text before, the file is reviewed whole, as a new one.
                 touched[written] = record.before if record is not None else None
 
-    def _earlier_work(self, chat: Chat, changed: list[Path], touched: dict[Path, str | None]) -> tuple[bool, bool]:
-        """What a resumed task did before it stopped: the files it changed (still to check
-        and review), whether it made a call of its own, and whether it did work."""
-        acted = worked = False
+    def _earlier_work(self, chat: Chat, changed: list[Path], touched: dict[Path, str | None]) -> _Earlier:
+        """What a resumed task did before it stopped, from its messages: the files it changed
+        (still to check and review), the repair it is in, its handoffs and review rounds."""
+        earlier = _Earlier()
         for message in self._current(chat):
+            if message.kind == "handoff":
+                earlier.handoffs += 1
+                d = message.detail
+                if "repro" in d and earlier.repro is None:
+                    earlier.repro = (Path(d["repro"]), d.get("repro_command", ""))
+                    try:
+                        earlier.checks = json.loads(d.get("checks") or "{}")
+                    except ValueError:
+                        earlier.checks = {}
+            elif message.kind == "supervisor" and message.detail.get("round"):
+                earlier.reviews += 1
             for call in message.tool_calls:
                 if call.name in CONTROL_TOOLS or call.name == taskplan.TOOL:
                     continue
-                acted = True
-                worked = worked or (
+                earlier.acted = earlier.acted or not call.app  # the model's own call
+                earlier.worked = earlier.worked or (
                     (call.command is not None and call.command.status == "done")
                     or (call.change is not None and call.change.status == "applied")
                     or (call.mcp is not None and call.mcp.status == "done")
                 )
                 if call.change is not None and call.change.status == "applied":
                     self._record_change(chat, call, changed, touched)
-        return acted, worked
+        return earlier
 
     @staticmethod
     def _current(chat: Chat) -> list[Message]:
@@ -1610,7 +1658,7 @@ class ChatService:
         text = facts.outline(root)
         if not text:
             return False
-        call = ToolCall(id=_id(), name="project_outline", arguments=json.dumps({"path": policy.show(root)}, ensure_ascii=False))
+        call = ToolCall(id=_id(), name="project_outline", arguments=json.dumps({"path": policy.show(root)}, ensure_ascii=False), app=True)
         answer.tool_calls.append(call)
         self._finish(chat, answer, call, "done", _clip(text, OUTLINE_CHARS))
         return True
@@ -1706,13 +1754,14 @@ class ChatService:
             chat.messages.append(note)
             self._touch(chat)
 
-    def _handoff(self, chat: Chat, result: CheckResult) -> None:
+    def _handoff(self, chat: Chat, result: CheckResult, repro: dict[str, str] | None = None) -> None:
         """An unsolved check goes back to the model, with the last failure, to debug with
-        the tools like a developer would (read, run, edit, run again)."""
+        the tools like a developer would (read, run, edit, run again). A repair's handoff
+        keeps what the repair found (`repro`: its folder, command and the failing checks)."""
         output = "\n".join(result.output.strip().splitlines()[-25:])
         reason = HANDOFF_REASONS.get(result.problem, result.problem)
         note = Message(
-            role="note", kind="handoff", detail={"reason": result.problem, "command": result.command},
+            role="note", kind="handoff", detail={"reason": result.problem, "command": result.command, **(repro or {})},
             content=HANDOFF.format(reason=reason, command=result.command, output=output),
         )  # fmt: skip
         self._add_note(chat, result.answer, note)
@@ -2095,7 +2144,7 @@ class ChatService:
 
     async def _tool(self, chat: Chat, answer: Message, name: str, **arguments: str) -> ToolCall:
         """Add a tool call the app itself makes, and run it (with the usual approval)."""
-        call = ToolCall(id=_id(), name=name, arguments=json.dumps(arguments, ensure_ascii=False))
+        call = ToolCall(id=_id(), name=name, arguments=json.dumps(arguments, ensure_ascii=False), app=True)
         answer.tool_calls.append(call)
         await self._run_one(chat, answer, call)
         return call
@@ -2107,7 +2156,7 @@ class ChatService:
         """Write one planned file: generate, check, repair, then the approval card.
         Returns the content if it was written."""
         path = guided.target_path(plan, file)
-        call = ToolCall(id=_id(), name="write_file", arguments=json.dumps({"path": path}, ensure_ascii=False))
+        call = ToolCall(id=_id(), name="write_file", arguments=json.dumps({"path": path}, ensure_ascii=False), app=True)
         answer.tool_calls.append(call)
         self._publish_message(chat, answer)  # a "writing..." card while the model works
         content = await guided.write_file(client, base_url, request, plan, file, written)
@@ -2303,7 +2352,7 @@ class ChatService:
         like any command. None if the user said no."""
         policy = self._policy_for(chat.id)
         assert policy is not None
-        call = ToolCall(id=_id(), name="trial_run", arguments=json.dumps({"command": start}, ensure_ascii=False))
+        call = ToolCall(id=_id(), name="trial_run", arguments=json.dumps({"command": start}, ensure_ascii=False), app=True)
         call.command = CommandView(command=start, cwd=policy.show(root))
         answer.tool_calls.append(call)
         self._doing(chat, call)

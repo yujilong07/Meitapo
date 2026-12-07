@@ -408,7 +408,7 @@ def test_tasks_that_ran_when_meitapo_closed_go_on_once_the_model_is_ready(tmp_pa
     async def scenario():
         service = ChatService(
             EventBus(), lambda: ready[0], root=tmp_path / "chats",
-            client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)), resume_interrupted=True,
         )  # fmt: skip
         stages = [t.stage for t in service.tasks.tasks]
         service.model_ready()  # a phase event while the model is not up: nothing starts
@@ -432,19 +432,114 @@ def test_tasks_that_ran_when_meitapo_closed_go_on_once_the_model_is_ready(tmp_pa
 
 
 def test_a_task_interrupted_too_often_stays_stopped_until_the_user_resumes_it(tmp_path: Path):
-    """A task that makes Meitapo close (memory) must not start again and again."""
-    chat, _ = _closed_while_running(tmp_path, resumes=AUTO_RESUMES, waiting=False)
+    """A task that makes Meitapo close (memory) must not start again and again. The request
+    waiting after it waits too: starting it would leave the task impossible to go on with."""
+    chat, _ = _closed_while_running(tmp_path, resumes=AUTO_RESUMES)
+    data = TaskList.model_validate_json((tmp_path / "tasks.json").read_text())
+    data.tasks[0].auto_resumes = AUTO_RESUMES
+    (tmp_path / "tasks.json").write_text(data.model_dump_json())
+
+    async def scenario():
+        service = _service(
+            tmp_path, lambda r: httpx.Response(200, content=sse({"content": "ок"})), resume_interrupted=True
+        )
+        task, later = service.tasks.tasks
+        service.model_ready()
+        await asyncio.sleep(0.05)
+        stages = [(t.stage, t.outcome) for t in (task, later)]
+        service.resume(task.id)  # the user's own choice: it goes on
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return stages, task
+
+    stages, task = asyncio.run(scenario())
+    assert stages == [("stopped", "interrupted"), ("stopped", "interrupted")]
+    assert (task.outcome, task.resumes, task.auto_resumes) == ("answered", AUTO_RESUMES + 1, AUTO_RESUMES)
+
+
+def test_resumes_the_user_asked_for_do_not_use_up_the_automatic_ones(tmp_path: Path):
+    chat, _ = _closed_while_running(tmp_path, resumes=AUTO_RESUMES + 3, waiting=False)
+
+    async def scenario():
+        service = _service(tmp_path, lambda r: httpx.Response(200, content=sse({"content": "ок"})), resume_interrupted=True)
+        service.model_ready()
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return service.tasks.tasks[0]
+
+    task = asyncio.run(scenario())
+    assert (task.outcome, task.auto_resumes) == ("answered", 1)
+
+
+def test_an_eval_sitting_does_not_run_tasks_an_earlier_one_left(tmp_path: Path):
+    """Only the app resumes: a scenario must not spend its time on another's task."""
+    chat, _ = _closed_while_running(tmp_path)
 
     async def scenario():
         service = _service(tmp_path, lambda r: httpx.Response(200, content=sse({"content": "ок"})))
-        (task,) = service.tasks.tasks
         service.model_ready()
         await asyncio.sleep(0.05)
-        stage = (task.stage, task.outcome)
-        service.resume(task.id)  # the user's own choice: it goes on
-        await asyncio.wait_for(service.wait(chat.id), 5)
-        return stage, task
+        return service
 
-    stage, task = asyncio.run(scenario())
-    assert stage == ("stopped", "interrupted")
-    assert (task.outcome, task.resumes) == ("answered", AUTO_RESUMES + 1)
+    service = asyncio.run(scenario())
+    assert [(t.stage, t.outcome) for t in service.tasks.tasks] == [("stopped", "interrupted")] * 2
+
+
+def test_a_resumed_task_may_write_a_file_it_read_before_the_stop(tmp_path: Path):
+    """What it read before the stop (this session) is still in front of it: no "read it first"."""
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    (home / "notes").mkdir()
+    notes = home / "notes" / "todo.txt"
+    notes.write_text("купити хліб\n" * 3)
+    gate = asyncio.Event()
+    done = json.dumps({"waits": False, "goes_on": False, "options": []})
+    model = Model([
+        sse(call("read_file", {"path": "~/notes/todo.txt"})),
+        httpx.Response(200, content=_held(gate, "")),
+        sse(call("write_file", {"path": "~/notes/todo.txt", "content": "купити молоко\n"})),
+        words("Оновила список."),
+    ], [done])  # fmt: skip
+    policy = Policy(home=home, trusted=(Workspace(path=str(home / "notes"), access="auto"),),
+                    private=(home / ".local" / "share" / "meitapo",))  # fmt: skip
+    service = _service(tmp_path, model, policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"))
+
+    async def scenario():
+        chat = service.create()
+        task = service.send(chat.id, "Онови список справ.")
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if len(model.stepped) == 2:
+                break
+        service.stop(chat.id)
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        service.resume(task.id)
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task
+
+    chat, task = asyncio.run(scenario())
+    writes = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"]
+    assert [c.status for c in writes] == ["done"], [c.output for c in writes]
+    assert notes.read_text() == "купити молоко\n"
+    assert task.outcome == "answered"
+
+
+def test_a_resumed_repair_keeps_the_check_it_must_not_change(tmp_path: Path):
+    """The repair's folder, command and failing check lines come back from its handoff
+    note; Meitapo's own calls do not count as the model's."""
+    from meitapo.app.chat import ToolCall
+
+    service = _service(tmp_path, lambda r: httpx.Response(500))
+    checks = {"test_calc.py": ["assert double(2) == 4"]}
+    chat = service.create()
+    chat.messages += [
+        Message(role="user", content="Виправ тест у ~/calc"),
+        Message(role="assistant", tool_calls=[ToolCall(id="a", name="read_file", status="done", app=True)]),
+        Message(role="note", kind="handoff", detail={
+            "reason": "failed", "command": "pytest", "repro": str(tmp_path), "repro_command": "pytest -q",
+            "checks": json.dumps(checks),
+        }),  # fmt: skip
+        Message(role="assistant", status="stopped"),
+    ]
+    earlier = service._earlier_work(chat, [], {})
+    assert earlier.repro == (tmp_path, "pytest -q") and earlier.checks == checks
+    assert earlier.handoffs == 1 and earlier.reviews == 0
+    assert not earlier.acted  # only Meitapo looked

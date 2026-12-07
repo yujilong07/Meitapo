@@ -977,12 +977,18 @@ steps it had made). The owner decided otherwise:
   stopped it, facts only) and a new answer join the chat, and the turn goes straight to
   the model's steps. The history keeps its prefix, so the prompt cache still holds. The
   files the task changed before the stop are collected again (`_earlier_work`), so they
-  are checked and reviewed at the end as if this run had changed them. Only the chat's
-  last request can go on: after a later one, the model would answer two things at once.
+  are checked and reviewed at the end as if this run had changed them; a repair's
+  context (its command and the check lines it must not change) comes back from its
+  handoff note, and the files read in this session stay read (`_seen`, checked against
+  the file as it is now). Only the chat's last request can go on: after a later one, the
+  model would answer two things at once.
 - **Closing Meitapo interrupts, it does not cancel.** Tasks that waited or ran when it
   closed are queued again on the next start and begin when the model is ready (the queue
   now waits for a ready model; the runtime's `ready` event starts it, via
-  `EventBus.listen`). At most `AUTO_RESUMES` (2) times per task: a task that makes the app
-  close must not start forever; after that it waits for the user's "continue".
+  `EventBus.listen`). At most `AUTO_RESUMES` (2) times per task (`Task.auto_resumes`;
+  the user's own resumes do not count): a task that makes the app close must not start
+  forever. After that it waits for the user's "continue", and so do the chat's requests
+  after it. Only the app does this (`resume_interrupted`): an eval sitting shares its
+  round's tasks.json and must not run a scenario an earlier sitting left.
 - Rejected: resuming a user-stopped task by itself on the next start (the user stopped
   it on purpose); keeping "ask to continue" as a new request (it loses the steps).

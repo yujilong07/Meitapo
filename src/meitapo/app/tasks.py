@@ -79,6 +79,7 @@ class Task(BaseModel):
     plan_done: int = 0  # steps of the model's plan marked done (agent/plan.py); 0 of 0: no plan
     plan_total: int = 0
     resumes: int = 0  # times it went on after a stop or after Meitapo closed
+    auto_resumes: int = 0  # of those, by itself when Meitapo opened again (ChatService._restore)
     outcome: Outcome = ""
     created: float = Field(default_factory=_now)
     started: float | None = None
