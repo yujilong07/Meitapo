@@ -1,16 +1,27 @@
+<!-- The settings (docs/design/apple-mockup.html): the sections in a sidebar, each with its
+     coloured icon and a highlight that slides to the open one; the open section on the
+     right as rounded groups of rows. The search looks through every section at once. A
+     setting that differs from its default says "changed", and a click returns it. -->
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+  import Cpu from "@lucide/svelte/icons/cpu";
+  import FileText from "@lucide/svelte/icons/file-text";
   import Folder from "@lucide/svelte/icons/folder";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
+  import HardDrive from "@lucide/svelte/icons/hard-drive";
+  import PaletteIcon from "@lucide/svelte/icons/palette";
+  import Plug from "@lucide/svelte/icons/plug";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
+  import Search from "@lucide/svelte/icons/search";
+  import Shield from "@lucide/svelte/icons/shield";
+  import Trash2 from "@lucide/svelte/icons/trash-2";
   import X from "@lucide/svelte/icons/x";
-  import { onMount, tick } from "svelte";
-  import { ACCENTS, DEFAULT_LOOK, SIZES, look, setLook as saveLook } from "../lib/appearance.svelte";
-  import type { Accent, Appearance, Density, Language, Theme } from "../lib/appearance.svelte";
-  import Segmented from "./ui/Segmented.svelte";
-  import Switch from "./ui/Switch.svelte";
-  import { memory } from "../lib/format";
+  import { onMount, tick, type Component } from "svelte";
+  import { ACCENTS, DEFAULT_LOOK, SIZES, applyAppearance, look, setLook as saveLook } from "../lib/appearance.svelte";
+  import type { Accent, Appearance, Density, Detail, Language, Theme } from "../lib/appearance.svelte";
+  import { bytes, memory, speed, tokens } from "../lib/format";
   import { t, tf, tx } from "../lib/i18n";
+  import { place } from "../lib/slide";
   import {
     app,
     notify,
@@ -30,6 +41,8 @@
     setWorkspaces,
   } from "../lib/store.svelte";
   import type { CommandRule, Speed, Workspace } from "../lib/types";
+  import Segmented from "./ui/Segmented.svelte";
+  import Switch from "./ui/Switch.svelte";
 
   let { onBack, onChangeModel, section }: { onBack: () => void; onChangeModel: () => void; section?: string } = $props();
 
@@ -55,84 +68,117 @@
   let laterFor = $state<string | null>(null); // "later" hides the bar until the speed changes again
   const showBar = $derived(needsRestart && laterFor !== settings?.speed);
 
-  // Each row: its words (searched) and whether it differs from the default (marked).
-  type Row = { id: string; changed?: boolean };
-  type Section = { id: string; rows: Row[] };
+  // -- what the settings are -------------------------------------------------------------
+  // A section holds groups. A group of rows ("rows") is one card of small settings; any
+  // other group is one card of its own (a list, a field, a table) with a title and a note.
+
+  type Row = { id: string; changed?: boolean; reset?: () => void };
+  type Group = { id: string; rows?: Row[] };
+  type Section = { id: string; icon: Component; color: string; groups: Group[] };
+
+  const resetLook = <K extends keyof Appearance>(key: K) => () => setLook(key, DEFAULT_LOOK[key]);
+  const lookRow = (id: string, key: keyof Appearance): Row => ({
+    id,
+    changed: look[key] !== DEFAULT_LOOK[key],
+    reset: resetLook(key),
+  });
+
   const sections: Section[] = $derived([
     {
       id: "models",
-      rows: [
-        { id: "model" },
-        { id: "speed", changed: settings?.speed !== "balanced" },
-        { id: "thinking", changed: settings?.thinking === true },
-        { id: "instructions", changed: !!settings?.instructions },
+      icon: Cpu,
+      color: "#0a84ff",
+      groups: [
+        {
+          id: "main",
+          rows: [
+            { id: "model" },
+            { id: "speed", changed: settings?.speed !== "balanced", reset: () => run(() => setSpeed("balanced")) },
+            { id: "thinking", changed: settings?.thinking === true, reset: () => run(() => setThinking(false)) },
+          ],
+        },
       ],
     },
-    {
-      id: "access",
-      rows: [
-        { id: "folders", changed: folders.length > 0 },
-        { id: "commands", changed: commandRules.length > 0 },
-      ],
-    },
-    {
-      id: "integrations",
-      rows: [
-        { id: "search", changed: settings?.search_key_set === true },
-        { id: "mcp", changed: servers.length > 0 },
-      ],
-    },
+    { id: "access", icon: Shield, color: "#30b158", groups: [{ id: "folders" }, { id: "commands" }] },
+    { id: "integrations", icon: Plug, color: "#5e5ce6", groups: [{ id: "search" }, { id: "mcp" }] },
+    { id: "instructions", icon: FileText, color: "#f29a12", groups: [{ id: "instructions" }] },
     {
       id: "look",
-      rows: [
-        { id: "theme", changed: look.theme !== DEFAULT_LOOK.theme },
-        { id: "accent", changed: look.accent !== DEFAULT_LOOK.accent },
-        { id: "density", changed: look.density !== DEFAULT_LOOK.density },
-        { id: "size", changed: look.size !== DEFAULT_LOOK.size },
-        { id: "language", changed: look.language !== DEFAULT_LOOK.language },
-        { id: "motion", changed: look.reduce_motion !== DEFAULT_LOOK.reduce_motion },
+      icon: PaletteIcon,
+      color: "#f0476e",
+      groups: [
+        {
+          id: "look",
+          rows: [
+            lookRow("theme", "theme"),
+            lookRow("accent", "accent"),
+            lookRow("detail", "detail"),
+            lookRow("density", "density"),
+            lookRow("size", "size"),
+            lookRow("language", "language"),
+            lookRow("motion", "reduce_motion"),
+          ],
+        },
       ],
     },
-    { id: "system", rows: [{ id: "hardware" }] },
+    { id: "system", icon: HardDrive, color: "#8e8e93", groups: [{ id: "hardware" }, { id: "engine" }] },
   ]);
 
-  let query = $state("");
-  const words = (section: string, row: string) =>
-    [tx(`settings.sec.${section}`), tx(`settings.${row}.name`), tx(`settings.${row}.desc`)]
-      .join(" ")
-      .toLowerCase();
-  const shown = $derived(
-    sections
-      .map((s) => ({ ...s, rows: s.rows.filter((r) => !query.trim() || words(s.id, r.id).includes(query.trim().toLowerCase())) }))
-      .filter((s) => s.rows.length > 0),
-  );
-  const changed = $derived(sections.flatMap((s) => s.rows).filter((r) => r.changed).length);
+  // -- which section is shown ------------------------------------------------------------
 
-  let page: HTMLElement;
-  let search: HTMLInputElement;
   let current = $state("models");
+  // Opened at a section from elsewhere in the window (the composer, the search).
+  const IDS = ["models", "access", "integrations", "instructions", "look", "system"];
+  $effect.pre(() => {
+    if (section && IDS.includes(section)) current = section;
+  });
+  let query = $state("");
+  const q = $derived(query.trim().toLowerCase());
 
-  function spy() {
-    let id = shown[0]?.id ?? "models";
-    for (const el of page.querySelectorAll<HTMLElement>("section[data-id]")) {
-      if (el.offsetTop - page.scrollTop < 120) id = el.dataset.id!;
-    }
-    current = id;
-  }
+  const named = (key: string) => (tx(key) !== key ? tx(key) : "");
+  const words = (section: string, id: string) =>
+    [tx(`settings.sec.${section}`), named(`settings.${id}.name`), named(`settings.${id}.desc`)].join(" ").toLowerCase();
 
-  async function go(id: string) {
+  /** The open section, or with a search, every group and row that matches, by section. */
+  const shown = $derived.by((): Section[] => {
+    if (!q) return sections.filter((s) => s.id === current);
+    return sections
+      .map((s) => ({
+        ...s,
+        groups: s.groups
+          .map((g) => (g.rows ? { ...g, rows: g.rows.filter((r) => words(s.id, r.id).includes(q)) } : g))
+          .filter((g) => (g.rows ? g.rows.length > 0 : words(s.id, g.id).includes(q))),
+      }))
+      .filter((s) => s.groups.length > 0);
+  });
+
+  let nav: HTMLElement | undefined = $state();
+  let hl: HTMLElement | undefined = $state();
+  let pane: HTMLElement | undefined = $state();
+  let search: HTMLInputElement;
+  let placed = false;
+
+  // The highlight follows the open section; with a search, no section is open.
+  $effect(() => {
+    const id = q ? "" : current;
+    tick().then(() => {
+      place(hl, id ? nav?.querySelector(`[data-s="${id}"]`) : null, !placed);
+      placed = true;
+    });
+  });
+
+  function open(id: string) {
     query = "";
-    await tick();
-    page.querySelector(`section[data-id="${id}"]`)?.scrollIntoView({ block: "start" });
+    current = id;
+    pane?.scrollTo({ top: 0 });
   }
 
   function run(action: () => Promise<unknown>) {
     action().catch((error) => notify(error));
   }
 
-  // -- folders and the search key ------------------------------------------------
+  // -- folders and the search key ------------------------------------------------------
 
-  const folderName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
   const saveFolders = (next: Workspace[]) => run(() => setWorkspaces(next));
   function addPath(path: string | null) {
     if (path && !folders.some((f) => f.path === path)) saveFolders([...folders, { path, access: "read" }]);
@@ -144,8 +190,16 @@
     addPath(typed.trim());
     typed = "";
   }
+  const setAccess = (path: string, access: Workspace["access"]) =>
+    saveFolders(folders.map((f) => (f.path === path ? { ...f, access } : f)));
 
-  // -- command rules (agent/permissions.py): the core checks each pattern ----------
+  let key = $state("");
+  function saveKey(event: SubmitEvent) {
+    event.preventDefault();
+    if (key.trim()) run(() => setSearchKey(key).then(() => (key = "")));
+  }
+
+  // -- command rules (agent/permissions.py): the core checks each pattern ----------------
 
   let newRule = $state("");
   let newEffect = $state<CommandRule["effect"]>("allow");
@@ -155,7 +209,7 @@
     if (pattern) run(() => addCommandRule({ pattern, effect: newEffect, folder: "" }).then(() => (newRule = "")));
   }
 
-  // -- MCP servers --------------------------------------------------------------------
+  // -- MCP servers ----------------------------------------------------------------------
 
   let mcpName = $state("");
   let mcpCommand = $state("");
@@ -169,6 +223,8 @@
     );
   }
 
+  // -- instructions ---------------------------------------------------------------------
+
   const INSTRUCTIONS_LENGTH = 4000; // as the core takes them (agent/instructions.py)
   let rules = $state<string | null>(null); // being edited; null: the saved ones are shown
   const rulesText = $derived(rules ?? settings?.instructions ?? "");
@@ -176,14 +232,10 @@
     if (rules !== null) run(() => setInstructions(rules!.trim()).then(() => (rules = null)));
   }
 
-  let key = $state("");
-  function saveKey(event: SubmitEvent) {
-    event.preventDefault();
-    if (key.trim()) run(() => setSearchKey(key).then(() => (key = "")));
-  }
+  // -- the look: applied at once, kept by the core (a failure to keep it is said) ---------
 
-  // Applied at once; kept by the core (a failure to keep it is said, not hidden).
   function setLook<K extends keyof Appearance>(key: K, value: Appearance[K]): void {
+    if (key === "language") return setLanguage(value as Language);
     saveLook(key, value).catch((error) => notify(error));
   }
 
@@ -193,6 +245,12 @@
     saveLook("language", language)
       .then(() => location.reload())
       .catch((error) => notify(error));
+  }
+
+  // The size slider shows each step at once and keeps the one it is let go at.
+  function trySize(value: number) {
+    look.size = value;
+    applyAppearance();
   }
 
   function keydown(event: KeyboardEvent) {
@@ -206,317 +264,401 @@
     }
   }
 
-  // Opened at a section (from the search of the window), else at the settings search.
-  onMount(() => (section ? void go(section) : search.focus()));
+  // Opened at a section (from elsewhere in the window), else at the settings search.
+  onMount(() => {
+    if (!section) search.focus();
+  });
 
   const SPEEDS: Speed[] = ["fast", "balanced", "quality"];
-  const THEMES: Theme[] = ["dark", "light", "system"];
+  const THEMES: Theme[] = ["system", "light", "dark"];
+  const DETAILS: Detail[] = ["full", "brief"];
   const DENSITIES: Density[] = ["normal", "compact"];
   const LANGUAGES: Language[] = ["system", "uk", "en"];
+
+  const model = $derived(runtime?.model ?? null);
+  const placement = $derived.by(() => {
+    if (!model) return "";
+    if (model.placement === "split")
+      return tf("settings.engine.split", { n: String(model.gpu_layers), m: String(model.total_layers) });
+    return t(model.placement === "gpu" ? "settings.engine.gpu" : "settings.engine.cpu");
+  });
 </script>
 
 <svelte:window onkeydown={keydown} />
 
-{#snippet seg(options: readonly string[], value: string | undefined, label: (v: string) => string, pick: (v: string) => void)}
-  <Segmented {options} {value} {label} onpick={pick} />
+{#snippet changedChip(row: Row)}
+  {#if row.changed && row.reset}
+    <button class="chg" title={t("settings.reset")} onclick={row.reset}>{t("settings.changed")}</button>
+  {/if}
+{/snippet}
+
+{#snippet control(row: Row)}
+  {#if row.id === "model"}
+    <span class="value">{model?.model_name ?? chosen?.name ?? t("settings.model.none")}</span>
+    <button class="btn small" onclick={onChangeModel}>{t("settings.model.change")}</button>
+  {:else if row.id === "speed"}
+    <Segmented options={SPEEDS} value={settings?.speed} label={(v) => tx(`settings.speed.${v}`)} onpick={(v) => run(() => setSpeed(v))} />
+  {:else if row.id === "thinking"}
+    <Switch on={settings?.thinking ?? false} label={t("settings.thinking.name")} onchange={(on) => run(() => setThinking(on))} />
+  {:else if row.id === "theme"}
+    <span class="themes" role="radiogroup" aria-label={t("settings.theme.name")}>
+      {#each THEMES as theme (theme)}
+        <button class="theme" class:on={look.theme === theme} role="radio" aria-checked={look.theme === theme}
+          onclick={() => setLook("theme", theme)}>
+          <span class="pv {theme}" aria-hidden="true">
+            {#each theme === "system" ? ["light", "dark"] : [theme] as half (half)}
+              <span class="half {half}"><span class="a"></span><span class="b"><i></i><i></i><i></i></span></span>
+            {/each}
+          </span>
+          <span class="nm">{tx(`settings.theme.${theme}`)}</span>
+        </button>
+      {/each}
+    </span>
+  {:else if row.id === "accent"}
+    <span class="swatches" role="radiogroup" aria-label={t("settings.accent.name")}>
+      {#each ACCENTS as accent (accent)}
+        <button role="radio" aria-checked={look.accent === accent} aria-label={tx(`settings.accent.${accent}`)}
+          class:on={look.accent === accent} title={tx(`settings.accent.${accent}`)} data-swatch={accent}
+          onclick={() => setLook("accent", accent as Accent)}></button>
+      {/each}
+    </span>
+  {:else if row.id === "detail"}
+    <Segmented options={DETAILS} value={look.detail} label={(v) => tx(`settings.detail.${v}`)} onpick={(v) => setLook("detail", v)} />
+  {:else if row.id === "density"}
+    <Segmented options={DENSITIES} value={look.density} label={(v) => tx(`settings.density.${v}`)} onpick={(v) => setLook("density", v)} />
+  {:else if row.id === "size"}
+    <span class="slider">
+      <span class="small">A</span>
+      <input type="range" min={SIZES[0]} max={SIZES.at(-1)} step="1" value={look.size} aria-label={t("settings.size.name")}
+        oninput={(e) => trySize(Number(e.currentTarget.value))}
+        onchange={(e) => setLook("size", Number(e.currentTarget.value))} />
+      <span class="big">A</span>
+      <span class="px">{look.size} px</span>
+    </span>
+  {:else if row.id === "language"}
+    <Segmented options={LANGUAGES} value={look.language} label={(v) => tx(`settings.language.${v}`)} onpick={(v) => setLook("language", v)} />
+  {:else if row.id === "motion"}
+    <Switch on={look.reduce_motion} label={t("settings.motion.name")} onchange={(on) => setLook("reduce_motion", on)} />
+  {/if}
+{/snippet}
+
+{#snippet description(row: Row)}
+  {#if row.id === "model"}
+    {t("settings.model.desc")}
+    {#if recommended}{tf("settings.model.recommended", { name: recommended.name })}{/if}
+  {:else if row.id === "speed"}
+    {t("settings.speed.desc")}
+    {#if runtime?.speed}{tf("settings.speed.running", { speed: tx(`settings.speed.${runtime.speed}`) })}{/if}
+  {:else}
+    {named(`settings.${row.id}.desc`)}
+  {/if}
+{/snippet}
+
+{#snippet card(group: Group)}
+  {#if group.id === "folders"}
+    <div class="rows">
+      {#each folders as folder (folder.path)}
+        <div class="lrow" title={folder.path}>
+          <Folder size={15} />
+          <code class="grow path"><span dir="ltr">{folder.path}</span></code>
+          <Segmented options={["read", "auto"] as const} value={folder.access} name={t("ws.toggle")}
+            label={(v) => (v === "auto" ? t("ws.auto") : t("ws.read"))} onpick={(v) => setAccess(folder.path, v)} />
+          <button class="icon-btn" title={t("ws.remove")} aria-label={t("ws.remove")}
+            onclick={() => saveFolders(folders.filter((f) => f.path !== folder.path))}><X size={14} /></button>
+        </div>
+      {:else}
+        <p class="none">{t("ws.empty")}</p>
+      {/each}
+      <div class="addrow">
+        {#if app.canPickFolder}
+          <span class="grow"></span>
+          <button class="btn small" onclick={addFolder}><FolderPlus size={14} /> {t("ws.add")}</button>
+        {:else}
+          <form class="grow inline" onsubmit={addTyped}>
+            <input class="inp mono" placeholder="~/projects/shop" spellcheck="false" bind:value={typed} />
+            <button class="btn small" type="submit" disabled={!typed.trim()}><FolderPlus size={14} /> {t("ws.add")}</button>
+          </form>
+        {/if}
+      </div>
+    </div>
+  {:else if group.id === "commands"}
+    <div class="rows">
+      {#each commandRules as rule (`${rule.folder}\n${rule.pattern}`)}
+        <div class="lrow">
+          <button class="rulechip {rule.effect}" title={t("rules.toggle")}
+            onclick={() => run(() => addCommandRule({ ...rule, effect: rule.effect === "allow" ? "deny" : "allow" }))}>
+            {rule.effect === "allow" ? t("rules.allow") : t("rules.deny")}
+          </button>
+          <code class="grow">{rule.pattern}</code>
+          <span class="where" title={rule.folder || t("rules.everywhere")}><span dir="ltr">{rule.folder || t("rules.everywhere")}</span></span>
+          <button class="icon-btn" title={t("rules.remove")} aria-label={t("rules.remove")}
+            onclick={() => run(() => removeCommandRule(rule))}><X size={14} /></button>
+        </div>
+      {:else}
+        <p class="none">{t("rules.empty")}</p>
+      {/each}
+      <form class="addrow" onsubmit={addRule}>
+        <Segmented options={["allow", "deny"] as const} value={newEffect}
+          label={(v) => (v === "allow" ? t("rules.allow") : t("rules.deny"))} onpick={(v) => (newEffect = v)} />
+        <input class="inp mono" placeholder={t("rules.placeholder")} spellcheck="false" maxlength="300" bind:value={newRule} />
+        <button class="btn small" type="submit" disabled={!newRule.trim()}>{t("rules.add")}</button>
+      </form>
+    </div>
+  {:else if group.id === "search"}
+    <div class="rows">
+      <div class="srow">
+        <div class="tx"><b>{t("settings.search.now")}</b></div>
+        <span class="tag" class:ac={settings?.search_key_set}>{settings?.search_key_set ? t("search.brave") : t("search.free")}</span>
+      </div>
+      <div class="addrow">
+        {#if settings?.search_key_set}
+          <span class="grow"></span>
+          <button class="btn small danger" onclick={() => run(() => setSearchKey(""))}>{t("search.key.remove")}</button>
+        {:else}
+          <form class="grow inline" onsubmit={saveKey}>
+            <input class="inp mono" type="password" autocomplete="off" placeholder={t("search.key.placeholder")} bind:value={key} />
+            <button class="btn small" type="submit" disabled={!key.trim()}>{t("search.key.save")}</button>
+          </form>
+        {/if}
+      </div>
+    </div>
+  {:else if group.id === "mcp"}
+    <div class="rows">
+      {#each servers as server (server.name)}
+        {@const state = server.enabled ? (server.run?.state ?? "starting") : "off"}
+        <div class="server">
+          <div class="sh">
+            <i class="dot {state}" aria-hidden="true"></i>
+            <b>{server.name}</b>
+            <code title={server.command.join(" ")}>{server.command.join(" ")}</code>
+            <span class="tag {state === 'ready' ? 'ok' : state === 'error' ? 'no' : state === 'starting' ? 'ac' : ''}">{tx(`mcp.state.${state}`)}</span>
+            <Switch on={server.enabled} label={server.enabled ? t("mcp.disable") : t("mcp.enable")}
+              onchange={(on) => run(() => setMcpEnabled(server.name, on))} />
+            {#if state === "error"}
+              <button class="icon-btn" title={t("mcp.restart")} aria-label={t("mcp.restart")}
+                onclick={() => run(() => restartMcpServer(server.name))}><RotateCcw size={14} /></button>
+            {/if}
+            <button class="icon-btn" title={t("mcp.remove")} aria-label={t("mcp.remove")}
+              onclick={() => run(() => removeMcpServer(server.name))}><Trash2 size={14} /></button>
+          </div>
+          {#if state === "ready" && server.run}
+            <div class="sl">
+              {tf("mcp.tools", { count: String(server.run.tools.length) })}
+              {#if server.run.offered < server.run.tools.length}
+                · {tf("mcp.offered", { offered: String(server.run.offered), count: String(server.run.tools.length) })}
+              {/if}
+              {#if server.env_keys.length}· {tf("mcp.env.kept", { keys: server.env_keys.join(", ") })}{/if}
+            </div>
+          {/if}
+          {#if state === "error" && server.run?.error_code}
+            <div class="sl">
+              {tf(`refusal.${server.run.error_code}`, { program: server.command[0] ?? "", code: String(server.run.exit_code ?? "—") })}
+            </div>
+            {#if server.run.error}<pre>{server.run.error}</pre>{/if}
+          {/if}
+          {#if server.allowed.length}
+            <div class="sl">
+              {t("mcp.allowed")}
+              {#each server.allowed as tool (tool)}
+                <button class="chipx" title={t("mcp.forget")} onclick={() => run(() => forgetMcpTool(server.name, tool))}>{tool} <X size={11} /></button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <p class="none">{t("mcp.empty")}</p>
+      {/each}
+      <form class="server add" onsubmit={addServer}>
+        <div class="pair">
+          <input class="inp" placeholder={t("mcp.name")} spellcheck="false" maxlength="32" bind:value={mcpName} />
+          <input class="inp mono" placeholder={t("mcp.command")} spellcheck="false" bind:value={mcpCommand} />
+        </div>
+        <textarea class="inp mono" rows="2" placeholder={t("mcp.env")} spellcheck="false" bind:value={mcpEnv}></textarea>
+        <div class="end">
+          <button class="btn small primary" type="submit" disabled={!mcpName.trim() || !mcpCommand.trim()}>{t("mcp.add")}</button>
+        </div>
+      </form>
+    </div>
+  {:else if group.id === "instructions"}
+    <div class="rows">
+      <div class="srow block">
+        <textarea class="plain" rows="6" maxlength={INSTRUCTIONS_LENGTH} placeholder={t("settings.instructions.placeholder")}
+          value={rulesText} oninput={(e) => (rules = e.currentTarget.value)}></textarea>
+      </div>
+      <div class="addrow">
+        <span class="grow faint count">{rulesText.length} / {INSTRUCTIONS_LENGTH}</span>
+        <button class="btn small primary" disabled={rules === null || rules.trim() === (settings?.instructions ?? "")}
+          onclick={saveRules}>{t("settings.instructions.save")}</button>
+      </div>
+    </div>
+  {:else if group.id === "hardware" && runtime}
+    <div class="rows">
+      <table class="tbl">
+        <tbody>
+          <tr><td>{t("settings.hw.cpu")}</td><td>{runtime.hardware.cpu}</td></tr>
+          <tr><td>{t("settings.hw.ram")}</td><td>{memory(runtime.hardware.ram_bytes)}</td></tr>
+          {#each runtime.hardware.gpus as gpu (gpu)}
+            <tr><td>{t("settings.hw.gpu")}</td><td>{gpu}</td></tr>
+          {:else}
+            <tr><td>{t("settings.hw.gpu")}</td><td class="faint">{t("settings.hardware.none")}</td></tr>
+          {/each}
+          {#if runtime.disk_free_bytes != null}
+            <tr><td>{t("settings.hw.disk")}</td><td>{tf("settings.hw.free", { n: bytes(runtime.disk_free_bytes) })}</td></tr>
+          {/if}
+        </tbody>
+      </table>
+    </div>
+  {:else if group.id === "engine" && runtime}
+    <div class="rows">
+      {#if model}
+        <table class="tbl">
+          <tbody>
+            <tr><td>llama.cpp</td><td>{model.backend ?? "CPU"}</td></tr>
+            <tr><td>{t("settings.engine.placement")}</td><td>{placement}</td></tr>
+            <tr><td>{t("setup.context")}</td><td>{tokens(model.context)}</td></tr>
+            <tr>
+              <td>{t("settings.engine.speed")}</td>
+              <td>
+                {tf("settings.engine.tps", { tps: speed(model.est_decode_tps_empty ?? model.est_decode_tps) })}
+                <span class="faint">· {runtime.calibrated ? t("settings.engine.measured") : t("settings.engine.estimated")}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      {:else}
+        <p class="none">{t("settings.engine.none")}</p>
+      {/if}
+    </div>
+  {/if}
 {/snippet}
 
 <div class="settings">
-  <nav>
-    <button class="back" onclick={onBack}><ArrowLeft size={14} /> {t("settings.back")}</button>
+  <nav class="side">
+    <button class="back" onclick={onBack}><ArrowLeft size={15} /> {t("settings.back")}</button>
     <label class="search">
+      <Search size={14} />
       <input bind:this={search} bind:value={query} placeholder={t("settings.search")} spellcheck="false" />
       <kbd>/</kbd>
     </label>
-    {#each sections as section (section.id)}
-      <button class="go" class:on={current === section.id} onclick={() => go(section.id)}>
-        {tx(`settings.sec.${section.id}`)}
-        {#if section.rows.some((r) => r.changed)}<i aria-hidden="true"></i>{/if}
-      </button>
-    {/each}
-    <div class="foot">{t("settings.changed")}: {changed}</div>
+    <div class="nav" bind:this={nav}>
+      <div class="hl" bind:this={hl}></div>
+      {#each sections as s (s.id)}
+        <button class="item" data-s={s.id} aria-current={!q && current === s.id} onclick={() => open(s.id)}>
+          <span class="sicon" style:background={s.color}><s.icon size={13} strokeWidth={2.2} /></span>
+          <span class="lb">{tx(`settings.sec.${s.id}`)}</span>
+        </button>
+      {/each}
+    </div>
   </nav>
 
-  <div class="page" bind:this={page} onscroll={spy}>
-    {#each shown as section (section.id)}
-      <section data-id={section.id}>
-        <h2>{tx(`settings.sec.${section.id}`)}</h2>
-        <p>{tx(`settings.sec.${section.id}.intro`)}</p>
-        <div class="rows">
-          {#each section.rows as row (row.id)}
-            <div class="row">
-              <div class="l">
-                <div class="n">
-                  {tx(`settings.${row.id}.name`)}
-                  {#if row.changed}<span class="chg" title={t("settings.changed")}></span>{/if}
-                </div>
-                {#if tx(`settings.${row.id}.desc`) !== `settings.${row.id}.desc`}
-                  <div class="d">{tx(`settings.${row.id}.desc`)}</div>
-                {/if}
-                {#if row.id === "speed" || row.id === "model"}<div class="tag">{t("settings.restart.tag")}</div>{/if}
-              </div>
-
-              <div class="c">
-                {#if row.id === "model"}
-                  <div class="value">
-                    <strong>{runtime?.model?.model_name ?? chosen?.name ?? t("settings.model.none")}</strong>
-                    {#if runtime?.model}<span>{runtime.model.quant} · {runtime.model.placement.toUpperCase()}</span>{/if}
-                    <button class="btn small" onclick={onChangeModel}>{t("settings.model.change")}</button>
-                  </div>
-                  {#if recommended}
-                    <span class="auto">{t("settings.model.recommended")} <b>{recommended.name}</b></span>
-                  {/if}
-                {:else if row.id === "speed"}
-                  {@render seg(SPEEDS, settings?.speed, (v) => tx(`settings.speed.${v}`), (v) => run(() => setSpeed(v as Speed)))}
-                  <span class="auto">
-                    {t("settings.default")}: <b>{t("settings.speed.balanced")}</b>
-                    {#if runtime?.speed}· {t("settings.speed.running")} <b>{tx(`settings.speed.${runtime.speed}`)}</b>{/if}
-                  </span>
-                {:else if row.id === "thinking"}
-                  <Switch on={settings?.thinking ?? false} label={t("settings.thinking.name")} onchange={(on) => run(() => setThinking(on))} />
-                {:else if row.id === "folders"}
-                  <div class="list">
-                    {#each folders as folder (folder.path)}
-                      <div class="folder" title={folder.path}>
-                        <Folder size={14} />
-                        <span class="name">{folderName(folder.path)}</span>
-                        <span class="path"><span dir="ltr">{folder.path}</span></span>
-                        <button
-                          class="access"
-                          class:auto={folder.access === "auto"}
-                          title={t("ws.toggle")}
-                          onclick={() =>
-                            saveFolders(folders.map((f) =>
-                              f.path === folder.path ? { ...f, access: f.access === "read" ? "auto" : "read" } : f))}
-                        >
-                          {folder.access === "auto" ? t("ws.auto") : t("ws.read")}
-                        </button>
-                        <button class="icon-btn" title={t("ws.remove")}
-                          onclick={() => saveFolders(folders.filter((f) => f.path !== folder.path))}><X size={13} /></button>
+  <div class="pane" bind:this={pane}>
+    {#key q ? "?" : current}
+      <div class="inner">
+        {#each shown as s (s.id)}
+          {#if q}
+            <h3>{tx(`settings.sec.${s.id}`)}</h3>
+          {:else}
+            <h2>{tx(`settings.sec.${s.id}`)}</h2>
+            <p class="intro">{tx(`settings.sec.${s.id}.intro`)}</p>
+          {/if}
+          {#each s.groups as group (group.id)}
+            <div class="group">
+              {#if group.rows}
+                <div class="rows">
+                  {#each group.rows as row (row.id)}
+                    <div class="srow" class:wide={row.id === "theme"}>
+                      <div class="tx">
+                        <b>{tx(`settings.${row.id}.name`)}{@render changedChip(row)}</b>
+                        <span class="d">{@render description(row)}</span>
                       </div>
-                    {:else}
-                      <p class="none">{t("ws.empty")}</p>
-                    {/each}
-                  </div>
-                  {#if app.canPickFolder}
-                    <button class="btn small" onclick={addFolder}><FolderPlus size={14} /> {t("ws.add")}</button>
-                  {:else}
-                    <form class="key" onsubmit={addTyped}>
-                      <input placeholder="~/projects/shop" spellcheck="false" bind:value={typed} />
-                      <button class="btn small" type="submit" disabled={!typed.trim()}><FolderPlus size={14} /> {t("ws.add")}</button>
-                    </form>
-                  {/if}
-                {:else if row.id === "commands"}
-                  <div class="list">
-                    {#each commandRules as rule (`${rule.folder}\n${rule.pattern}`)}
-                      <div class="folder" title={rule.folder || t("rules.everywhere")}>
-                        <button
-                          class="access"
-                          class:auto={rule.effect === "allow"}
-                          class:deny={rule.effect === "deny"}
-                          title={t("rules.toggle")}
-                          onclick={() => run(() => addCommandRule({ ...rule, effect: rule.effect === "allow" ? "deny" : "allow" }))}
-                        >
-                          {rule.effect === "allow" ? t("rules.allow") : t("rules.deny")}
-                        </button>
-                        <code class="name">{rule.pattern}</code>
-                        <span class="path"><span dir="ltr">{rule.folder || t("rules.everywhere")}</span></span>
-                        <button class="icon-btn" title={t("rules.remove")}
-                          onclick={() => run(() => removeCommandRule(rule))}><X size={13} /></button>
-                      </div>
-                    {:else}
-                      <p class="none">{t("rules.empty")}</p>
-                    {/each}
-                  </div>
-                  <form class="key rule-form" onsubmit={addRule}>
-                    <input placeholder={t("rules.placeholder")} spellcheck="false" maxlength="300" bind:value={newRule} />
-                    {@render seg(["allow", "deny"], newEffect, (v) => (v === "allow" ? t("rules.allow") : t("rules.deny")),
-                      (v) => (newEffect = v as CommandRule["effect"]))}
-                    <button class="btn small" type="submit" disabled={!newRule.trim()}>{t("rules.add")}</button>
-                  </form>
-                {:else if row.id === "instructions"}
-                  <div class="rules">
-                    <textarea
-                      rows="4"
-                      maxlength={INSTRUCTIONS_LENGTH}
-                      placeholder={t("settings.instructions.placeholder")}
-                      value={rulesText}
-                      oninput={(e) => (rules = e.currentTarget.value)}
-                    ></textarea>
-                    <div class="rules-foot">
-                      <span class="auto">{rulesText.length} / {INSTRUCTIONS_LENGTH}</span>
-                      <button class="btn small" disabled={rules === null || rules.trim() === (settings?.instructions ?? "")}
-                        onclick={saveRules}>{t("settings.instructions.save")}</button>
+                      <div class="ctl">{@render control(row)}</div>
                     </div>
-                  </div>
-                {:else if row.id === "search"}
-                  <span class="auto">
-                    {t("settings.search.now")}
-                    <b>{settings?.search_key_set ? t("search.brave") : t("search.free")}</b>
-                  </span>
-                  {#if settings?.search_key_set}
-                    <button class="btn small" onclick={() => run(() => setSearchKey(""))}>{t("search.key.remove")}</button>
-                  {:else}
-                    <form class="key" onsubmit={saveKey}>
-                      <input type="password" autocomplete="off" placeholder={t("search.key.placeholder")} bind:value={key} />
-                      <button class="btn small" type="submit" disabled={!key.trim()}>{t("search.key.save")}</button>
-                    </form>
-                    <span class="auto">{t("search.key.hint")}</span>
-                  {/if}
-                {:else if row.id === "mcp"}
-                  <div class="list">
-                    {#each servers as server (server.name)}
-                      {@const state = server.enabled ? (server.run?.state ?? "starting") : "off"}
-                      <div class="server">
-                        <div class="server-head">
-                          <i class="dot {state}" aria-hidden="true"></i>
-                          <span class="name">{server.name}</span>
-                          <span class="path"><span dir="ltr">{server.command.join(" ")}</span></span>
-                          <button class="access" class:auto={state === "ready"} class:deny={state === "error"}
-                            title={server.enabled ? t("mcp.disable") : t("mcp.enable")}
-                            onclick={() => run(() => setMcpEnabled(server.name, !server.enabled))}>
-                            {tx(`mcp.state.${state}`)}
-                          </button>
-                          {#if state === "error"}
-                            <button class="icon-btn" title={t("mcp.restart")} onclick={() => run(() => restartMcpServer(server.name))}><RotateCcw size={13} /></button>
-                          {/if}
-                          <button class="icon-btn" title={t("mcp.remove")} onclick={() => run(() => removeMcpServer(server.name))}><X size={13} /></button>
-                        </div>
-                        {#if state === "ready" && server.run}
-                          <div class="server-line">
-                            {tf("mcp.tools", { count: String(server.run.tools.length) })}
-                            {#if server.run.offered < server.run.tools.length}
-                              · {tf("mcp.offered", { offered: String(server.run.offered), count: String(server.run.tools.length) })}
-                            {/if}
-                            {#if server.env_keys.length}· {tf("mcp.env.kept", { keys: server.env_keys.join(", ") })}{/if}
-                          </div>
-                        {/if}
-                        {#if state === "error" && server.run?.error_code}
-                          <div class="server-line">
-                            {tf(`refusal.${server.run.error_code}`, { program: server.command[0] ?? "", code: String(server.run.exit_code ?? "—") })}
-                          </div>
-                          {#if server.run.error}<pre class="server-error">{server.run.error}</pre>{/if}
-                        {/if}
-                        {#if server.allowed.length}
-                          <div class="server-line">
-                            {t("mcp.allowed")}
-                            {#each server.allowed as tool (tool)}
-                              <button class="chip" title={t("mcp.forget")} onclick={() => run(() => forgetMcpTool(server.name, tool))}>{tool} <X size={11} /></button>
-                            {/each}
-                          </div>
-                        {/if}
-                      </div>
-                    {:else}
-                      <p class="none">{t("mcp.empty")}</p>
-                    {/each}
-                  </div>
-                  <form class="key rule-form" onsubmit={addServer}>
-                    <input placeholder={t("mcp.name")} spellcheck="false" maxlength="32" bind:value={mcpName} />
-                    <input placeholder={t("mcp.command")} spellcheck="false" bind:value={mcpCommand} />
-                    <textarea class="env" rows="2" placeholder={t("mcp.env")} spellcheck="false" bind:value={mcpEnv}></textarea>
-                    <button class="btn small" type="submit" disabled={!mcpName.trim() || !mcpCommand.trim()}>{t("mcp.add")}</button>
-                  </form>
-                {:else if row.id === "theme"}
-                  {@render seg(THEMES, look.theme, (v) => tx(`settings.theme.${v}`), (v) => setLook("theme", v as Theme))}
-                {:else if row.id === "accent"}
-                  <div class="swatches" role="radiogroup">
-                    {#each ACCENTS as accent (accent)}
-                      <button
-                        role="radio"
-                        aria-checked={look.accent === accent}
-                        aria-label={tx(`settings.accent.${accent}`)}
-                        class:on={look.accent === accent}
-                        title={tx(`settings.accent.${accent}`)}
-                        data-swatch={accent}
-                        onclick={() => setLook("accent", accent as Accent)}
-                      ><i></i></button>
-                    {/each}
-                  </div>
-                  <span class="auto">{tx(`settings.accent.${look.accent}`)}</span>
-                {:else if row.id === "density"}
-                  {@render seg(DENSITIES, look.density, (v) => tx(`settings.density.${v}`), (v) => setLook("density", v as Density))}
-                {:else if row.id === "size"}
-                  {@render seg(SIZES.map(String), String(look.size), String, (v) => setLook("size", Number(v)))}
-                  <span class="auto">{t("settings.default")}: <b>{DEFAULT_LOOK.size}</b></span>
-                {:else if row.id === "language"}
-                  {@render seg(LANGUAGES, look.language, (v) => tx(`settings.language.${v}`), (v) => setLanguage(v as Language))}
-                {:else if row.id === "motion"}
-                  <Switch on={look.reduce_motion} label={t("settings.motion.name")} onchange={(on) => setLook("reduce_motion", on)} />
-                {:else if row.id === "hardware" && runtime}
-                  <div class="list">
-                    <div class="hw"><span>{runtime.hardware.cpu}</span><span>{memory(runtime.hardware.ram_bytes)}</span></div>
-                    {#each runtime.hardware.gpus as gpu (gpu)}
-                      <div class="hw"><span>{gpu}</span></div>
-                    {:else}
-                      <div class="hw"><span class="none">{t("settings.hardware.none")}</span></div>
-                    {/each}
-                  </div>
+                  {/each}
+                </div>
+              {:else}
+                <h5>{tx(`settings.${group.id}.name`)}</h5>
+                {@render card(group)}
+                {#if named(`settings.${group.id}.desc`) && group.id !== "hardware"}
+                  <p class="note">{named(`settings.${group.id}.desc`)}</p>
                 {/if}
-              </div>
+                {#if group.id === "search" && !settings?.search_key_set}<p class="note">{t("search.key.hint")}</p>{/if}
+              {/if}
             </div>
           {/each}
-        </div>
-      </section>
-    {:else}
-      <p class="nothing">{t("settings.nothing")}</p>
-    {/each}
+        {:else}
+          <div class="empty"><b>{t("settings.nothing")}</b>{t("settings.nothing.hint")}</div>
+        {/each}
+      </div>
+    {/key}
   </div>
 
   {#if showBar}
-    <div class="bar" role="status">
-      <span class="t"><b>↻</b> {t("settings.restart.bar")}</span>
-      {#if busy}<span class="busy">{t("settings.restart.busy")}</span>{/if}
-      <button class="later" onclick={() => (laterFor = settings?.speed ?? null)}>{t("settings.restart.later")}</button>
-      <button class="btn primary" disabled={busy} onclick={() => run(restartModel)}>{t("settings.restart.now")}</button>
+    <div class="restartbar" role="status">
+      <span class="grow">
+        {t("settings.restart.bar")}
+        {#if busy}<span class="faint">{t("settings.restart.busy")}</span>{/if}
+      </span>
+      <button class="btn small" onclick={() => (laterFor = settings?.speed ?? null)}>{t("settings.restart.later")}</button>
+      <button class="btn small primary" disabled={busy} onclick={() => run(restartModel)}>{t("settings.restart.now")}</button>
     </div>
   {/if}
 </div>
 
 <style>
   .settings {
+    position: relative;
     display: grid;
-    grid-template-columns: 250px 1fr;
+    grid-template-columns: var(--sidebar) minmax(0, 1fr);
     height: 100%;
     min-height: 0;
-    position: relative;
   }
 
-  nav {
+  /* ---------- the sections ---------- */
+
+  .side {
     display: flex;
     flex-direction: column;
     min-height: 0;
-    padding: 0 0 16px;
-    background: var(--panel);
-    border-right: 1px solid var(--rule);
+    padding: 12px 10px 10px;
+    background: var(--side);
+    border-right: 1px solid var(--separator);
   }
 
   .back {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 14px 20px 13px;
-    border-bottom: 1px solid var(--rule);
-    color: var(--dim);
-    text-align: left;
-    transition: color var(--t-fast) var(--ease);
+    gap: 6px;
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    margin-bottom: 8px;
+    border-radius: var(--r-s);
+    color: var(--secondary);
+    transition:
+      background-color var(--t-fast),
+      color var(--t-fast);
   }
 
   .back:hover {
-    color: var(--bright);
+    background: var(--hover);
+    color: var(--label);
   }
 
   .search {
-    margin: 14px 16px;
-    border: 1px solid var(--rule-2);
     display: flex;
     align-items: center;
-    padding: 6px 10px;
-    gap: 8px;
-    transition: border-color var(--t-fast) var(--ease);
+    gap: 7px;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: var(--r-s);
+    background: var(--fill);
+    color: var(--tertiary);
+    cursor: text;
+    transition: box-shadow var(--t);
   }
 
   .search:focus-within {
-    border-color: var(--acid);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
 
   .search input {
@@ -525,371 +667,566 @@
     border: 0;
     outline: none;
     background: none;
-  }
-
-  .search input::placeholder {
-    color: var(--faint);
+    color: var(--label);
   }
 
   kbd {
-    font: inherit;
-    color: var(--faint);
+    font-size: 11px;
+    color: var(--tertiary);
   }
 
-  .go {
+  .nav {
+    position: relative;
+    flex: 1;
+    margin-top: 14px;
+    overflow: auto;
+  }
+
+  .hl {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 30px;
+    border-radius: var(--r-s);
+    background: var(--selected);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      transform var(--t-slow) var(--ease),
+      height var(--t-slow) var(--ease),
+      opacity var(--t);
+  }
+
+  .item {
+    position: relative;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: calc(7px * var(--dense)) 20px;
-    color: var(--dim);
+    gap: 9px;
+    width: 100%;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: var(--r-s);
     text-align: left;
-    box-shadow: inset 0 0 0 transparent;
-    transition:
-      color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease),
-      box-shadow var(--t) var(--ease);
+    transition: background-color var(--t-fast);
   }
 
-  .go:hover {
-    color: var(--text);
+  .item:hover {
     background: var(--hover);
   }
 
-  .go.on {
-    color: var(--bright);
-    box-shadow: inset 2px 0 0 var(--acid);
+  .item[aria-current="true"] {
+    font-weight: 550;
   }
 
-  .go i,
-  .chg {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    background: var(--acid);
-  }
-
-  .foot {
-    margin-top: auto;
-    padding: 14px 20px 0;
-    border-top: 1px solid var(--rule);
-    color: var(--faint);
-    font-size: 11.5px;
-  }
-
-  .page {
-    overflow-y: auto;
-    min-height: 0;
-    padding: 8px 40px 96px;
-  }
-
-  section {
-    max-width: 900px;
-    padding-top: 26px;
-  }
-
-  h2 {
-    margin: 0;
-    font: 300 22px/1.2 var(--font);
-    color: var(--bright);
-  }
-
-  section > p {
-    margin: 6px 0 0;
-    max-width: 640px;
-    color: var(--dim);
-    font: 13px/1.5 var(--font);
-  }
-
-  .rows {
-    margin-top: 14px;
-    border-top: 1px solid var(--rule);
-  }
-
-  .row {
+  .sicon {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 380px);
-    gap: 28px;
-    padding: calc(16px * var(--dense)) 0;
-    border-bottom: 1px solid var(--rule);
-    align-items: start;
-  }
-
-  .n {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--bright);
-    font: 500 13.5px/1.4 var(--font);
-  }
-
-  .d {
-    margin-top: 3px;
-    color: var(--dim);
-    font: 12.5px/1.5 var(--font);
-  }
-
-  .tag {
-    margin-top: 6px;
-    font-size: 11px;
-    color: var(--acid-text);
-  }
-
-  .c {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .auto {
-    font-size: 11.5px;
-    color: var(--faint);
-  }
-
-  .auto b {
-    color: var(--dim);
-    font-weight: 400;
-  }
-
-  .value {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-  }
-
-  .value strong {
-    font-weight: 500;
-    color: var(--bright);
-  }
-
-  .value span {
-    color: var(--faint);
-    font-size: 11.5px;
-  }
-
-
-
-
-
-
-  .list {
-    width: 100%;
-    border: 1px solid var(--rule-2);
-  }
-
-  .folder,
-  .hw {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--rule);
-    color: var(--dim);
-    min-width: 0;
-  }
-
-  .folder:last-child,
-  .hw:last-child {
-    border-bottom: 0;
-  }
-
-  .hw {
-    justify-content: space-between;
-  }
-
-  .hw span:first-child {
-    color: var(--text);
-  }
-
-  .name {
-    color: var(--text);
+    place-items: center;
     flex: none;
-    max-width: 40%;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    color: #fff;
+  }
+
+  .lb {
+    flex: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .path {
+  /* ---------- the open section ---------- */
+
+  .pane {
+    position: relative;
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .inner {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 28px 32px 96px;
+    animation: rise var(--t-slow) var(--ease) both;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  h3 {
+    margin: 26px 0 0;
+    font-size: 15px;
+    font-weight: 650;
+  }
+
+  h3:first-child {
+    margin-top: 0;
+  }
+
+  .intro {
+    margin: 4px 0 0;
+    color: var(--secondary);
+    line-height: 1.5;
+  }
+
+  .group {
+    margin-top: 22px;
+  }
+
+  h3 + .group {
+    margin-top: 10px;
+  }
+
+  h5 {
+    margin: 0;
+    padding: 0 4px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--secondary);
+  }
+
+  .note {
+    margin: 0;
+    padding: 6px 4px 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--tertiary);
+  }
+
+  .rows {
+    border-radius: var(--r-l);
+    background: var(--card);
+    border: 1px solid var(--separator);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+    overflow: hidden;
+  }
+
+  .srow {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 46px;
+    padding: calc(10px * var(--dense)) 14px;
+    border-top: 1px solid var(--separator);
+  }
+
+  .srow:first-child,
+  .rows > :first-child {
+    border-top: 0;
+  }
+
+  /* the theme previews take the row's width under its name */
+  .srow.wide {
+    flex-wrap: wrap;
+  }
+
+  .srow.wide .tx {
+    flex-basis: 100%;
+  }
+
+  .srow.block {
+    display: block;
+  }
+
+  .tx {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .tx b {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 500;
+  }
+
+  .tx .d {
+    display: block;
+    margin-top: 1px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--secondary);
+  }
+
+  .tx .d:empty {
+    display: none;
+  }
+
+  .ctl {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+  }
+
+  .value {
+    font-size: 12.5px;
+    color: var(--secondary);
+    white-space: nowrap;
+  }
+
+  .chg {
+    height: 18px;
+    padding: 0 7px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 10.5px;
+    font-weight: 600;
+    animation: fade var(--t) var(--ease-out) both;
+  }
+
+  .chg:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+
+  /* lists, fields and tables in a card */
+
+  .lrow,
+  .addrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: calc(8px * var(--dense)) 10px calc(8px * var(--dense)) 14px;
+    border-top: 1px solid var(--separator);
+    min-width: 0;
+  }
+
+  .lrow > :global(svg) {
+    flex: none;
+    color: var(--accent);
+  }
+
+  .addrow {
+    padding-right: 14px;
+  }
+
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lrow code.grow {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+  }
+
+  /* a long path loses its start, not its end (the folder's own name) */
+  .lrow code.path {
+    direction: rtl;
+    text-align: left;
+  }
+
+  .where {
+    max-width: 30%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: rtl;
+    font-size: 12px;
+    color: var(--tertiary);
+  }
+
+  .inline {
+    display: flex;
+    gap: 8px;
+  }
+
+  .addrow .inp,
+  .inline .inp {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+  }
+
+  .none {
+    margin: 0;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--secondary);
+  }
+
+  .count {
+    font-size: 12px;
+  }
+
+  .faint {
+    color: var(--tertiary);
+  }
+
+  .rulechip {
+    display: inline-block;
+    flex: none;
+    height: 22px;
+    line-height: 22px;
+    padding: 0 9px;
+    border-radius: 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+    transition: filter var(--t-fast);
+  }
+
+  .rulechip::first-letter {
+    text-transform: uppercase;
+  }
+
+  .rulechip:hover {
+    filter: brightness(0.95);
+  }
+
+  .rulechip.allow {
+    background: var(--green-soft);
+    color: var(--green);
+  }
+
+  .rulechip.deny {
+    background: var(--red-soft);
+    color: var(--red);
+  }
+
+  .tag.ac {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  textarea.plain {
+    display: block;
+    width: 100%;
+    min-height: 110px;
+    padding: 2px 0;
+    border: 0;
+    outline: none;
+    background: none;
+    resize: vertical;
+    line-height: 1.5;
+  }
+
+  .server {
+    padding: 12px 14px;
+    border-top: 1px solid var(--separator);
+  }
+
+  .sh {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .sh b {
+    font-weight: 600;
+  }
+
+  .sh code {
     flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    direction: rtl;
-    text-align: left;
-    color: var(--faint);
-    font-size: 11px;
+    font-size: 11.5px;
+    color: var(--tertiary);
   }
 
-  .access {
-    flex: none;
-    font-size: 11px;
-    padding: 1px 6px;
-    border: 1px solid var(--rule-2);
-    color: var(--dim);
-  }
-
-  .access.auto {
-    border-color: var(--acid);
-    color: var(--acid-text);
-  }
-
-  .access.deny {
-    border-color: color-mix(in srgb, var(--red) 55%, var(--rule-2));
-    color: var(--red);
-  }
-
-  .server {
-    display: grid;
-    gap: 4px;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--rule);
-  }
-
-  .server:last-child {
-    border-bottom: 0;
-  }
-
-  .server-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .server-line {
+  .sl {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    color: var(--faint);
-    font-size: 11.5px;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--secondary);
   }
 
-  .server-error {
-    margin: 0;
-    max-height: 120px;
+  .server pre {
+    margin: 8px 0 0;
+    max-height: 140px;
     overflow: auto;
-    white-space: pre-wrap;
-    font: 11px/1.5 var(--mono);
+    padding: 8px 10px;
+    border-radius: var(--r-s);
+    background: var(--red-soft);
     color: var(--red);
+    font: 11.5px/1.5 var(--mono);
+    white-space: pre-wrap;
   }
 
   .dot {
     flex: none;
-    width: 6px;
-    height: 6px;
-    background: var(--faint);
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--tertiary);
   }
 
   .dot.ready {
-    background: var(--acid);
+    background: var(--green);
   }
 
   .dot.starting {
-    background: var(--amber);
+    background: var(--orange);
   }
 
   .dot.error {
     background: var(--red);
   }
 
-  .chip {
+  .chipx {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 0 6px;
-    border: 1px solid var(--rule-2);
-    font: 11px var(--mono);
-    color: var(--dim);
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 11px;
+    background: var(--fill);
+    font: 11.5px var(--mono);
+    transition:
+      background-color var(--t-fast),
+      color var(--t-fast);
   }
 
-  .rule-form textarea.env {
-    flex: 1 1 100%;
-    min-width: 0;
-    border: 1px solid var(--rule-2);
-    background: none;
-    padding: 5px 10px;
-    outline: none;
-    resize: vertical;
-    font: 12px var(--mono);
+  .chipx:hover {
+    background: var(--red-soft);
+    color: var(--red);
   }
 
-  code.name {
-    font-family: var(--mono);
-    font-size: 12px;
-  }
-
-  .none {
-    margin: 0;
-    padding: 8px 10px;
-    color: var(--faint);
-    font: 12.5px/1.5 var(--font);
-  }
-
-  .hw .none {
-    padding: 0;
-  }
-
-  .key {
-    display: flex;
-    gap: 8px;
-    width: 100%;
-  }
-
-  .key input {
-    flex: 1;
-    min-width: 0;
-    border: 1px solid var(--rule-2);
-    background: none;
-    padding: 5px 10px;
-    outline: none;
-  }
-
-  .key input:focus {
-    border-color: var(--acid);
-  }
-
-  /* The pattern on its own line: beside the choice and the button it was squeezed to two letters. */
-  .rule-form {
-    flex-wrap: wrap;
-  }
-
-  .rule-form input {
-    flex: 1 1 100%;
-    font-family: var(--mono);
-  }
-
-  .rules {
+  .server.add {
     display: grid;
-    gap: 6px;
-    width: 100%;
+    gap: 8px;
   }
 
-  .rules textarea {
-    width: 100%;
-    min-height: 84px;
-    resize: vertical;
-    border: 1px solid var(--rule-2);
-    background: none;
-    padding: 7px 10px;
-    color: var(--bright);
-    font: inherit;
-    line-height: 1.5;
-    outline: none;
+  .pair {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    gap: 8px;
   }
 
-  .rules textarea:focus {
-    border-color: var(--acid);
-  }
-
-  .rules-foot {
+  .end {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
+  }
+
+  .tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  .tbl td {
+    padding: calc(8px * var(--dense)) 14px;
+    border-top: 1px solid var(--separator);
+    overflow-wrap: anywhere;
+  }
+
+  .tbl tr:first-child td {
+    border-top: 0;
+  }
+
+  .tbl td:first-child {
+    width: 36%;
+    color: var(--secondary);
+  }
+
+  /* the look's own controls */
+
+  .themes {
+    display: flex;
+    gap: 16px;
+  }
+
+  .theme {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--secondary);
+  }
+
+  .theme.on {
+    color: var(--label);
+    font-weight: 550;
+  }
+
+  .theme .nm {
+    display: block;
+  }
+
+  .theme .nm::first-letter {
+    text-transform: uppercase;
+  }
+
+  .pv {
+    position: relative;
+    display: block;
+    width: 84px;
+    height: 54px;
+    border-radius: 9px;
+    border: 1px solid var(--separator);
+    overflow: hidden;
+    transition: box-shadow var(--t) var(--ease-out);
+  }
+
+  .theme:hover .pv {
+    box-shadow: 0 0 0 3px var(--fill-2);
+  }
+
+  .theme.on .pv {
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+
+  /* a small window: its sidebar and three lines of text; "as the system" is cut across */
+  .half {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: 26px 1fr;
+  }
+
+  .system .half.dark {
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  }
+
+  .half .a {
+    background: #ececf0;
+  }
+
+  .half .b {
+    padding: 8px 6px;
+    background: #fff;
+  }
+
+  .half .b i {
+    display: block;
+    height: 5px;
+    margin-bottom: 5px;
+    border-radius: 3px;
+    background: #d9d9de;
+  }
+
+  .half .b i:nth-child(2) {
+    width: 70%;
+  }
+
+  .half .b i:nth-child(3) {
+    width: 50%;
+  }
+
+  .half.dark .a {
+    background: #151517;
+  }
+
+  .half.dark .b {
+    background: #232326;
+  }
+
+  .half.dark .b i {
+    background: #3a3a3e;
   }
 
   .swatches {
@@ -903,18 +1240,12 @@
     height: 22px;
     padding: 0;
     border-radius: 50%;
+    background: var(--sw);
     transition: transform var(--t) var(--ease);
   }
 
   .swatches button:hover {
     transform: scale(1.1);
-  }
-
-  .swatches i {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border-radius: 50%;
   }
 
   .swatches button.on::after {
@@ -937,42 +1268,77 @@
   :global(:root[data-theme="dark"]) [data-swatch="pink"] { --sw: #ff6fa8; }
   :global(:root[data-theme="dark"]) [data-swatch="graphite"] { --sw: #a1a1a6; }
 
-  .swatches i {
-    background: var(--sw);
-  }
-
-  .nothing {
-    padding-top: 30px;
-    color: var(--faint);
-  }
-
-  .bar {
-    position: absolute;
-    left: 250px;
-    right: 0;
-    bottom: 0;
+  .slider {
     display: flex;
     align-items: center;
-    gap: 18px;
-    padding: 12px 40px;
-    background: var(--panel);
-    border-top: 1px solid var(--acid);
-    animation: rise var(--t) var(--ease) both;
+    gap: 10px;
+    color: var(--secondary);
   }
 
-  .bar .t b {
-    color: var(--acid-text);
-    font-weight: 400;
+  .slider .small {
+    font-size: 11px;
   }
 
-  .busy {
-    color: var(--faint);
-    font-size: 11.5px;
+  .slider .big {
+    font-size: 16px;
   }
 
-  .later {
-    margin-left: auto;
-    color: var(--dim);
-    border-bottom: 1px solid var(--rule-2);
+  .slider input {
+    width: 140px;
+    accent-color: var(--accent);
+  }
+
+  .slider .px {
+    width: 40px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .empty {
+    margin: 60px 20px;
+    text-align: center;
+    color: var(--secondary);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .empty b {
+    display: block;
+    margin-bottom: 4px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--label);
+  }
+
+  /* ---------- the restart bar ---------- */
+
+  .restartbar {
+    position: absolute;
+    left: calc(var(--sidebar) + 50% - var(--sidebar) / 2);
+    bottom: 20px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: min(600px, calc(100% - var(--sidebar) - 48px));
+    padding: 10px 12px 10px 16px;
+    border-radius: var(--r-l);
+    background: var(--card);
+    border: 1px solid var(--separator);
+    box-shadow: var(--shadow-l);
+    transform: translateX(-50%);
+    animation: bar var(--t-slow) var(--ease) both;
+  }
+
+  .restartbar .faint {
+    display: block;
+    font-size: 12px;
+  }
+
+  @keyframes bar {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 10px);
+    }
   }
 </style>

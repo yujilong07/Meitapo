@@ -40,6 +40,9 @@ class Appearance(BaseModel):
     size: int = Field(default=13, ge=12, le=16)  # the interface text size in px; all scales with it
     language: Literal["system", "uk", "en"] = "system"
     reduce_motion: bool = False  # no animations; the system's own setting does the same
+    # The timeline of a task: each action with its output, file text or diff ("full"), or
+    # one row each, opened by a click ("brief"). A request for approval always shows all.
+    detail: Literal["full", "brief"] = "full"
 
     @field_validator("accent", mode="before")
     @classmethod

@@ -66,4 +66,9 @@
   button.on {
     color: var(--label);
   }
+
+  /* the words are kept lower case to fit in sentences; a control starts with a capital */
+  button::first-letter {
+    text-transform: uppercase;
+  }
 </style>

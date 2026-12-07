@@ -503,14 +503,15 @@ def test_the_appearance_is_kept_by_the_core_and_served_with_the_page(tmp_path: P
 
     with TestClient(app, base_url=ORIGIN) as client:
         assert served(client.get("/").text)["theme"] == "system"
-        look = {"theme": "dark", "accent": "teal", "density": "compact", "size": 16, "language": "en", "reduce_motion": True}
+        look = {"theme": "dark", "accent": "teal", "density": "compact", "size": 16, "language": "en",
+                "reduce_motion": True, "detail": "brief"}
         shown = client.patch("/api/settings", headers=headers, json={"appearance": look}).json()
         assert shown["appearance"] == look
         page = client.get("/")
         assert page.headers["Cache-Control"] == "no-store" and "script-src 'self'" in page.headers["Content-Security-Policy"]
         assert served(page.text) == look
         assert client.get("/index.html").text == page.text
-        for bad in ({"size": 40}, {"theme": "neon"}, {"accent": "neon"}):
+        for bad in ({"size": 40}, {"theme": "neon"}, {"accent": "neon"}, {"detail": "tiny"}):
             assert client.patch("/api/settings", headers=headers, json={"appearance": look | bad}).status_code == 422
     assert load_settings(tmp_path / "settings.json").appearance.accent == "teal"
     (tmp_path / "settings.json").write_text('{"speed": "fast"}')  # saved by a version without it
@@ -528,10 +529,11 @@ def test_a_look_saved_by_another_version_never_resets_the_settings(tmp_path: Pat
     for old, now in {"acid": "blue", "magenta": "pink", "amber": "blue", "white": "graphite"}.items():
         path.write_text(json.dumps({"appearance": {"accent": old}}))
         assert load_settings(path).appearance.accent == now
-    path.write_text(json.dumps(saved | {"appearance": {"accent": "neon", "size": 40, "theme": "dark", "glow": 1}}))
+    path.write_text(json.dumps(saved | {"appearance": {"accent": "neon", "size": 40, "theme": "dark", "detail": "x", "glow": 1}}))
     kept = load_settings(path)
     assert kept.speed is SpeedPreference.FAST and kept.command_rules[0].pattern == "npm test *"
     assert (kept.appearance.accent, kept.appearance.size, kept.appearance.theme) == ("blue", 13, "dark")
+    assert kept.appearance.detail == "full"
     path.write_text(json.dumps(saved | {"appearance": "dark"}))
     assert load_settings(path).speed is SpeedPreference.FAST and load_settings(path).appearance.theme == "system"
 

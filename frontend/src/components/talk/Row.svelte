@@ -1,9 +1,13 @@
 <!-- One row of a timeline: an icon on the line, what was done, to what, and how it ended;
      under it, the details (output, file text, a diff, the buttons of a request).
      tone: "" done · run (now) · wait (asks the user) · bad (failed or refused) ·
-     app (Meitapo's own step) · warn (Meitapo stepped in). -->
+     app (Meitapo's own step) · warn (Meitapo stepped in).
+     With the brief view (Settings → Appearance) a row is one line and a click opens its
+     details; a request for approval always shows them. -->
 <script lang="ts">
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import type { Component, Snippet } from "svelte";
+  import { look } from "../../lib/appearance.svelte";
 
   let {
     tone = "",
@@ -22,17 +26,30 @@
     tail?: Snippet; // the result, when it needs more than words (+12 −3)
     children?: Snippet;
   } = $props();
+
+  let open = $state(false);
+  const folds = $derived(look.detail === "brief" && tone !== "wait" && !!children);
 </script>
+
+{#snippet line()}
+  <b>{verb}</b>
+  {#if target}<code title={target}>{target}</code>{/if}
+  {#if result || tail}<span class="ar">{result}{@render tail?.()}</span>{/if}
+{/snippet}
 
 <div class="act {tone}">
   <span class="ico">{#if tone === "run"}<span class="spinner"></span>{:else}<Icon size={12} strokeWidth={2.2} />{/if}</span>
   <div class="ab">
-    <div class="al">
-      <b>{verb}</b>
-      {#if target}<code title={target}>{target}</code>{/if}
-      {#if result || tail}<span class="ar">{result}{@render tail?.()}</span>{/if}
-    </div>
-    {@render children?.()}
+    {#if folds}
+      <button class="al fold" class:open aria-expanded={open} onclick={() => (open = !open)}>
+        {@render line()}
+        <span class="chev"><ChevronRight size={13} /></span>
+      </button>
+      {#if open}<div class="more">{@render children?.()}</div>{/if}
+    {:else}
+      <div class="al">{@render line()}</div>
+      {@render children?.()}
+    {/if}
   </div>
 </div>
 
@@ -109,6 +126,41 @@
     min-height: 22px;
     min-width: 0;
     font-size: 13px;
+  }
+
+  /* the hover reaches past the text; the line keeps its place */
+  .fold {
+    width: calc(100% + 12px);
+    margin: -1px -6px;
+    padding: 1px 6px;
+    border-radius: var(--r-s);
+    text-align: left;
+    transition: background-color var(--t-fast);
+  }
+
+  .fold:hover {
+    background: var(--hover);
+  }
+
+  .chev {
+    display: flex;
+    flex: none;
+    margin-left: auto;
+    color: var(--tertiary);
+    transition: transform var(--t) var(--ease);
+  }
+
+  .fold.open .chev {
+    transform: rotate(90deg);
+  }
+
+  /* at the right edge; after a result, right behind it */
+  .fold .ar + .chev {
+    margin-left: 0;
+  }
+
+  .more {
+    animation: rise var(--t) var(--ease) both;
   }
 
   .al b {

@@ -9,6 +9,7 @@ export type Theme = "system" | "dark" | "light";
 export type Accent = "blue" | "teal" | "purple" | "pink" | "graphite";
 export type Density = "normal" | "compact";
 export type Language = "system" | "uk" | "en";
+export type Detail = "full" | "brief";
 
 export interface Appearance {
   theme: Theme;
@@ -17,6 +18,7 @@ export interface Appearance {
   size: number; // the interface text size in px; everything scales with it
   language: Language;
   reduce_motion: boolean; // no animations; the system's own setting does the same
+  detail: Detail; // the timeline: each action with its details, or one row each (opened by a click)
 }
 
 export const ACCENTS: Accent[] = ["blue", "teal", "purple", "pink", "graphite"];
@@ -30,6 +32,7 @@ export const DEFAULT_LOOK: Appearance = {
   size: BASE_SIZE,
   language: "system",
   reduce_motion: false,
+  detail: "full",
 };
 
 function pick<T>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -51,6 +54,7 @@ function loadAppearance(): Appearance {
     size: pick(saved.size, SIZES, DEFAULT_LOOK.size),
     language: pick(saved.language, ["system", "uk", "en"] as const, DEFAULT_LOOK.language),
     reduce_motion: saved.reduce_motion === true,
+    detail: pick(saved.detail, ["full", "brief"] as const, DEFAULT_LOOK.detail),
   };
 }
 

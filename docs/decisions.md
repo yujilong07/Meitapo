@@ -908,8 +908,21 @@ hybrid and settings mockups.
   command ran, and sends a running command's output as it comes (every 0.25 s; not saved
   until it ends). `run_command` still ends when the output closes, as `communicate` did,
   so a server a command leaves running with the output open is stopped at the timeout.
-  Not yet: "only rows" (the brief view, stage 4), and an interrupted task cannot resume in
-  place: "ask to continue" sends a request in the same chat.
+  Not yet: an interrupted task cannot resume in place: "ask to continue" sends a request in
+  the same chat.
+- **Settings, first run and review in the same look** (`Settings.svelte`, `SetupScreen.svelte`,
+  `ReviewView.svelte`): the settings are a sidebar of sections (each with its coloured icon
+  and a highlight that slides to it) and the open section as rounded groups of rows; the
+  search looks through every section at once and shows what matches under each section's
+  name. A setting that differs from its default says "changed", and a click on it returns
+  the default. Instructions are a section of their own; System shows the hardware and the
+  engine (where the model runs, its context, its speed marked as measured or estimated).
+  The brief view is a setting of the look (`Appearance.detail`, "full" by default, kept by
+  the core like the rest): a row of the timeline is one line, a click opens its details,
+  and a request for approval always shows everything. First run takes the whole window
+  (the icon, a welcome, the hardware, the models that fit, a progress bar); changing the
+  model later is the same choice as a dialog. The review keeps its layout (decision 49) on
+  rounded cards, with soft severity tags and green/red diffs.
 
 Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
 complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).
