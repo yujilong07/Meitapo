@@ -94,10 +94,13 @@
   }
 
   // -- one model ----------------------------------------------------------------------
-  // The quantisation shown for each model: the user's pick, else the recommended one.
+  // The quantisation shown for each model: the user's pick, else one installed, else the recommended one.
   let picked = $state<Record<string, string>>({});
   const shown = (o: Offer): Fit | undefined =>
-    o.fits.find((f) => f.quant === picked[o.model_id]) ?? o.fits.find((f) => f.recommended) ?? o.fits[0];
+    o.fits.find((f) => f.quant === picked[o.model_id]) ??
+    o.fits.find((f) => f.installed) ??
+    o.fits.find((f) => f.recommended) ??
+    o.fits[0];
   const loading = (o: Offer, f: Fit): Loading | undefined =>
     app.downloads.find((d) => d.status === "running" && d.quant === f.quant && d.repo === o.repo);
   const inUse = (o: Offer, f: Fit) => running?.model_id === o.model_id && running?.quant === f.quant;
@@ -169,10 +172,10 @@
     <header>
       <div class="title">
         <b>{o.name}</b>
-        <span class="faint">{params(o)}{#if o.repo} · {o.repo}{/if}</span>
+        <span class="faint">{[params(o), o.repo].filter(Boolean).join(" · ")}</span>
       </div>
       <span class="tags">
-        {#if f?.recommended && f.fits}<span class="tag ac">{t("setup.recommended")}</span>{/if}
+        {#if o.top}<span class="tag ac">{t("setup.recommended")}</span>{/if}
         {#if f?.installed}<span class="tag">{t("setup.installed")}</span>{/if}
         {#if o.source === "ollama"}<span class="tag">{t("store.source.ollama")}</span>{/if}
         {#if o.source === "local"}<span class="tag">{t("store.source.local")}</span>{/if}
@@ -196,7 +199,7 @@
             <span class="faint">{t("store.quant")}</span>
             <select value={f.quant} onchange={(e) => (picked[o.model_id] = (e.currentTarget as HTMLSelectElement).value)}>
               {#each o.fits as q (q.quant)}
-                <option value={q.quant}>{q.quant} · {bytes(q.size_bytes)}{q.fits ? "" : ` · ${t("store.quant.nofit")}`}</option>
+                <option value={q.quant}>{q.quant} · {bytes(q.size_bytes)}{q.recommended ? ` · ${t("store.quant.best")}` : q.fits ? "" : ` · ${t("store.quant.nofit")}`}</option>
               {/each}
             </select>
           </label>
@@ -302,7 +305,7 @@
               <button class="hit" aria-expanded={open === r.repo} onclick={() => show(r.repo)}>
                 <b>{r.repo}</b>
                 <span class="faint">
-                  {tf("store.downloads_n", { n: r.downloads.toLocaleString() })}{#if r.license} · {r.license}{/if}
+                  {[tf("store.downloads_n", { n: r.downloads.toLocaleString() }), r.license].filter(Boolean).join(" · ")}
                 </span>
               </button>
               {#if open === r.repo}
@@ -342,7 +345,7 @@
     flex-direction: column;
     gap: 14px;
     width: min(760px, 100%);
-    max-height: min(820px, 100%);
+    max-height: min(820px, calc(100vh - 48px));
     padding: 24px 26px 20px;
     border-radius: var(--r-xl);
     background: var(--card);

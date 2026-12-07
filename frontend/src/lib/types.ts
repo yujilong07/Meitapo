@@ -363,6 +363,7 @@ export interface Offer {
   context_max: number;
   source: string; // "catalog", "hf", "ollama", "local"
   fits: Fit[];
+  top?: boolean; // the planner's own pick for this computer
   in_use?: boolean; // installed list only
   managed?: boolean; // installed list only: Meitapo owns the files and deletes them
 }

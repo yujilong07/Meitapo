@@ -4,7 +4,8 @@ A model comes from the catalog (known models, judged without the network) or fro
 search of Hugging Face (any GGUF repo: its files are listed, and one file's header is
 read over HTTP ranges, so its architecture is known without downloading it). Every
 quantisation is judged by the planner (`assign`): whether it fits in the memory free
-now, where it runs, how long a context it gets and how fast it writes. One is
+now with a context long enough for the work (`Preferences.min_context`), where it runs,
+how long a context it gets and how fast it writes. One is
 recommended: the best quality that reaches the speed the user chose, else the fastest
 that fits.
 
@@ -25,7 +26,7 @@ from meitapo.catalog.spec import ModelSpec
 from meitapo.calibration import Calibration
 from meitapo.hardware import HardwareProfile
 from meitapo.models.hub import HF_URL, HubError, RemoteQuant, list_quants, remote_spec
-from meitapo.planner.planner import SPEED_TARGET_TPS, NoFeasiblePlan, Preferences, assign
+from meitapo.planner.planner import SPEED_TARGET_TPS, NoFeasiblePlan, Preferences, assign, plan
 
 SEARCH_LIMIT = 24
 # "owner/name": what Hugging Face allows in a repo id; anything else never reaches a URL.
@@ -74,6 +75,7 @@ class Offer(_Frozen):
     context_max: int
     source: str  # "catalog" or "hf"
     fits: tuple[Fit, ...]
+    top: bool = False  # the planner's own pick for this machine (catalog offers)
 
     @property
     def best(self) -> Fit | None:
@@ -182,14 +184,33 @@ def catalog_offers(
     calibration: Calibration | None = None,
     installed: set[tuple[str, str]] | None = None,
 ) -> list[Offer]:
-    """The catalog's main models for this machine: those that fit first, the strongest
-    first (the planner's score of the recommended quantisation), then the rest."""
-    offers = [offer(spec, profile, prefs, calibration, installed) for spec in catalog if "main" in spec.roles]
+    """The catalog's main models for this machine: the planner's pick first, then those
+    that reach the speed asked for, then those that fit but write slower, each group the
+    strongest first; the models that do not fit last, the smallest first."""
+    try:
+        chosen = plan(profile, catalog, prefs, calibration).main
+        pick: tuple[str, str] | None = (chosen.model_id, chosen.quant)
+    except NoFeasiblePlan:
+        pick = None
+    target = SPEED_TARGET_TPS[prefs.speed]
+    offers = []
+    for spec in catalog:
+        if "main" not in spec.roles:
+            continue
+        judged = offer(spec, profile, prefs, calibration, installed)
+        if pick is not None and pick[0] == spec.id:
+            # The planner's quantisation is the one shown (it weighed context and speed).
+            fits = tuple(f.model_copy(update={"recommended": f.quant == pick[1]}) for f in judged.fits)
+            judged = judged.model_copy(update={"top": True, "fits": fits})
+        offers.append(judged)
 
     def rank(o: Offer) -> tuple[int, float]:
         spec = catalog.get(o.model_id)
         best = o.best
-        return (0, -model_quant_quality(spec, best.quant) * spec.params_b) if best else (1, spec.params_b)
+        if best is None:
+            return (3, spec.params_b)
+        strength = -model_quant_quality(spec, best.quant) * spec.params_b
+        return (0 if o.top else 1 if best.est_decode_tps >= target else 2, strength)
 
     return sorted(offers, key=rank)
 
@@ -206,6 +227,8 @@ def _fit(
     quality = model_quant_quality(spec, quant)
     try:
         a = assign(profile, catalog, spec.id, quant, prefs, calibration)
+        if a.context < min(prefs.min_context, spec.context_max):
+            raise NoFeasiblePlan("too short a context for the work")  # it runs, but not a task
     except NoFeasiblePlan:
         needed = size + kv_cache_bytes(spec, "q8_0", prefs.min_context) + compute_overhead_bytes(spec, quant)
         return Fit(quant=quant, size_bytes=size, fits=False, needed_bytes=needed, quality=quality)

@@ -103,3 +103,16 @@ def test_a_bigger_machine_fits_more():
     small = sum(o.best is not None for o in catalog_offers(catalog, load_profile("sbc_arm_2gb"), Preferences()))
     big = sum(o.best is not None for o in catalog_offers(catalog, load_profile("server_2x_rtx3090_128gb"), Preferences()))
     assert small < big
+
+
+@pytest.mark.parametrize("profile", ["laptop_rtx4060_intel_16gb", "laptop_cpu_only_8gb", "workstation_rtx4090_64gb"])
+def test_one_model_is_recommended_and_every_fit_holds_a_working_context(profile: str):
+    """Seen in the store on an RTX 4060: Qwen3 14B "recommended" with a 2K context, and
+    nearly every card marked recommended."""
+    prefs = Preferences()
+    offers = catalog_offers(Catalog.load_default(), load_profile(profile), prefs)
+    tops = [o for o in offers if o.top]
+    assert len(tops) == 1 and offers[0] is tops[0]
+    assert all(f.context >= prefs.min_context for o in offers for f in o.fits if f.fits)
+    fast = [o.best.est_decode_tps >= 8 for o in offers[1:] if o.best is not None]
+    assert fast == sorted(fast, reverse=True)  # fast enough before slower
