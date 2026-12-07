@@ -120,6 +120,7 @@ def test_a_change_of_comments_only_is_the_same_code():
     assert same_code(Path("a.py"), PY, PY.replace("    # make sure it is local\n", ""))
     assert same_code(Path("a.py"), PY, PY.replace("# one", "# uno") + "\n\n")
     assert same_code(Path("a.js"), "// a\nlet x = 1;\n", "/* b */\nlet x = 1;\n")
+    assert same_code(Path("a.c"), "/* a\n * b\n */\nint x;\n", "/* a\n * c\n */\nint x;\n")
 
 
 def test_a_change_of_code_or_an_unknown_kind_is_not():
@@ -129,3 +130,11 @@ def test_a_change_of_code_or_an_unknown_kind_is_not():
     assert not same_code(Path("a.c"), "#include <a.h>\nint x;\n", "#include <b.h>\nint x;\n")
     assert not same_code(Path("a.txt"), "a\n", "b\n")
     assert not same_code(Path("a.py"), PY, PY)  # no change at all is said elsewhere
+    assert not same_code(Path("a.c"), "int x;\n*p = 5;\n", "int x;\n*p = 6;\n")  # `*` outside a block is code
+
+
+def test_a_comment_tools_read_is_code():
+    assert not same_code(Path("a.py"), "x = 1  # type: ignore\n", "x = 1\n")
+    assert not same_code(Path("a.py"), "x = 1\n", "x = 1  # noqa: E501\n")
+    assert not same_code(Path("a.go"), "//go:embed a.txt\nvar x\n", "//go:embed b.txt\nvar x\n")
+    assert not same_code(Path("a.ts"), "// @ts-ignore\nf();\n", "f();\n")

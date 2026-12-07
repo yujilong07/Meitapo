@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import io
+import re
 import tokenize
 from pathlib import Path
 
@@ -291,39 +292,62 @@ def _collect(body: list[ast.stmt], names: set[str]) -> bool:
 
 # Whole-line comment marks by file type. A mark that is code in some language (`#include`)
 # is used only for the types where it is a comment; a type not listed is never judged.
+# C-like types: `//` lines and `/* ... */` blocks that start a line (a `*` line is a comment
+# only inside one: `*p = 6;` is code).
+_C_LIKE = (
+    ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".go",
+    ".rs", ".cs", ".kt", ".swift", ".scala", ".dart", ".php", ".css", ".scss",
+)
 _LINE_COMMENTS = {
-    **dict.fromkeys((".sh", ".bash", ".rb", ".pl", ".r", ".yaml", ".yml", ".toml", ".cfg", ".ini"), ("#",)),
-    **dict.fromkeys(
-        (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".go",
-         ".rs", ".cs", ".kt", ".swift", ".scala", ".dart", ".php", ".css", ".scss"),
-        ("//", "/*", "*", "*/"),
-    ),
-    **dict.fromkeys((".sql", ".lua", ".hs"), ("--",)),
+    **dict.fromkeys((".sh", ".bash", ".rb", ".pl", ".r", ".yaml", ".yml", ".toml", ".cfg", ".ini"), "#"),
+    **dict.fromkeys(_C_LIKE, "//"),
+    **dict.fromkeys((".sql", ".lua", ".hs"), "--"),
 }
+# Comments that tools read, so changing one changes what a check or a build does.
+_DIRECTIVE = re.compile(
+    r"^#!|coding[:=]|\b(?:type|noqa|pylint|pyright|mypy|fmt|isort|pragma|nosec|ruff|rubocop|shellcheck)\b"
+    r"|go:|\+build|@ts-|eslint|prettier|istanbul|NOLINT|tslint|jshint|biome-ignore|c8 ignore|clippy",
+)
 
 
 def same_code(path: Path, before: str, after: str) -> bool:
     """Whether a change touched only comments and blank space, so the code runs exactly
-    as before (a small model "fixed" a failing test by deleting a comment line). False
-    when unsure: a file type not known, or Python that does not parse."""
+    as before (a small model "fixed" a failing test by deleting a comment line). A comment
+    tools read (`# noqa`, `//go:build`) is code. False when unsure: a file type not known,
+    or Python that does not tokenize."""
     if before == after:
         return False  # no change at all is said elsewhere
     if path.suffix == ".py":
         tokens = _python_tokens(after)
         return tokens is not None and _python_tokens(before) == tokens
-    marks = _LINE_COMMENTS.get(path.suffix.lower())
-    if marks is None:
+    mark = _LINE_COMMENTS.get(path.suffix.lower())
+    if mark is None:
         return False
+    return _code_lines(before, mark) == _code_lines(after, mark)
 
-    def code(text: str) -> list[str]:
-        return [s for line in text.splitlines() if (s := line.strip()) and not s.startswith(marks)]
 
-    return code(before) == code(after)
+def _code_lines(text: str, mark: str) -> list[str]:
+    kept: list[str] = []
+    in_block = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if in_block or (mark == "//" and stripped.startswith("/*")):
+            in_block = "*/" not in stripped
+            if not _DIRECTIVE.search(stripped):
+                continue
+        if not stripped or (stripped.startswith(mark) and not _DIRECTIVE.search(stripped)):
+            continue
+        kept.append(stripped)
+    return kept
 
 
 def _python_tokens(text: str) -> list[tuple[int, str]] | None:
-    skipped = {tokenize.COMMENT, tokenize.NL, tokenize.ENCODING}
+    skipped = {tokenize.NL, tokenize.ENCODING}
     try:
-        return [(t.type, t.string) for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type not in skipped]
+        return [
+            (t.type, t.string)
+            for t in tokenize.generate_tokens(io.StringIO(text).readline)
+            if t.type not in skipped and not (t.type == tokenize.COMMENT and not _DIRECTIVE.search(t.string))
+        ]
     except (tokenize.TokenError, IndentationError, SyntaxError):
         return None

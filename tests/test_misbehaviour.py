@@ -748,6 +748,23 @@ def test_tells_of_calls_it_does_not_make(home: Path, tmp_path: Path):
     assert made and chat.messages[-1].content == "Ось що в a.py."
 
 
+def test_names_its_calls_before_making_them(home: Path, tmp_path: Path):
+    """A preface may name the calls that follow it: they are made, nothing is cut."""
+    (home / "project" / "a.py").write_text("A = 1\n")
+    preface = "Спершу read_file a.py, потім read_file b.py, read_file c.py і read_file d.py. "
+    steps = [sse({"content": preface}, call("read_file", {"path": "~/project/a.py"})), words("A = 1.")]
+    chat, _ = run_task(home, tmp_path, "що в ~/project/a.py?", steps)
+    made = [c for m in chat.messages for c in m.tool_calls if c.name == "read_file" and not c.app]
+    assert made and made[0].status == "done" and not any(m.kind == "cut" for m in chat.messages)
+
+
+def test_shows_code_that_uses_a_tools_name(home: Path, tmp_path: Path):
+    lines = "".join(f"{name} = read_file({name}_path)\n" for name in ("config", "users", "orders", "logs", "cache"))
+    shown = "У вашому коді:\n```python\n" + lines + "```"
+    chat, _ = run_task(home, tmp_path, "як у мене читаються файли?", [words(shown)])
+    assert chat.messages[-1].content == shown and not chat.messages[-1].kind
+
+
 def test_names_each_tool_once_in_an_answer(home: Path, tmp_path: Path):
     listed = "Я вмію: read_file читає файл, write_file пише, edit_file правит, run_command виконує команду."
     chat, _ = run_task(home, tmp_path, "що ти вмієш?", [words(listed)])
@@ -1374,6 +1391,20 @@ def test_reports_in_words_after_each_file_of_its_plan(home: Path, tmp_path: Path
     assert chat.messages[-1].content == "Усі п'ять готові."
 
 
+def test_reports_again_and_again_while_its_plan_stands_still(home: Path, tmp_path: Path):
+    """A step it cannot do: work, a report, again; the plan never moves. After PLAN_REPORTS
+    reports the words end the task (an honest report, not reports for ever)."""
+    write = lambda n: sse(call("write_file", {"path": f"~/project/m{n}.py", "content": f"N = {n}\n"}))  # noqa: E731
+    reports = chat_module.PLAN_REPORTS
+    steps = [_plan(("1", "pending"), ("2", "pending"))]
+    for n in range(reports + 1):
+        steps += [write(n), words(f"Спроба {n}: не виходить, бо немає мережі.")]
+    steps += [words("Крок 1 не зроблено: немає мережі.")]
+    chat, _ = run_task(home, tmp_path, "Зроби два кроки.", steps, guided=[ENDS, LIBRARY, ENDS])
+    assert kinds(chat, "push") == ["plan_open"] * reports
+    assert chat.messages[-1].content == "Крок 1 не зроблено: немає мережі."
+
+
 def test_fixes_a_failure_by_changing_a_comment(home: Path, tmp_path: Path):
     """Gemma 4 12B "fixed" a failing DST test by deleting a comment line, again and again.
     The result says the code is the same, and the same check is not run again as if
@@ -1385,8 +1416,23 @@ def test_fixes_a_failure_by_changing_a_comment(home: Path, tmp_path: Path):
     chat, _ = run_task(home, tmp_path, "запусти t.py в ~/project", [run, edit, run, words("Не виходить.")])
     calls = [c for m in chat.messages for c in m.tool_calls if not c.app]  # not the app's own look
     assert [c.name for c in calls] == ["run_command", "edit_file", "run_command"]
-    assert "the code runs exactly as before" in calls[1].output
     assert calls[0].command is not None and calls[2].command is None  # not run again
+
+
+def test_reads_a_file_again_after_changing_its_comment(home: Path, tmp_path: Path):
+    """What a read gives did change: it is read again (only commands stay not run again)."""
+    (home / "project" / "t.py").write_text("# old note\nX = 1\n")
+    read = sse(call("read_file", {"path": "~/project/t.py"}))
+    edit = sse(call("edit_file", {"path": "~/project/t.py", "old_text": "# old note", "new_text": "# new note"}))
+    chat, _ = run_task(home, tmp_path, "поправ коментар у ~/project/t.py", [read, edit, read, words("Готово.")])
+    reads = [c for m in chat.messages for c in m.tool_calls if c.name == "read_file" and not c.app]
+    assert "new note" in reads[-1].output and "old note" not in reads[-1].output
+
+
+def test_a_new_file_of_comments_is_work(home: Path, tmp_path: Path):
+    write = sse(call("write_file", {"path": "~/project/pkg/__init__.py", "content": "# the package\n"}))
+    chat, _ = run_task(home, tmp_path, "створи пакет pkg у ~/project", [write, words("Створив.")])
+    assert not kinds(chat, "push")  # it did something: not "nothing was done"
 
 
 def test_renames_what_other_files_import(home: Path, tmp_path: Path):

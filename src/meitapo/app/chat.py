@@ -209,8 +209,10 @@ PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
     "looped": 1, "narrated": 1,
 }  # fmt: skip
-# plan_open has no limit: it comes again only after work was done since the last one (a file
-# changed, a command ran); the task ends when the plan is done, or with a question.
+# plan_open: again only after work was done since the last one (a file changed, a command
+# ran and did not fail), and at most PLAN_REPORTS times while no step of the plan is marked
+# done (a blocked step ends in an honest report, not in reports for ever).
+PLAN_REPORTS = 6
 PUSH = "[Meitapo] Note from the app: {reason}."
 REVIEW_REQUESTS = 8  # the user's requests the reviewer reads: the chat's first and the latest
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
@@ -1268,6 +1270,7 @@ class ChatService:
         reviews = 0  # review rounds so far
         plan_updates = 0  # update_plan calls in a row, with no other step between
         plan_armed = True  # a plan_open push may come: none yet, or work was done since the last
+        plan_marked, plan_reports = 0, 0  # steps marked done; reports since one last was
         if resumed:
             earlier = self._earlier_work(chat, changed, touched)
             acted, worked, repro, checks = earlier.acted, earlier.worked, earlier.repro, earlier.checks
@@ -1385,14 +1388,19 @@ class ChatService:
                     # step, as often as work was done since the last report. Only words that
                     # may ask the user something are read (a question waits for the user).
                     checklist = taskplan.latest(self._current(chat)) or []
-                    on_the_way = bool(taskplan.open_steps(checklist)) and not final and plan_armed
+                    marked = len(checklist) - len(taskplan.open_steps(checklist))
+                    if marked > plan_marked:  # the plan moved: reports count from here
+                        plan_marked, plan_reports = marked, 0
+                    on_the_way = (
+                        bool(taskplan.open_steps(checklist)) and not final and plan_armed and plan_reports < PLAN_REPORTS
+                    )
                     if final or on_the_way and not guided.may_ask(answer.content):
                         reply = None
                     else:
                         reply = await self._reply_of(chat, answer, request)
                     waits = reply is not None and reply.waits
                     if on_the_way and not waits:
-                        plan_armed = False
+                        plan_armed, plan_reports = False, plan_reports + 1
                         steps = taskplan.render(checklist, open_only=True)
                         self._add_note(chat, answer, Message(
                             role="note", kind="push", detail={"reason": "plan_open"},
@@ -1535,8 +1543,8 @@ class ChatService:
                     if not last_failed:
                         pushed.pop("goes_on", None)  # it did something: the next stop may be pushed again
                         pushed.pop("narrated", None)
-                    if did:
-                        plan_armed = True  # work since the last plan_open push
+                    if did and not last_failed:
+                        plan_armed = True  # work since the last plan_open push (a failed run is none)
                     if last_failed:
                         last_error = done[key]
                     if call.mcp is not None and call.mcp.status == "done":
@@ -1546,6 +1554,8 @@ class ChatService:
                         # again is progress now, not a repeat.
                         if coded:
                             done = {key: done[key]}
+                        else:  # comments only: what reads give changed, what commands do did not
+                            done = {k: v for k, v in done.items() if k.startswith(_RUNS) or k == key}
                         if Path(call.change.path).name in instructions.FILES and chat.project:
                             self._publish_projects()  # the project view shows the file it has now
                         self._record_change(chat, call, changed, touched)
@@ -1806,7 +1816,10 @@ class ChatService:
             change = self.changes.get(call.change.id) if call.change is not None else None
         except ChangeError:
             return False
-        return change is not None and codecheck.same_code(Path(change.path), change.before or "", change.after)
+        return (
+            change is not None and change.before is not None
+            and codecheck.same_code(Path(change.path), change.before, change.after)
+        )  # fmt: skip
 
     def _mark_seen(self, chat: Chat, call: ToolCall) -> None:
         """The file a finished read or write left in front of the model, as it is now."""
@@ -2078,6 +2091,7 @@ class ChatService:
         at = next((i for i, m in enumerate(chat.messages) if m is answer), len(chat.messages))
         turn = max((i for i, m in enumerate(chat.messages[:at]) if m.role == "user"), default=0)
         said = [m.content for m in chat.messages[:turn] if m.role == "assistant" and m.content]
+        narration = policy is not None and choice != "none"  # telling of calls needs calls to make
         earlier = {_probe(text) for text in said}
         earlier.discard("")
         said_flat = [" ".join(text.split()) for text in said]
@@ -2124,7 +2138,7 @@ class ChatService:
                                     if cut is not None:
                                         answer.content = answer.content[:cut].rstrip()
                                         raise _Looped
-                                    told = _narrating(answer.content) if ended and not calls else None
+                                    told = _narrating(answer.content, NARRATED_CUT) if ended and narration and not calls else None
                                     if told is not None:
                                         answer.content = answer.content[:told].rstrip()
                                         raise _Narrated
@@ -2169,6 +2183,10 @@ class ChatService:
                 call.id = call.id or _id()
                 answer.tool_calls.append(call)
             answer.status = "done"
+            told = _narrating(answer.content) if narration and not answer.tool_calls else None
+            if told is not None and not _written_calls(answer.content):
+                answer.content = answer.content[:told].rstrip()
+                answer.kind, answer.detail = "cut", {"reason": "narrated"}
         except asyncio.CancelledError:
             answer.status = "stopped"
             raise
@@ -2840,6 +2858,7 @@ def _listing(root: Path) -> list[str]:
 
 
 _KNOWN_TOOLS = {spec["function"]["name"] for spec in TOOL_SPECS} | CONTROL_TOOLS | {taskplan.TOOL}
+_RUNS = ("run_command:", "trial_run:")  # repeat keys of calls that run the code
 _TOOL_WORD = re.compile(r"(?<![\w-])(" + "|".join(sorted(n for n in _KNOWN_TOOLS if "_" in n)) + r")(?![\w-])")
 
 
@@ -3222,17 +3241,23 @@ def _project_root(path: Path, home: Path) -> Path | None:
 # calls and their results instead of making them (Gemma 4 12B: "Виконую `edit_file`.
 # Помилка." over and over, 4480 characters, nothing ran). Naming each tool once, as an
 # answer about what Meitapo can do does, is no such thing. `answer` is a plain word.
+# Judged when the reply has ended with no call (a preface may name the calls that follow
+# it); cut while it streams only far past that, so a long one is not written to the end.
 NARRATED_NAMES = 4
+NARRATED_CUT = 10
 
 
-def _narrating(text: str) -> int | None:
-    """Where words start telling of calls they do not make (the line where the tool said
-    NARRATED_NAMES times was first named), or None."""
+def _narrating(text: str, times: int = NARRATED_NAMES) -> int | None:
+    """Where words start telling of calls they do not make (the line where a tool said
+    `times` times outside code was first named), or None."""
     seen: dict[str, list[int]] = {}
+    code = [m.span() for m in _CODE.finditer(text)]
     for match in _TOOL_WORD.finditer(text):
+        if any(a <= match.start() < b for a, b in code):
+            continue
         starts = seen.setdefault(match.group(1), [])
         starts.append(match.start())
-        if len(starts) >= NARRATED_NAMES:
+        if len(starts) >= times:
             return text.rfind("\n", 0, starts[0]) + 1
     return None
 
