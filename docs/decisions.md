@@ -1024,8 +1024,11 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - It applies when the model restarts, as the speed preference does (the same bar).
   A speed measured with the whole machine is shown as an estimate under a smaller part,
   and nothing is measured then (a measurement with fewer cores would calibrate the
-  machine as slower than it is). The estimates do not model fewer threads yet: the
-  setting says the model gets slower.
+  machine as slower than it is); a build trial (CUDA) measures with the whole machine.
+  The CPU's estimated speed falls with its cores, linearly: a lower bound (memory
+  bandwidth needs fewer cores than all), so a smaller part never promises a speed it
+  will not reach. The priority is set from Meitapo right after the start
+  (`lower_priority`), not in the child before exec.
 - Rejected: a free percentage (four steps say the same and stay readable); lowering the
   priority for everyone (not asked for; costs some speed under load).
 

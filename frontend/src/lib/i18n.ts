@@ -1068,7 +1068,7 @@ const en: Record<Key, string> = {
   "settings.share.75": "75%",
   "settings.share.50": "half",
   "settings.share.25": "a quarter",
-  "settings.share.running": "The model now runs with \"{share}\".",
+  "settings.share.running": "The model now runs with {share} of the computer.",
   "settings.thinking.name": "Reasoning before answering",
   "settings.thinking.desc": "The model reasons first: more accurate, but longer. Applies from the next message; same as the button by the input.",
   "settings.folders.name": "Trusted folders",

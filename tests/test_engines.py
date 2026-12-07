@@ -426,14 +426,16 @@ def test_only_a_kill_by_the_system_reads_as_out_of_memory():
 def test_a_model_given_part_of_the_machine_runs_at_a_lower_priority():
     import subprocess
 
-    from meitapo.engines.server import LOW_PRIORITY, _child_setup
+    from meitapo.engines.server import LOW_PRIORITY, lower_priority
 
-    def niceness(low: bool) -> int:
-        out = subprocess.run(
-            [sys.executable, "-c", "import os; print(os.nice(0))"], preexec_fn=_child_setup(low),
-            capture_output=True, text=True, check=True,
-        )  # fmt: skip
-        return int(out.stdout)
-
-    assert niceness(True) == min(19, os.nice(0) + LOW_PRIORITY)
-    assert niceness(False) == os.nice(0)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+    try:
+        before = os.getpriority(os.PRIO_PROCESS, child.pid)
+        lower_priority(child.pid)
+        assert os.getpriority(os.PRIO_PROCESS, child.pid) == max(before, LOW_PRIORITY)
+        lower_priority(child.pid)  # twice: still the same, never higher
+        assert os.getpriority(os.PRIO_PROCESS, child.pid) == max(before, LOW_PRIORITY)
+    finally:
+        child.kill()
+        child.wait()
+    lower_priority(child.pid)  # ended: nothing happens

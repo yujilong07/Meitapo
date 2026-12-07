@@ -367,6 +367,12 @@ def _budget(
             )
         )
     cpu = cpu_speed(profile, calibration)
+    if prefs.share < 100:
+        # The server gets that part of the cores (`threads_for`): the CPU runs at most that
+        # much slower. Linear is a lower bound (memory bandwidth needs fewer cores than
+        # all), so a smaller part never promises a speed it will not reach.
+        part = threads_for(profile.cpu.physical_cores, prefs.share) / max(1, profile.cpu.physical_cores)
+        cpu = PoolSpeed(cpu.weight_gbs * part, cpu.attention_gbs * part, cpu.prefill_rate * part if cpu.prefill_rate else None)
 
     if profile.unified_memory:
         gpu = next((g for g in profile.gpus if g.usable and g.vram_bytes), None)

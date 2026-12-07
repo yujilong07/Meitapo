@@ -478,7 +478,9 @@ class ModelRuntime:
         catalog = self._catalog()
         installed = self.deps.store.find(ref.id, ref.quant)
         assert installed is not None
-        prefs = self._prefs()
+        # A build is measured with the whole machine, like a first run: its speed is kept
+        # as this machine's, whatever part of it the user gives to models day to day.
+        prefs = self._prefs().model_copy(update={"share": 100})
         try:
             a = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
         except NoFeasiblePlan:
@@ -681,8 +683,9 @@ class _Launcher:
             speeds = self.runtime.deps.measure(server.base_url, a.gpu_layers > 0)
         except (httpx.HTTPError, KeyError, ValueError):
             return None
-        result = bench_result(self.spec, a, speeds, threads=self.profile.cpu.physical_cores)
-        self.runtime.deps.calibrations.add(self.profile, result)
+        if self.share == 100:  # with fewer cores it would calibrate the machine as slower
+            result = bench_result(self.spec, a, speeds, threads=self.profile.cpu.physical_cores)
+            self.runtime.deps.calibrations.add(self.profile, result)
         return speeds
 
 

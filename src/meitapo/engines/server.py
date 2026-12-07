@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Any
 from pathlib import Path
 
@@ -89,20 +89,16 @@ def killed_for_memory(exit_code: int | None) -> bool:
 LOW_PRIORITY = 10
 
 
-def _child_setup(low_priority: bool) -> Callable[[], None] | None:
-    """What a POSIX child does before it runs the server: die with Meitapo (Linux), and run
-    at a lower priority when asked."""
-    linux = sys.platform.startswith("linux")
-    if os.name != "posix" or not (linux or low_priority):
-        return None
-
-    def setup() -> None:
-        if linux:
-            _die_with_parent()
-        if low_priority:
-            os.nice(LOW_PRIORITY)
-
-    return setup
+def lower_priority(pid: int) -> None:
+    """Run a started process at LOW_PRIORITY (POSIX nice), set from Meitapo itself: no code
+    runs in the child between fork and exec. A process already lower stays as it is."""
+    if os.name != "posix":
+        return
+    try:
+        if os.getpriority(os.PRIO_PROCESS, pid) < LOW_PRIORITY:
+            os.setpriority(os.PRIO_PROCESS, pid, LOW_PRIORITY)
+    except OSError:
+        pass  # it ended already, or the system does not allow it: it runs as it is
 
 
 def _die_with_parent() -> None:
@@ -194,9 +190,12 @@ class LlamaServer:
                 stdin=subprocess.DEVNULL,
                 # Ctrl-C reaches us, and we stop the server cleanly.
                 start_new_session=os.name == "posix",
-                preexec_fn=_child_setup(self.low_priority),
+                preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None,
+                # Windows: the class is set at creation; POSIX: right after (lower_priority).
                 creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if self.low_priority else 0,
             )
+        if self.low_priority:
+            lower_priority(self._process.pid)
         deadline = time.monotonic() + timeout
         with httpx.Client(timeout=2.0) as client:
             while time.monotonic() < deadline:

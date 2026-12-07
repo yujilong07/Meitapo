@@ -278,3 +278,13 @@ def test_a_part_of_the_machine_caps_what_models_take(name: str, catalog: Catalog
 def test_a_share_of_the_cores_is_at_least_one():
     assert [threads_for(8, s) for s in SHARES] == [8, 6, 4, 2]
     assert threads_for(1, 25) == 1 and threads_for(4, 25) == 1
+
+
+def test_a_part_of_the_cores_is_estimated_slower_never_faster(catalog: Catalog):
+    from meitapo.planner import assign
+
+    profile = load_profile("laptop_cpu_only_8gb")
+    full = plan(profile, catalog).main
+    quarter = assign(profile, catalog, full.model_id, full.quant, Preferences(share=25))
+    whole = assign(profile, catalog, full.model_id, full.quant, Preferences())
+    assert quarter.est_decode_tps < whole.est_decode_tps

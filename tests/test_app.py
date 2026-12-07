@@ -829,6 +829,24 @@ def test_a_faster_cuda_build_is_kept_and_runs(tmp_path: Path):
     runtime.stop()
 
 
+def test_a_build_is_measured_with_the_whole_machine_whatever_the_share(tmp_path: Path):
+    """The trial measures both builds and keeps their speed as this machine's: measured on
+    a quarter of the cores, the machine would look four times slower from then on."""
+    deps, servers, _ = _cuda_laptop(tmp_path, cuda_tps=200, vulkan_tps=100)
+    save_settings(load_settings(deps.settings_path).model_copy(update={"share": 25}), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    runtime.try_cuda()
+    assert runtime.wait_idle(10)
+    cores = runtime._profile.cpu.physical_cores
+    measured = servers[1:-1]  # the two builds, between the day-to-day runs
+    assert len(measured) == 2 and all(not s.low_priority for s in measured)
+    assert all(s.command[s.command.index("--threads") + 1] == str(cores) for s in measured)
+    assert servers[0].low_priority and servers[-1].low_priority and runtime.state.share == 25
+    runtime.stop()
+
+
 def test_a_cuda_build_that_is_not_faster_is_removed(tmp_path: Path):
     deps, servers, world = _cuda_laptop(tmp_path, cuda_tps=90, vulkan_tps=100)
     runtime = ModelRuntime(RecordingBus(), deps)
