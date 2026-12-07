@@ -16,6 +16,7 @@
     target = "",
     result = "",
     tail,
+    more = true,
     children,
   }: {
     tone?: "" | "run" | "wait" | "bad" | "app" | "warn";
@@ -24,11 +25,15 @@
     target?: string;
     result?: string;
     tail?: Snippet; // the result, when it needs more than words (+12 −3)
+    more?: boolean; // there is something under the line (the brief view folds it behind a click)
     children?: Snippet;
   } = $props();
 
   let open = $state(false);
-  const folds = $derived(look.detail === "brief" && tone !== "wait" && !!children);
+  // Only the model's actions and thoughts fold: a request for approval shows all, and
+  // Meitapo's own notes (why a task stopped, a warning, an error) are their own words.
+  const brief = $derived(look.detail === "brief" && (tone === "" || tone === "run"));
+  const folds = $derived(brief && more && !!children);
 </script>
 
 {#snippet line()}
@@ -48,7 +53,7 @@
       {#if open}<div class="more">{@render children?.()}</div>{/if}
     {:else}
       <div class="al">{@render line()}</div>
-      {@render children?.()}
+      {#if !brief}{@render children?.()}{/if}
     {/if}
   </div>
 </div>

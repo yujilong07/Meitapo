@@ -12,10 +12,19 @@
   import X from "@lucide/svelte/icons/x";
   import { bytes, memory, speed, tokens } from "../lib/format";
   import { errorText, noteText, t, tf } from "../lib/i18n";
+  import { untrack } from "svelte";
   import { app, chooseModel, notify, retry, tryCuda } from "../lib/store.svelte";
   import type { BuildSpeed } from "../lib/types";
 
   let { dismissible, onClose }: { dismissible: boolean; onClose: () => void } = $props();
+
+  // First run: no model was ever chosen when this opened. It stays first run through the
+  // download and the first start; a later download or a model that stopped is shown as
+  // the choice of a model, never as the welcome again.
+  const first = untrack(() => !app.settings?.main_model);
+  // The running model's speed is measured once `meitapo bench` (or the first start) measured it.
+  const measured = (c: { id: string; quant: string }) =>
+    runtime.calibrated && runtime.model?.model_id === c.id && runtime.model?.quant === c.quant;
 
   const runtime = $derived(app.runtime!);
   const choices = $derived(runtime.choices);
@@ -99,16 +108,15 @@
   }
 </script>
 
-<div class="layer" class:full={!dismissible}>
+<div class="layer" class:full={first}>
   <div class="box" role="dialog" aria-modal="true" aria-labelledby="setup-title">
     {#if dismissible}
       <button class="icon-btn close" title={t("setup.close")} aria-label={t("setup.close")} onclick={onClose}><X size={17} /></button>
-    {:else}
-      <img class="logo" src="./icon.svg" alt="" />
     {/if}
-    <h1 id="setup-title">{dismissible ? t("setup.change.title") : t("setup.welcome")}</h1>
+    {#if first}<img class="logo" src="./icon.svg" alt="" />{/if}
+    <h1 id="setup-title">{first ? t("setup.welcome") : t("setup.change.title")}</h1>
     <p class="lead">
-      {#if dismissible}{t("setup.change.subtitle")}{:else}{t("setup.subtitle")} {t("chat.welcome.text")}{/if}
+      {#if first}{t("setup.subtitle")} {t("chat.welcome.text")}{:else}{t("setup.change.subtitle")}{/if}
     </p>
 
     {#if runtime.phase === "detecting"}
@@ -149,8 +157,8 @@
 
       <div class="hw" aria-label={t("setup.hardware")}>
         <span><Cpu size={14} /><b>{runtime.hardware.cpu}</b></span>
-        <span><MemoryStick size={14} /><b>{memory(runtime.hardware.ram_bytes)}</b> RAM</span>
-        {#each runtime.hardware.gpus as gpu (gpu)}
+        <span><MemoryStick size={14} /><b>{memory(runtime.hardware.ram_bytes)}</b> {t("setup.ram")}</span>
+        {#each runtime.hardware.gpus as gpu, i (i)}
           <span><Gpu size={14} /><b>{gpu}</b></span>
         {:else}
           <span><Gpu size={14} />{t("setup.hardware.nogpu")}</span>
@@ -171,7 +179,7 @@
             {#if choice.fits}
               <span class="nums">
                 <span title={t("setup.speed.hint")}>
-                  {speed(choice.est_decode_tps_empty)} → {speed(choice.est_decode_tps)} {t("unit.tps")} <span class="faint">{t("settings.engine.estimated")}</span>
+                  {speed(choice.est_decode_tps_empty)} → {speed(choice.est_decode_tps)} {t("unit.tps")} <span class="faint">{measured(choice) ? t("settings.engine.measured") : t("settings.engine.estimated")}</span>
                 </span>
                 <span>{t("setup.context")} {tokens(choice.context)}</span>
                 <span>{t("setup.size")} {bytes(choice.size_bytes)}</span>

@@ -151,6 +151,10 @@
     return { text: call.output };
   });
 
+  // Anything under the line: output, arguments, or who allowed it (the brief view folds it).
+  const more = $derived(
+    awaiting || !!output || !!call.command || !!call.access || !!call.approved || !!call.mcp?.allowed || (mcp && Object.keys(args).length > 0),
+  );
   const mcpArgs = $derived(mcp && Object.keys(args).length ? JSON.stringify(args, null, 2) : "");
   const suggest = $derived(call.command?.suggest ?? []);
   const scope = (folder: string | undefined) => (folder ? tf("tool.rule.here", { folder }) : t("tool.rule.everywhere"));
@@ -167,7 +171,7 @@
   }
 </script>
 
-<Row {tone} icon={asksAccess || denied ? KeyRound : mcp ? Plug : (icons[call.name] ?? FileText)} {verb} {target} {result}>
+<Row {tone} icon={asksAccess || denied ? KeyRound : mcp ? Plug : (icons[call.name] ?? FileText)} {verb} {target} {result} {more}>
   {#snippet tail()}
     {#if call.change && call.status !== "rejected"}
       {#if call.change.status === "undone"}<span>{t("act.undone")}</span>{/if}

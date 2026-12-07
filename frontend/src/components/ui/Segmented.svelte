@@ -19,8 +19,8 @@
     <span class="thumb" aria-hidden="true" style:transform="translateX({at * 100}%)"></span>
   {/if}
   {#each options as option (option)}
-    <button role="radio" aria-checked={option === value} class:on={option === value} onclick={() => onpick(option)}>
-      {label(option)}
+    <button type="button" role="radio" aria-checked={option === value} class:on={option === value} onclick={() => onpick(option)}>
+      <span>{label(option)}</span>
     </button>
   {/each}
 </div>
@@ -68,7 +68,11 @@
   }
 
   /* the words are kept lower case to fit in sentences; a control starts with a capital */
-  button::first-letter {
+  button span {
+    display: inline-block;
+  }
+
+  button span::first-letter {
     text-transform: uppercase;
   }
 </style>

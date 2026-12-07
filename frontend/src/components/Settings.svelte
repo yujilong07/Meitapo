@@ -130,7 +130,10 @@
   // Opened at a section from elsewhere in the window (the composer, the search).
   const IDS = ["models", "access", "integrations", "instructions", "look", "system"];
   $effect.pre(() => {
-    if (section && IDS.includes(section)) current = section;
+    if (section && IDS.includes(section)) {
+      current = section;
+      query = "";
+    }
   });
   let query = $state("");
   const q = $derived(query.trim().toLowerCase());
@@ -276,6 +279,8 @@
   const LANGUAGES: Language[] = ["system", "uk", "en"];
 
   const model = $derived(runtime?.model ?? null);
+  // The build's name as written (the core sends its id, as runtime.py's _BACKEND_NAMES).
+  const BACKENDS: Record<string, string> = { cuda: "CUDA", vulkan: "Vulkan", metal: "Metal", rocm: "ROCm" };
   const placement = $derived.by(() => {
     if (!model) return "";
     if (model.placement === "split")
@@ -497,7 +502,7 @@
         <tbody>
           <tr><td>{t("settings.hw.cpu")}</td><td>{runtime.hardware.cpu}</td></tr>
           <tr><td>{t("settings.hw.ram")}</td><td>{memory(runtime.hardware.ram_bytes)}</td></tr>
-          {#each runtime.hardware.gpus as gpu (gpu)}
+          {#each runtime.hardware.gpus as gpu, i (i)}
             <tr><td>{t("settings.hw.gpu")}</td><td>{gpu}</td></tr>
           {:else}
             <tr><td>{t("settings.hw.gpu")}</td><td class="faint">{t("settings.hardware.none")}</td></tr>
@@ -513,7 +518,7 @@
       {#if model}
         <table class="tbl">
           <tbody>
-            <tr><td>llama.cpp</td><td>{model.backend ?? "CPU"}</td></tr>
+            <tr><td>llama.cpp</td><td>{model.backend ? (BACKENDS[model.backend] ?? model.backend) : t("settings.engine.cpu.build")}</td></tr>
             <tr><td>{t("settings.engine.placement")}</td><td>{placement}</td></tr>
             <tr><td>{t("setup.context")}</td><td>{tokens(model.context)}</td></tr>
             <tr>
