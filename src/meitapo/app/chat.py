@@ -56,6 +56,7 @@ from meitapo.agent.tools import (
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
 from meitapo.app import projects as _projects
+from meitapo.app import titles as _titles
 from meitapo.app.projects import ProjectError, ProjectStore
 from meitapo.app.tasks import Step, Task, TaskStore
 from meitapo.errors import Refusal
@@ -262,17 +263,8 @@ def _id() -> str:
 
 
 def title_of(text: str, limit: int = TITLE_LENGTH) -> str:
-    """A task's name from its request: the first line that says something, without the
-    marks of a heading or a list, cut where a word ends (one long word is cut anyway)."""
-    line = next((stripped for raw in text.splitlines() if (stripped := raw.strip().lstrip("#>*- ").strip())), "")
-    line = " ".join(line.split())
-    if len(line) > limit:
-        cut = line[: limit - 1]
-        space = cut.rfind(" ")
-        if space > limit // 2:
-            cut = cut[:space]
-        return cut.rstrip(" ,.;:—–-") + "…"
-    return line.rstrip(" ,.;:")
+    """The name a chat gets from its first request (app/titles.py)."""
+    return _titles.title_of(text, limit)
 
 
 class Stats(BaseModel):

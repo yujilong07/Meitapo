@@ -18,6 +18,7 @@
   import type { Item } from "../../lib/nav.svelte";
   import { place } from "../../lib/slide";
   import { app, deleteProject, notify, renameProject } from "../../lib/store.svelte";
+  import { composing, focusSelect } from "../../lib/focus";
   import Menu from "../ui/Menu.svelte";
   import type { MenuItem } from "../ui/Menu.svelte";
   import Segmented from "../ui/Segmented.svelte";
@@ -162,13 +163,12 @@
   <header>
     <div class="row">
       {#if naming !== null}
-        <!-- svelte-ignore a11y_autofocus -->
         <input
           class="inp rename"
           bind:value={naming}
-          autofocus
+          use:focusSelect
           aria-label={t("project.rename")}
-          onkeydown={(e) => (e.key === "Enter" ? rename() : e.key === "Escape" ? (naming = null) : null)}
+          onkeydown={(e) => (e.key === "Enter" && !composing(e) ? rename() : e.key === "Escape" ? (naming = null) : null)}
           onblur={rename}
         />
       {:else}

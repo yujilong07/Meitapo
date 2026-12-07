@@ -14,6 +14,7 @@
   import { STAGES, listed, stageMarks } from "../../lib/nav.svelte";
   import type { StageMark } from "../../lib/nav.svelte";
   import { app, cancelTask, deleteChat, deleteReview, notify, placeOf, renameChat, stop, stopReview, updateFeature } from "../../lib/store.svelte";
+  import { composing, focusSelect } from "../../lib/focus";
   import Feed from "../talk/Feed.svelte";
   import ReviewView from "../ReviewView.svelte";
   import Menu from "../ui/Menu.svelte";
@@ -47,19 +48,22 @@
   // Renaming: the title becomes a field; Enter or leaving it keeps the name, Escape does not.
   let naming = $state<string | null>(null);
   let renaming: string | null = null; // the chat being renamed, if the open one changes meanwhile
+  // The field starts from the chat's own name: an untitled chat starts empty, never with
+  // the word the list shows for it ("Untitled").
+  let before = "";
   function startRename() {
     if (!chat) return;
     renaming = chat.id;
-    naming = title;
+    naming = before = chat.title;
   }
   function rename() {
     const name = naming?.trim();
     const id = renaming;
     naming = renaming = null;
-    if (id && name && name !== title) renameChat(id, name).catch(notify);
+    if (id && name && name !== before) renameChat(id, name).catch(notify);
   }
   function renameKey(event: KeyboardEvent) {
-    if (event.key === "Enter") rename();
+    if (event.key === "Enter" && !composing(event)) rename();
     else if (event.key === "Escape") {
       event.stopPropagation(); // the field's Escape, not the window's
       naming = renaming = null;
@@ -115,12 +119,11 @@
     <header>
       <div class="row">
         {#if naming !== null}
-          <!-- svelte-ignore a11y_autofocus -->
-          <input class="inp rename" bind:value={naming} autofocus maxlength="120" aria-label={t("task.menu.rename")}
-            onkeydown={renameKey} onblur={rename} />
+          <input class="inp rename" bind:value={naming} use:focusSelect maxlength="120" aria-label={t("task.menu.rename")}
+            placeholder={t("chat.untitled")} onkeydown={renameKey} onblur={rename} />
         {:else}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-          <h2 title={chat ? t("task.rename.hint") : title} ondblclick={startRename}>{title}</h2>
+          <h2 title={chat ? `${title}\n${t("task.rename.hint")}` : title} ondblclick={startRename}>{title}</h2>
         {/if}
         <button class="round" title={t("task.menu")} aria-label={t("task.menu")} onclick={(e) => (menuFor = e.currentTarget)}><Ellipsis size={17} /></button>
       </div>

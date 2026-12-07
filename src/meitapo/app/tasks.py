@@ -24,6 +24,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from meitapo.app.titles import title_of
+
 Stage = Literal["queued", "running", "checking", "reviewing", "waiting", "done", "stopped"]
 Outcome = Literal["", "answered", "asked", "reported", "rejected", "stopped", "error", "interrupted"]
 ACTIVE: frozenset[str] = frozenset({"queued", "running", "checking", "reviewing", "waiting"})
@@ -86,8 +88,7 @@ class Task(BaseModel):
 
     @property
     def title(self) -> str:
-        line = " ".join(self.request.split())
-        return line if len(line) <= TITLE_LENGTH else line[: TITLE_LENGTH - 1].rstrip() + "…"
+        return title_of(self.request, TITLE_LENGTH)
 
     def view(self) -> dict:
         return self.model_dump(mode="json", exclude={"request"}) | {"title": self.title, "request": self.request}

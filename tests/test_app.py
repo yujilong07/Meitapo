@@ -1101,6 +1101,18 @@ def test_a_task_is_named_after_the_first_line_of_its_request_cut_at_a_word():
     assert len(cut) <= TITLE_LENGTH and cut.endswith("…") and long.startswith(cut[:-1])
     assert long[len(cut) - 1] == " "  # it ends where a word ends
     assert title_of("x" * 200) == "x" * (TITLE_LENGTH - 1) + "…"  # one long word is still cut
+    # only real markers go: a ticket number, a flag or bold text is part of the name
+    assert title_of("#123 crash on login") == "#123 crash on login"
+    assert title_of("-v flag is ignored") == "-v flag is ignored"
+    assert title_of("**Bold** idea") == "**Bold** idea"
+    assert title_of("1. Add a cart\n2. Add payments") == "Add a cart"
+    assert title_of("```python\nprint(1)\n```") == "print(1)"
+    assert title_of("Wait...") == "Wait..." and title_of("Ну…") == "Ну…"
+    assert title_of("?") == "?" and title_of("...") == "..."
+    # the queue names a task by the same rule as the list
+    from meitapo.app.tasks import Task
+
+    assert Task(chat_id="c", request="# Shop API\n\nEndpoints: /books, /orders").title == "Shop API"
 
 
 def test_a_task_can_be_renamed_and_the_name_stays(tmp_path: Path):
