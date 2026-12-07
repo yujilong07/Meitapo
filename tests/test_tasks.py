@@ -543,3 +543,79 @@ def test_a_resumed_repair_keeps_the_check_it_must_not_change(tmp_path: Path):
     assert earlier.repro == (tmp_path, "pytest -q") and earlier.checks == checks
     assert earlier.handoffs == 1 and earlier.reviews == 0
     assert not earlier.acted  # only Meitapo looked
+
+
+async def _named(service: ChatService) -> None:
+    for _ in range(100):
+        if not service._naming:
+            return
+        await asyncio.sleep(0.01)
+
+
+def test_the_model_names_a_chat_once_its_first_request_is_done(tmp_path: Path):
+    """After the same history as the last step (the cache holds), with a follow-up already
+    waiting: it is not in the request, and the chat is named once."""
+    from meitapo.app.chat import NAME_ASK
+
+    model = Model([words("Ось план."), words("Додала.")], ["«Кошик і оплата»."])
+    service = _service(tmp_path, model, name_chats=True)
+
+    async def scenario():
+        chat = service.create()
+        service.send(chat.id, "Зроби кошик для магазину і оплату карткою, з тестами і документацією для всіх")
+        service.send(chat.id, "А ще знижки")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        await _named(service)
+        return chat
+
+    chat = asyncio.run(scenario())
+    assert (chat.title, chat.named) == ("Кошик і оплата", "model")
+    step, naming = model.stepped[0], next(r for r in model.requests if not r.get("stream"))
+    assert naming["messages"][: len(step["messages"])] == step["messages"]
+    assert [m["role"] for m in naming["messages"][len(step["messages"]) :]] == ["assistant", "user"]
+    assert naming["messages"][-1]["content"] == NAME_ASK
+    assert naming["chat_template_kwargs"] == {"enable_thinking": False} and naming["max_tokens"] > 0
+    assert len([r for r in model.requests if not r.get("stream")]) == 1  # the follow-up names nothing
+
+
+def test_a_chat_with_tools_is_named_with_the_same_tools(tmp_path: Path):
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    model = Model([words("Привіт! Чим допомогти")], ["Привітання"])
+    service = _service(tmp_path, model, policy=lambda: policy, name_chats=True)
+
+    async def scenario():
+        chat = service.create()
+        service.send(chat.id, "привіт")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        await _named(service)
+        return chat
+
+    chat = asyncio.run(scenario())
+    step, naming = model.stepped[-1], next(r for r in model.requests if not r.get("stream"))
+    assert naming["tools"] == step["tools"] and naming["tool_choice"] == "none"
+    assert chat.title == "Привітання"
+
+
+def test_a_reply_that_is_not_a_name_and_the_users_own_name_are_kept(tmp_path: Path):
+    request = "Порахуй рядки в усіх файлах проєкту"
+
+    def run(reply: str, rename: str = "") -> tuple[str, str]:
+        async def scenario():
+            service = _service(tmp_path / str(len(list(tmp_path.iterdir()))), Model([words("42.")], [reply]), name_chats=True)
+            chat = service.create()
+            service.send(chat.id, request)
+            if rename:
+                service.rename(chat.id, rename)  # while it runs
+            await asyncio.wait_for(service.wait(chat.id), 5)
+            await _named(service)
+            return chat.title, chat.named
+
+        return asyncio.run(scenario())
+
+    sentence = "Ця розмова про те, як порахувати рядки в усіх файлах проєкту і показати підсумок"
+    assert run(sentence) == ("Порахуй рядки в усіх файлах проєкту", "request")
+    assert run('{"name": "x"}') == ("Порахуй рядки в усіх файлах проєкту", "request")
+    assert run("Підрахунок рядків", rename="Мої рядки") == ("Мої рядки", "user")
+    assert run("Підрахунок рядків") == ("Підрахунок рядків", "model")

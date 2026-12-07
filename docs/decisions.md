@@ -926,8 +926,14 @@ hybrid and settings mockups.
   heading or a list, cut where a word ends (it was cut at 48 characters in mid-word). The
   user renames it from the task's menu or by a double click on its title: Enter or leaving
   the field keeps the name, Escape does not, and an empty name is refused. The task of a
-  feature is the feature, so renaming one renames the other. Titles written by the model
-  are not made: on a CPU they cost a request each (open question for the owner).
+  feature is the feature, so renaming one renames the other. Once the chat's first request
+  is done, the model names it (the owner's decision, 2026-12-07; `ChatService._name`):
+  one short request with the last step's history and tools and a note after it, so the
+  prompt cache holds and only the note and the name are new tokens; thinking off, 32
+  tokens. A reply that is not a name (a sentence, markup) keeps the request's line
+  (`titles.named`). `Chat.named` says who named it; the user's name is never replaced,
+  and a feature's chat keeps the feature's title. Only the app does it (`name_chats`),
+  not eval runs or the tests that do not ask for it.
 
 Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
 complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).

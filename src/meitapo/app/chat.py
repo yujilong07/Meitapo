@@ -258,6 +258,14 @@ RESUMED = {
     "stopped": "The user stopped this task here and now asked to go on with it. Continue the task from where it stopped.",
     "interrupted": "Meitapo was closed while this task ran and is open again. Continue the task from where it stopped.",
 }
+# Asked once a chat's first request is done (ChatService._name), after the same history,
+# so the prompt cache holds: only this note and the name are new tokens.
+NAME_ASK = (
+    "[Meitapo] Note from the app: name this conversation for the user's list of tasks: 2 to 6 words "
+    "in the language of the user's request, saying what it is about. Reply with the name only: no "
+    "quotes, no full stop."
+)
+NAME_TOKENS = 32
 # Times a task that Meitapo's closing interrupted goes on by itself when Meitapo opens again.
 # Bounded: a task that makes the app close (it runs out of memory) must not start forever.
 AUTO_RESUMES = 2
@@ -385,6 +393,9 @@ class CheckResult:
 class Chat(BaseModel):
     id: str = Field(default_factory=_id)
     title: str = ""
+    # Who named it: its first request (to start with), the model once that request is done
+    # (ChatService._name), or the user (rename), whose name is never replaced.
+    named: Literal["request", "model", "user"] = "request"
     messages: list[Message] = []
     created: float = Field(default_factory=_now)
     updated: float = Field(default_factory=_now)
@@ -645,6 +656,7 @@ class ChatService:
         mcp_hub: mcp.McpHub | None = None,
         keep_mcp_tool: Callable[[str, str], None] = lambda server, tool: None,
         resume_interrupted: bool = False,
+        name_chats: bool = False,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -690,6 +702,8 @@ class ChatService:
         # Projects and their features group chats (app/projects.py).
         self.projects = projects or ProjectStore(self.root.parent / "projects.json")
         self._resumed: dict[str, str] = {}  # task id -> what stopped it, until it goes on
+        self._name_chats = name_chats  # the model names a chat after its first request (the app)
+        self._naming: set[asyncio.Task[None]] = set()  # kept until done (the loop holds weak refs)
         self._load()
         # The app's own tasks go on after it closed; an eval sitting starts clean (its round
         # shares one tasks.json, and an old scenario must not run in a new one's time).
@@ -787,8 +801,8 @@ class ChatService:
                 self.update_feature(chat.feature, title=text)
             except ProjectError:
                 pass  # the feature is gone; the chat keeps its own name
-        if chat.title != text:
-            chat.title = text
+        if chat.title != text or chat.named != "user":
+            chat.title, chat.named = text, "user"  # the model never renames it after this
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
         return chat
@@ -935,7 +949,47 @@ class ChatService:
         finally:
             self._running = None
             self._end(task, outcome or _outcome(chat, task))
-            self._pump()
+            if self._wants_name(chat, task) and (base_url := self._base_url()) is not None:
+                # The request is made now: a follow-up that starts next joins the chat at once.
+                naming = asyncio.get_running_loop().create_task(self._name(chat, base_url, self._name_payload(chat)))
+                self._naming.add(naming)
+                naming.add_done_callback(self._naming.discard)
+            self._pump()  # the next task's request waits for the name's at the model server
+
+    def _wants_name(self, chat: Chat, task: Task) -> bool:
+        """The chat's first request is done (answered, asked, reported) and nobody named it:
+        not the user, not a feature (its title is the user's)."""
+        first = sum(m.role == "user" for m in chat.messages) == 1
+        return (
+            self._name_chats and first and chat.named == "request" and not chat.feature
+            and task.outcome in ("answered", "asked", "reported", "rejected") and chat.id not in self._deleted
+        )  # fmt: skip
+
+    def _name_payload(self, chat: Chat) -> dict:
+        """The request for a chat's name: the last step's request with NAME_ASK after it,
+        so only the new tokens cost time."""
+        payload = self._payload(chat, self._policy_for(chat.id), thinking=False, choice="none")
+        payload["messages"].append({"role": "user", "content": NAME_ASK})
+        payload |= {"stream": False, "max_tokens": NAME_TOKENS}
+        payload.pop("stream_options", None)
+        return payload
+
+    async def _name(self, chat: Chat, base_url: str, payload: dict) -> None:
+        """The model names the chat (NAME_ASK). A reply that is not a name, or any failure,
+        keeps the name from the request."""
+        try:
+            async with self._client_factory() as client:
+                response = await client.post(f"{base_url}/v1/chat/completions", json=payload)
+                response.raise_for_status()
+                text = response.json()["choices"][0]["message"].get("content") or ""
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return
+        title = _titles.named(_clean(text), TITLE_LENGTH)
+        if title is None or chat.named != "request" or chat.id in self._deleted:
+            return  # not a name, or the user named it meanwhile
+        chat.title, chat.named = title, "model"
+        self._save(chat)
+        self.bus.publish("chats", chats=self.list())
 
     def _end(self, task: Task, outcome: str) -> None:
         self._resumed.pop(task.id, None)  # taken out of the queue before it went on
@@ -1894,6 +1948,23 @@ class ChatService:
             written = {path: _read_text(root / path) or "" for path in relative}
             return await self._guided_check(chat, answer, client, base_url, request, plan, written)
 
+    def _payload(self, chat: Chat, policy: Policy | None, thinking: bool, choice: str | None) -> dict:
+        """A step's request: the chat's history and the task's tools (the prefix the cache keys on)."""
+        payload: dict = {
+            "messages": history(chat, policy, self._language, self._about(), self._scope(chat), self._rules.get(chat.id, "")),
+            "stream": True,
+            "cache_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": thinking},
+            "stream_options": {"include_usage": True},
+        }
+        if policy:
+            payload["tools"] = STEP_SPECS + [tool.spec() for tool in self._mcp.get(chat.id, {}).values()]
+            if choice:
+                payload["tool_choice"] = choice
+        if choice == "none" or not policy:
+            payload["max_tokens"] = WORDS_MAX_TOKENS
+        return payload
+
     async def _stream(
         self,
         chat: Chat,
@@ -1909,19 +1980,7 @@ class ChatService:
         `watch_repeats`: stop an answer that starts like an earlier one; `copies`: one that
         has a whole sentence of an earlier one (`_copied`). Either is cut (`repeat`)."""
         policy = self._policy_for(chat.id)
-        payload: dict = {
-            "messages": history(chat, policy, self._language, self._about(), self._scope(chat), self._rules.get(chat.id, "")),
-            "stream": True,
-            "cache_prompt": True,
-            "chat_template_kwargs": {"enable_thinking": thinking},
-            "stream_options": {"include_usage": True},
-        }
-        if policy:
-            payload["tools"] = STEP_SPECS + [tool.spec() for tool in self._mcp.get(chat.id, {}).values()]
-            if choice:
-                payload["tool_choice"] = choice
-        if choice == "none" or not policy:
-            payload["max_tokens"] = WORDS_MAX_TOKENS
+        payload = self._payload(chat, policy, thinking, choice)
         pending_content: list[str] = []
         pending_reasoning: list[str] = []
         last_flush = 0.0

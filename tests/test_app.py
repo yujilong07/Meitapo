@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from meitapo.agent.workflows import guidance
 from meitapo.app import runtime as runtime_module
 from meitapo.app.chat import TITLE_LENGTH, Chat, ChatError, ChatService, Message, title_of
+from meitapo.app.titles import named
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime, Phase, RuntimeBusy, RuntimeDeps
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
@@ -1128,3 +1129,15 @@ def test_a_task_can_be_renamed_and_the_name_stays(tmp_path: Path):
         assert client.patch("/api/chats/nope", headers=headers, json={"title": "x"}).status_code == 404
     reloaded = ChatService(RecordingBus(), lambda: None, root=tmp_path / "chats")
     assert reloaded.get(chat.id).title == "Кошик покупця"
+
+
+def test_the_models_name_for_a_task_is_cleaned_or_refused():
+    assert named("«Кошик і оплата».", 48) == "Кошик і оплата"
+    assert named('"Shop API"\n\nThis names the task.', 48) == "Shop API"
+    assert named("**Підрахунок рядків**", 48) == "Підрахунок рядків"
+    assert named("# Налаштування CI!", 48) == "Налаштування CI"
+    assert named("C++: збірка", 48) == "C++: збірка"
+    assert named("", 48) is None and named("  \n ", 48) is None
+    assert named("<tool_call>answer</tool_call>", 48) is None
+    assert named("один два три чотири п'ять шість сім вісім дев'ять десять одинадцять", 48) is None
+    assert len(named("Дуже довга назва " + "слово " * 8, 30) or "") <= 30
