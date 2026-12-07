@@ -63,7 +63,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
                                                    code or named in prose stays
     is refused a call and writes what it will do   the refusal says the fact and the next step
     next instead of answering (Qwen3 1.7B)         (another way, or answer and say what was not
-                                                   done); the same note for every kind of call
+                                                   done); the same note for every kind of call;
+                                                   its answer is not judged "going on" (a
+                                                   refused call did nothing)
+    says again, as its answer, the words it said   no copy: only answers to earlier requests
+    with a refused call (Qwen3 1.7B)               are compared; the note on a copy claims
+                                                   nothing about those answers
     writes hundreds of calls in one step (Qwen3    the stream stops past MAX_STEP_CALLS; the
     1.7B: read_file at line 1, 2, 3, ...)          calls before it run, the task goes on
     "fixes" a failing assert by changing the       refused (in the app's repair and in its own
@@ -695,6 +700,20 @@ def test_is_refused_a_call_and_says_what_it_will_do(home: Path, tmp_path: Path, 
     assert chat.messages[1].tool_calls[0].status == "rejected"
     assert model.requests[1]["messages"][-1]["content"] == chat_module._not_allowed(refused)
     assert chat.messages[-1].content.startswith("Не вийшло")
+    # A refused call did nothing: the answer is not judged as "going on with the work"
+    # (Qwen3 1.7B judged a plain answer so, and was pushed into writing a file).
+    assert all(r.get("stream") for r in model.requests) and not kinds(chat, "push")
+
+
+def test_says_again_the_words_it_said_with_a_refused_call(home: Path, tmp_path: Path):
+    """Qwen3 1.7B wrote "I cannot list ~/Документи: the user did not allow it" with the
+    call, then the same words as its answer. They were taken for a copy of an earlier
+    answer, and the note told it that answers saying it had no access were wrong."""
+    said = "Не можу переглянути файли у ~/Документи, оскільки ви не дозволили доступ до цієї теки. Що знаю: нічого."
+    steps = [sse({"content": said}, call("list_dir", {"path": "~/Документи"})), words(said)]
+    chat, _ = run_task(home, tmp_path, "що в моїх документах?", steps, decide="reject")
+    assert chat.messages[-1].content == said and chat.messages[-1].status == "done"
+    assert [m for m in chat.messages if m.role == "note"] == []
 
 
 def test_a_users_json_is_not_taken_for_a_call(home: Path, tmp_path: Path):

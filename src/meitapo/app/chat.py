@@ -247,19 +247,23 @@ HANDOFF_REASONS = {
     "check_edit": "the proposed fix changed the check that failed instead of the code it checks",
 }
 NUDGE = (
-    "[Meitapo] Note from the app: in this chat you can use tools on the user's files and run commands. "
-    "Earlier answers that said you have no access were wrong. Do the user's last request now, with the tools."
+    "[Meitapo] Note from the app: your reply began like an answer to an earlier request, so it was "
+    "stopped. In this chat you can use tools on the user's files and run commands (each one the user "
+    "approves). Do the user's last request now."
 )
 # Said of a command that was running when Meitapo closed: it ran, maybe in part.
 INTERRUPTED_RUNNING = (
     "Interrupted while it ran: Meitapo was closed. Its effects may be partial; check the state before going on."
 )
 # What the model reads when the user said no: the fact, and the move that is left (a small
-# model asked for the same again, or said in words that it would ask: Qwen3 1.7B).
+# model asked for the same again, or said in words that it would ask: Qwen3 1.7B). Answering
+# comes first: told to "do the parts that do not need it", Qwen3 1.7B said back "I will
+# proceed with the parts..." and called nothing.
 NOT_ALLOWED = (
     "The user did not allow {what}. Asking again, or getting the same by another tool, path or "
-    "command, will not change that. Go on without it: do the parts of the task that do not need "
-    "it, then answer from what you know and the steps above, and say what you could not do."
+    "command, will not change that. Answer from what you know and the steps above, and say what "
+    "you could not do; only if the rest of the task does not need it, make its next step with a "
+    "tool call instead."
 )
 
 
@@ -1861,12 +1865,15 @@ class ChatService:
         None when unknown or not asked: an answer, as before.
 
         One short request, only where it can matter: words with a question mark, or words
-        in a chat that works on files (a project's, or one where tools ran). A plain
-        answer in a plain chat costs nothing extra."""
+        in a chat that works on files (a project's, or one where tools ran; a call the user
+        refused did nothing). A plain answer in a plain chat costs nothing extra: a small
+        model judged one "going on" after a refused list_dir (Qwen3 1.7B)."""
         base_url = self._base_url()
         if answer.status != "done" or answer.kind or base_url is None or not answer.content.strip():
             return None
-        works = bool(chat.project) or any(m.tool_calls for m in chat.messages if m is not answer)
+        works = bool(chat.project) or any(
+            c.status != "rejected" for m in chat.messages if m is not answer for c in m.tool_calls
+        )
         if not (guided.may_ask(answer.content) or works):
             return None
         async with self._client_factory() as client:
@@ -2037,7 +2044,11 @@ class ChatService:
                 pending_reasoning.clear()
             last_flush = now
 
-        said = [m.content for m in chat.messages if m.role == "assistant" and m is not answer and m.content]
+        # Answers to earlier requests: words said with a step of this one are part of its
+        # answer (a refused call's words, said again as the answer, are no copy).
+        at = next((i for i, m in enumerate(chat.messages) if m is answer), len(chat.messages))
+        turn = max((i for i, m in enumerate(chat.messages[:at]) if m.role == "user"), default=0)
+        said = [m.content for m in chat.messages[:turn] if m.role == "assistant" and m.content]
         earlier = {_probe(text) for text in said}
         earlier.discard("")
         said_flat = [" ".join(text.split()) for text in said]
