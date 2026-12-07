@@ -34,7 +34,20 @@ DISK_MARGIN_BYTES = 512 * 1024**2
 # The registry is read, changed and written whole: one change at a time (the model store
 # downloads in its own threads while the runtime installs and imports).
 _REGISTRY = threading.RLock()
+# One download of a file at a time: the model store and the runtime may both pull the same
+# quantisation (the second waits, then finds the files there).
+_PULLS: dict[Path, threading.Lock] = {}
+_PULLS_GUARD = threading.Lock()
 
+
+class NoDiskSpace(DownloadError):
+    pass
+
+
+def _pulling(remote: RemoteQuant, root: Path) -> threading.Lock:
+    first = (root / remote.repo.replace("/", "--") / remote.files[0].filename).resolve()
+    with _PULLS_GUARD:
+        return _PULLS.setdefault(first, threading.Lock())
 
 
 class InstalledModel(BaseModel):
@@ -170,6 +183,12 @@ class ModelStore:
         `identity` (a catalog entry) supplies id, name, family and roles; the
         architecture always comes from the downloaded header.
         """
+        with _pulling(remote, self.root):
+            return self._pull(client, remote, identity, progress)
+
+    def _pull(
+        self, client: httpx.Client, remote: RemoteQuant, identity: ModelSpec | None, progress: ProgressFn | None
+    ) -> InstalledModel:
         target_dir = self.root / remote.repo.replace("/", "--")
         _check_disk_space(target_dir, remote.files)
         files = tuple(target_dir / f.filename for f in remote.files)
@@ -194,6 +213,23 @@ class ModelStore:
         return self._add(
             InstalledModel(spec=spec, quant=remote.quant, files=files, source=f"hf:{remote.repo}", managed=True)
         )
+
+    def discard(self, remote: RemoteQuant) -> None:
+        """What a stopped download of `remote` left: its partial file and the parts of a
+        split model that finished, unless an installed model uses them. The repo's folder
+        goes when it is empty (other quantisations stay)."""
+        target_dir = self.root / remote.repo.replace("/", "--")
+        with _pulling(remote, self.root), _REGISTRY:
+            used = {f.resolve() for m in self.list() for f in m.files}
+            for remote_file in remote.files:
+                dest = target_dir / remote_file.filename
+                dest.with_name(dest.name + ".part").unlink(missing_ok=True)
+                if dest.exists() and dest.resolve() not in used:
+                    dest.unlink()
+            try:
+                target_dir.rmdir()
+            except OSError:
+                pass
 
 
     def add_sampling(self, client: httpx.Client, model: InstalledModel) -> InstalledModel:
@@ -277,4 +313,4 @@ def _check_disk_space(target_dir: Path, files: tuple[RemoteFile, ...]) -> None:
         needed += f.size - (part.stat().st_size if part.exists() else 0)
     free = shutil.disk_usage(nearest_existing(target_dir)).free
     if needed + DISK_MARGIN_BYTES > free:
-        raise DownloadError(f"not enough disk space: need {needed / 1e9:.1f} GB, {free / 1e9:.1f} GB free")
+        raise NoDiskSpace(f"not enough disk space: need {needed / 1e9:.1f} GB, {free / 1e9:.1f} GB free")

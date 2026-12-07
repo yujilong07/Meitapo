@@ -5,6 +5,7 @@ Models are judged by `models/market.py` with the runtime's view of this machine.
 download runs in its own thread and is published as it goes (`market` events); cancelled,
 it stops at the next block and its partial file is deleted. Installing never touches the
 running model: the user chooses a model (the runtime's `choose`) when it is there.
+Removing never takes the files of the model that runs or is being started.
 
 Errors the user sees are Refusals with codes the interface translates.
 """
@@ -26,7 +27,8 @@ from meitapo.catalog import Catalog
 from meitapo.download import DownloadError
 from meitapo.errors import Refusal
 from meitapo.models import market
-from meitapo.models.hub import HubError, find_quant, list_quants
+from meitapo.models.hub import HubError, RemoteQuant, find_quant, list_quants
+from meitapo.models.store import NoDiskSpace
 
 log = logging.getLogger(__name__)
 
@@ -74,15 +76,16 @@ class ModelMarket:
         return [o.model_dump(mode="json") for o in offers]
 
     def installed(self) -> list[dict]:
-        """Installed models judged for this machine, with what removing one would do."""
+        """Installed models judged for this machine, with what removing one would do and
+        whether it can be the main model (a guard or reviewer model cannot)."""
         profile, prefs, calibration = self._judging()
-        running = self.runtime.state.model
         out = []
         for model in self.runtime.deps.store.list():
             judged = market.offer(model.spec.model_copy(update={"quants": (model.quant,)}), profile, prefs, calibration,
                                   self._installed(), source=model.source.split(":", 1)[0])  # fmt: skip
-            in_use = running is not None and (running.model_id, running.quant) == (model.id, model.quant)
-            out.append({**judged.model_dump(mode="json"), "in_use": in_use, "managed": model.managed})
+            in_use = self.runtime.uses(model.id, model.quant)
+            main = "main" in model.spec.roles
+            out.append({**judged.model_dump(mode="json"), "in_use": in_use, "managed": model.managed, "main": main})
         return out
 
     def search(self, query: str) -> list[dict]:
@@ -99,7 +102,9 @@ class ModelMarket:
         profile, prefs, calibration = self._judging()
         with self._client() as client:
             try:
-                judged = market.remote_offer(client, repo, profile, prefs, calibration, self._installed())
+                judged = market.remote_offer(
+                    client, repo, profile, prefs, calibration, self._installed(), Catalog.load_default()
+                )
             except HubError as exc:
                 raise Refusal(str(exc), "market.not_found", repo=repo) from exc
             except httpx.HTTPError as exc:
@@ -131,9 +136,13 @@ class ModelMarket:
         stop.set()
 
     def remove(self, model_id: str, quant: str) -> None:
-        running = self.runtime.state.model
-        if running is not None and (running.model_id, running.quant) == (model_id, quant):
-            raise Refusal(f"{model_id} {quant} is the model running now", "market.in_use")
+        if self.runtime.uses(model_id, quant):
+            raise Refusal(f"{model_id} {quant} runs or is being started now", "market.in_use")
+        found = self.runtime.deps.store.find(model_id, quant)
+        if found is not None and found.source.startswith("ollama:"):
+            # Ollama's models are listed from Ollama itself: unlisted, they come back.
+            name = found.source.removeprefix("ollama:")
+            raise Refusal(f"{name} belongs to Ollama: remove it there", "market.ollama", name=name)
         try:
             self.runtime.deps.store.remove(model_id, quant)
         except (KeyError, ValueError) as exc:
@@ -155,21 +164,25 @@ class ModelMarket:
                 last = now
                 self._update(download_id, done=done, total=total)
 
-        remote = None
+        remote: RemoteQuant | None = None
         try:
             with self._client() as client:
                 remote = find_quant(list_quants(client, item.repo), item.quant)
                 if remote is None:
                     raise HubError(f"{item.repo} has no {item.quant}")
                 self._update(download_id, total=remote.size)
-                identity = next((m for m in Catalog.load_default() if m.gguf_repo == item.repo), None)
+                identity = market.identity(Catalog.load_default(), item.repo)
                 installed = store.pull(client, remote, identity=identity, progress=progress)
         except _Cancelled:
-            self._drop_partial(remote)
             self._update(download_id, status="cancelled")
+            if remote is not None:
+                store.discard(remote)  # the user asked it to stop: nothing stays behind
             return
         except HubError:
             self._update(download_id, status="failed", error_code="market.not_found")
+            return
+        except NoDiskSpace:
+            self._update(download_id, status="failed", error_code="market.disk")
             return
         except (httpx.HTTPError, DownloadError):
             self._update(download_id, status="failed", error_code="market.offline")
@@ -187,17 +200,6 @@ class ModelMarket:
                 self._cancel.pop(download_id, None)
         self._update(download_id, status="done", model_id=installed.id, done=remote.size, total=remote.size)
         self.runtime.refresh_choices()
-
-    def _drop_partial(self, remote: object) -> None:
-        """A cancelled download leaves nothing behind (the user asked for it to stop)."""
-        files = getattr(remote, "files", ())
-        folder = self.runtime.deps.store.root / str(getattr(remote, "repo", "")).replace("/", "--")
-        for remote_file in files:
-            (folder / (remote_file.filename + ".part")).unlink(missing_ok=True)
-        try:
-            folder.rmdir()  # only when empty: other quants of the repo stay
-        except OSError:
-            pass
 
     # -- helpers ---------------------------------------------------------------------
 

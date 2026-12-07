@@ -1095,3 +1095,36 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   whose line is not in the file as it is now is dismissed like a syntax error the app
   does not find. Qwen3 1.7B, reviewing a fix that had passed its check, reported the old
   line as still there, and the model broke the working code after it.
+
+## 54. A model store: any GGUF model, judged for this machine before it is downloaded (2026-12-07)
+- The owner: choosing a model opens a store where any model can be installed, with
+  recommendations for the user's hardware. The old picker offered only the catalog.
+- Three tabs (`app/market.py`, `models/market.py`, `ModelStore.svelte`): the catalog
+  judged here (the planner's own pick first and marked, one quantisation recommended
+  each); a search of Hugging Face (repos with GGUF files, most downloaded first); what is
+  installed. A repo is judged without downloading it: its files are listed, and the
+  smallest file's header is read over HTTP ranges, so the architecture is the file's own
+  (never guessed from the name).
+- Each quantisation is judged by the planner (`assign`), the same code that launches it.
+  It "fits" only with a context the work can use (`Preferences.min_context`, or the
+  model's whole context if shorter). The one recommended is the best quality that reaches
+  the speed the user chose, else the fastest that fits. A speed is called measured only
+  when this machine measured its devices with all of the machine (as the running model's).
+- A repo the catalog downloads from is offered and installed under the catalog's id
+  (`market.identity`), so its card knows it is installed.
+- Downloads run in their own threads beside the working model and never stop it; the
+  user chooses the new model when it is there. A cancelled download deletes what it left
+  (the partial file and finished parts of a split model no installed model uses). One
+  download of a file at a time: the store and the runtime may both pull the same
+  quantisation, the second waits for the first (`ModelStore.pull`).
+- Removing refuses the model that runs or is being downloaded or started
+  (`ModelRuntime.uses`), and Ollama's models (Ollama lists them again: they are deleted
+  in Ollama). Guard and reviewer models are listed but not offered as the main model.
+- Gated repos (an agreement on the website first) are shown but not downloaded: Meitapo
+  holds no Hugging Face account, and getting around the agreement is not done.
+- The CUDA offer, the model run instead of the saved one, and the build's notes are shown
+  in the store too (`EngineNotes`, `SubstituteWarning`, shared with the first-run screen).
+- Rejected: Ollama's library as a source (another registry and format for the same
+  GGUF files; possible later); downloading files to read their header (gigabytes to judge
+  one model); a separate "advanced" quantisation list (the select lists them all, the
+  recommended one marked).

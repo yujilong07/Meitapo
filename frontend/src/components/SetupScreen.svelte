@@ -10,11 +10,12 @@
   import HardDrive from "@lucide/svelte/icons/hard-drive";
   import RotateCw from "@lucide/svelte/icons/rotate-cw";
   import X from "@lucide/svelte/icons/x";
+  import EngineNotes from "./EngineNotes.svelte";
+  import SubstituteWarning from "./SubstituteWarning.svelte";
   import { bytes, memory, speed, tokens } from "../lib/format";
-  import { errorText, noteText, t, tf } from "../lib/i18n";
+  import { errorText, t } from "../lib/i18n";
   import { untrack } from "svelte";
-  import { app, chooseModel, notify, retry, tryCuda } from "../lib/store.svelte";
-  import type { BuildSpeed } from "../lib/types";
+  import { app, chooseModel, notify, retry } from "../lib/store.svelte";
 
   let { dismissible, onClose }: { dismissible: boolean; onClose: () => void } = $props();
 
@@ -58,44 +59,6 @@
     }
     lastSample = { done: p.done, at: now };
   });
-
-  const buildName = (variant: string) => ({ cuda: "CUDA", vulkan: "Vulkan", cpu: "CPU", rocm: "ROCm" })[variant] ?? variant;
-  const speedText = (s: BuildSpeed) =>
-    tf("setup.cuda.speed", {
-      build: buildName(s.variant),
-      decode: speed(s.decode_tps),
-      prefill: speed(s.prefill_tps),
-      step: s.step_seconds.toFixed(1),
-    });
-  const trial = $derived(runtime.build_trial);
-  const substitute = $derived(runtime.substitute);
-  const substituteText = $derived.by(() => {
-    if (!substitute) return "";
-    const values = {
-      wanted: substitute.wanted_name,
-      needed: bytes(substitute.needed_bytes),
-      ram: bytes(substitute.free_ram_bytes),
-      gpu: bytes(substitute.free_gpu_bytes),
-      running: substitute.running_name ?? "",
-    };
-    const free = substitute.free_gpu_bytes ? tf("substitute.free.gpu", values) : tf("substitute.free", values);
-    return tf(substitute.running_name ? "substitute.running" : "substitute.none", { ...values, free });
-  });
-  const trialText = $derived.by(() => {
-    if (!trial) return "";
-    if (!trial.speeds.length) return tf("setup.cuda.no_gpu", { missing: trial.missing.join(", ") || "?" });
-    return tf(trial.kept ? "setup.cuda.kept" : "setup.cuda.removed", {
-      speeds: trial.speeds.map(speedText).join("; "),
-    });
-  });
-
-  async function startCuda() {
-    try {
-      await tryCuda();
-    } catch (error) {
-      notify(error);
-    }
-  }
 
   async function start() {
     if (!selected) return;
@@ -147,13 +110,7 @@
         <button class="btn" onclick={() => retry().catch((e) => notify(e))}><RotateCw size={14} /> {t("setup.retry")}</button>
       </div>
     {:else}
-      {#if substitute}
-        <div class="warn">
-          <CircleAlert size={16} />
-          <span>{substituteText}</span>
-          <button class="btn small" onclick={() => retry().catch((e) => notify(e))}><RotateCw size={13} /> {t("substitute.retry")}</button>
-        </div>
-      {/if}
+      <div class="warning"><SubstituteWarning /></div>
 
       <div class="hw" aria-label={t("setup.hardware")}>
         <span><Cpu size={14} /><b>{runtime.hardware.cpu}</b></span>
@@ -192,24 +149,7 @@
       </div>
 
       <div class="notes">
-        <p>{t("setup.engine")}: {runtime.engine_installed ? t("setup.engine.ok") : t("setup.engine.missing")}</p>
-        {#each runtime.engine_notes as note (note.code + note.message)}
-          <p title={note.message}>{noteText(note)}</p>
-        {/each}
-        {#if runtime.cuda_offer}
-          {@const offer = runtime.cuda_offer}
-          <p>
-            {tf("setup.cuda.offer", { size: bytes(offer.download_bytes) })}
-            {#if offer.current}{tf("setup.cuda.now", { speed: speedText(offer.current) })}{/if}
-          </p>
-          <p><button class="btn small" onclick={startCuda}><Download size={13} /> {tf("setup.cuda.try", { size: bytes(offer.download_bytes) })}</button></p>
-        {:else if trial}
-          <p>{trialText}</p>
-        {/if}
-        {#each runtime.ollama_skipped as item (item.name)}
-          <p title={item.detail}>{tf(`ollama.skipped.${item.reason}`, { name: item.name })}</p>
-        {/each}
-        <p>{t("setup.speed")}: {t("setup.speed.hint")}</p>
+        <EngineNotes><p>{t("setup.speed")}: {t("setup.speed.hint")}</p></EngineNotes>
       </div>
 
       <div class="actions">
@@ -392,13 +332,6 @@
 
   .notes {
     margin-top: 10px;
-    font-size: 12.5px;
-    line-height: 1.5;
-    color: var(--secondary);
-  }
-
-  .notes p {
-    margin: 4px 0 0;
   }
 
   .actions {
@@ -462,28 +395,14 @@
     color: var(--secondary);
   }
 
-  .warn,
+  .warning:not(:empty) {
+    margin-top: 18px;
+  }
+
   .problem {
     margin-top: 18px;
     padding: 12px 14px;
     border-radius: var(--r-m);
-  }
-
-  .warn {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 8px 10px;
-    align-items: start;
-    background: var(--orange-soft);
-  }
-
-  .warn :global(svg) {
-    color: var(--orange);
-  }
-
-  .warn .btn {
-    grid-column: 2;
-    justify-self: start;
   }
 
   .problem {

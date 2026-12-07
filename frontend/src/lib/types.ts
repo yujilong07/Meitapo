@@ -349,6 +349,7 @@ export interface Fit {
   total_layers: number;
   context: number;
   est_decode_tps: number;
+  measured: boolean; // the speed was measured on this computer, else it is an estimate
   needed_bytes: number | null;
   quality: number;
   recommended: boolean;
@@ -366,6 +367,7 @@ export interface Offer {
   top?: boolean; // the planner's own pick for this computer
   in_use?: boolean; // installed list only
   managed?: boolean; // installed list only: Meitapo owns the files and deletes them
+  main?: boolean; // installed list only: it can be the main model (a guard or reviewer cannot)
 }
 
 export interface Listing {

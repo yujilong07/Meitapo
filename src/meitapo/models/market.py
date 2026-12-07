@@ -26,6 +26,7 @@ from meitapo.catalog.spec import ModelSpec
 from meitapo.calibration import Calibration
 from meitapo.hardware import HardwareProfile
 from meitapo.models.hub import HF_URL, HubError, RemoteQuant, list_quants, remote_spec
+from meitapo.planner.measuring import pool_measured, pools
 from meitapo.planner.planner import SPEED_TARGET_TPS, NoFeasiblePlan, Preferences, assign, plan
 
 SEARCH_LIMIT = 24
@@ -59,6 +60,7 @@ class Fit(_Frozen):
     total_layers: int = 0
     context: int = 0
     est_decode_tps: float = 0.0
+    measured: bool = False  # the speed comes from a measurement on this machine, not an estimate
     needed_bytes: int | None = None  # memory it needs, when it does not fit
     quality: float = 0.0  # 0..1, from the bits per weight
     recommended: bool = False
@@ -84,6 +86,12 @@ class Offer(_Frozen):
 
 def valid_repo(repo: str) -> bool:
     return bool(REPO_RE.match(repo)) and ".." not in repo
+
+
+def identity(catalog: Catalog, repo: str) -> ModelSpec | None:
+    """The catalog's entry for a repo it downloads from: a model installed from that repo
+    is registered under the catalog's id, name and roles (`ModelStore.pull`)."""
+    return next((m for m in catalog if m.gguf_repo == repo), None)
 
 
 def search(client: httpx.Client, query: str, limit: int = SEARCH_LIMIT) -> list[Listing]:
@@ -120,9 +128,11 @@ def remote_offer(
     prefs: Preferences,
     calibration: Calibration | None = None,
     installed: set[tuple[str, str]] | None = None,
+    catalog: Catalog | None = None,
 ) -> Offer:
     """A repo's model, judged for this machine. Several models in one repo: the base one
-    (the shortest name), as `find_quant` picks it."""
+    (the shortest name), as `find_quant` picks it. A repo the catalog knows is offered under
+    the catalog's id, the one its download is installed under."""
     if not valid_repo(repo):
         raise HubError(f"not a Hugging Face repo id: {repo!r}")
     groups: dict[str, list[RemoteQuant]] = defaultdict(list)
@@ -132,14 +142,16 @@ def remote_offer(
         raise HubError(f"{repo} has no GGUF files llama.cpp can load")
     model_id = min(groups, key=len)
     quants = sorted(groups[model_id], key=lambda q: q.size)
-    header = remote_spec(client, quants[0], model_id=model_id)  # the architecture is the same in each
-    spec = header.model_copy(
-        update={
-            "quants": tuple(q.quant for q in quants),
-            "file_size_gb": {q.quant: q.size / 1e9 for q in quants},
-            "gguf_repo": repo,
-        }
-    )
+    known = identity(catalog, repo) if catalog is not None else None
+    header = remote_spec(client, quants[0], model_id=known.id if known else model_id)  # the same in each
+    update: dict[str, object] = {
+        "quants": tuple(q.quant for q in quants),
+        "file_size_gb": {q.quant: q.size / 1e9 for q in quants},
+        "gguf_repo": repo,
+    }
+    if known is not None:
+        update |= {"name": known.name, "family": known.family, "quality": known.quality, "roles": known.roles}
+    spec = header.model_copy(update=update)
     return offer(spec, profile, prefs, calibration, installed, source="hf")
 
 
@@ -241,5 +253,7 @@ def _fit(
         total_layers=a.total_layers,
         context=a.context,
         est_decode_tps=a.est_decode_tps,
+        # Measured with all of the machine only (as the runtime says of the running model).
+        measured=prefs.share == 100 and all(pool_measured(calibration, pool) for pool in pools(a)),
         quality=quality,
     )

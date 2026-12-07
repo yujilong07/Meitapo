@@ -153,3 +153,80 @@ def test_hugging_face_out_of_reach_is_said(tmp_path: Path):
     failed = _finished(market)
     assert (failed["status"], failed["error_code"]) == ("failed", "market.offline")
     runtime.stop()
+
+
+def test_a_full_disk_is_said_as_a_full_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    runtime, market, _ = _running(tmp_path, hub())
+    monkeypatch.setattr("meitapo.models.store.DISK_MARGIN_BYTES", 10**18)
+    market.download(REPO, "Q4_K_M")
+    failed = _finished(market)
+    assert (failed["status"], failed["error_code"]) == ("failed", "market.disk")
+    runtime.stop()
+
+
+def test_a_cancelled_split_download_leaves_no_finished_part(tmp_path: Path):
+    parts = {"Big-Q4_K_M-00001-of-00002.gguf": b"one" * 1000, "Big-Q4_K_M-00002-of-00002.gguf": b"two" * 1000}
+    gate = threading.Event()
+    asked = threading.Event()
+
+    def split_hub(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/api/models/{REPO}":
+            siblings = [{"rfilename": n, "size": len(d), "lfs": {"sha256": hashlib.sha256(d).hexdigest()}}
+                        for n, d in parts.items()]  # fmt: skip
+            return httpx.Response(200, json={"siblings": siblings})
+        name = request.url.path.removeprefix(f"/{REPO}/resolve/main/")
+        if name.endswith("00002-of-00002.gguf"):
+            asked.set()
+            gate.wait(5)  # part 2 is held until the download was cancelled
+        return httpx.Response(200, content=parts[name]) if name in parts else httpx.Response(404)
+
+    runtime, market, _ = _running(tmp_path, split_hub)
+    started = market.download(REPO, "Q4_K_M")
+    assert asked.wait(5)  # part 1 is on the disk now
+    folder = runtime.deps.store.root / REPO.replace("/", "--")
+    assert (folder / "Big-Q4_K_M-00001-of-00002.gguf").is_file()
+    market.cancel(started.id)
+    gate.set()
+    assert _finished(market)["status"] == "cancelled"
+    deadline = time.monotonic() + 5
+    while folder.exists() and time.monotonic() < deadline:  # cleaned after the status is published
+        time.sleep(0.02)
+    assert not folder.exists()
+    runtime.stop()
+
+
+def test_a_model_being_started_is_not_removed(tmp_path: Path):
+    from meitapo.app.runtime import ModelRef
+
+    runtime, market, _ = _running(tmp_path, hub())
+    market.download(REPO, "Q4_K_M")
+    _finished(market)
+    # The user chose it: the runtime downloads or loads it now (its worker holds the files).
+    with runtime._busy:
+        runtime._target = ModelRef(id="small-coder", quant="Q4_K_M")
+        with pytest.raises(Refusal) as refused:
+            market.remove("small-coder", "Q4_K_M")
+        assert refused.value.code == "market.in_use"
+        assert next(o for o in market.installed() if o["model_id"] == "small-coder")["in_use"]
+    market.remove("small-coder", "Q4_K_M")  # started and gone: it may go
+    assert runtime.deps.store.find("small-coder", "Q4_K_M") is None
+    runtime.stop()
+
+
+def test_ollama_models_are_removed_in_ollama_and_helpers_are_not_offered_as_main(tmp_path: Path):
+    runtime, market, _ = _running(tmp_path, hub())
+    store = runtime.deps.store
+    tiny = store.find("tiny", "Q4_K_M")
+    assert tiny is not None
+    ollama = tiny.model_copy(update={"spec": tiny.spec.model_copy(update={"id": "from-ollama"}),
+                                     "source": "ollama:from-ollama:latest", "managed": False})  # fmt: skip
+    guard = tiny.model_copy(update={"spec": tiny.spec.model_copy(update={"id": "a-guard", "roles": ("guard",)})})
+    store._add(ollama)
+    store._add(guard)
+    with pytest.raises(Refusal) as refused:
+        market.remove("from-ollama", "Q4_K_M")  # unlisted, Ollama's sync would list it again
+    assert refused.value.code == "market.ollama" and refused.value.params["name"] == "from-ollama:latest"
+    assert store.find("from-ollama", "Q4_K_M") is not None
+    main = {o["model_id"]: o["main"] for o in market.installed()}
+    assert main["tiny"] and main["from-ollama"] and not main["a-guard"]
+    runtime.stop()

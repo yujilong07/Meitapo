@@ -1,6 +1,7 @@
 <!-- The model store: models for this computer (the catalog, judged here), a search of
      Hugging Face (any GGUF model, judged from its header without downloading it), and what
-     is installed. Downloads run beside the working model; choosing one restarts with it. -->
+     is installed. Downloads run beside the working model; choosing one restarts with it.
+     What the running build and model say (a CUDA offer, a model run instead) is here too. -->
 <script lang="ts">
   import Check from "@lucide/svelte/icons/check";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
@@ -11,6 +12,9 @@
   import Search from "@lucide/svelte/icons/search";
   import Trash from "@lucide/svelte/icons/trash-2";
   import X from "@lucide/svelte/icons/x";
+  import { untrack } from "svelte";
+  import EngineNotes from "./EngineNotes.svelte";
+  import SubstituteWarning from "./SubstituteWarning.svelte";
   import Segmented from "./ui/Segmented.svelte";
   import { bytes, memory, speed, tokens } from "../lib/format";
   import { refusalText, t, tf } from "../lib/i18n";
@@ -49,7 +53,8 @@
     if (tab === "installed" && installed === null) load("installed");
   });
 
-  // A download that finished changes what is installed: read the lists again.
+  // A download that finished changes what is installed: read the lists again (and the
+  // model shown open in the search).
   let finished = $state(0);
   $effect(() => {
     const done = app.downloads.filter((d) => d.status === "done").length;
@@ -58,7 +63,10 @@
       recommended = null;
       installed = null;
       offers = {};
-      if (tab !== "search") load(tab);
+      untrack(() => {
+        if (tab !== "search") load(tab);
+        if (open !== null) judge(open);
+      });
     }
   });
 
@@ -84,7 +92,10 @@
 
   async function show(repo: string) {
     open = open === repo ? null : repo;
-    if (open === null || offers[repo]) return;
+    if (open !== null && !offers[repo]) await judge(repo);
+  }
+
+  async function judge(repo: string) {
     offers[repo] = "loading";
     try {
       offers[repo] = await storeOffer(repo);
@@ -188,7 +199,10 @@
       </div>
       {#if f.fits}
         <div class="nums">
-          <span title={t("store.speed.hint")}>~{speed(f.est_decode_tps)} {t("unit.tps")}</span>
+          <span title={t("store.speed.hint")}>
+            {f.measured ? "" : "~"}{speed(f.est_decode_tps)} {t("unit.tps")}
+            <span class="faint">{f.measured ? t("settings.engine.measured") : t("settings.engine.estimated")}</span>
+          </span>
           <span>{t("setup.context")} {tokens(f.context)}</span>
           <span>{t("setup.size")} {bytes(f.size_bytes)}</span>
         </div>
@@ -218,14 +232,18 @@
           {#if inUse(o, f)}
             <span class="ok"><Check size={14} /> {t("store.in_use")}</span>
           {:else}
-            {#if o.managed !== undefined}
+            {#if o.source === "ollama"}
+              <span class="faint" title={tf("store.ollama.managed.title", { name: o.name })}>{t("store.ollama.managed")}</span>
+            {:else if o.managed !== undefined}
               {@const key = `${o.model_id}|${f.quant}`}
               <button class="btn small" class:danger={confirmRemove === key} onclick={() => remove(o, f)}>
                 <Trash size={13} />
                 {confirmRemove === key ? t("store.remove.confirm") : o.managed ? t("store.remove") : t("store.unlist")}
               </button>
             {/if}
-            <button class="btn small primary" disabled={!f.fits} onclick={() => use(o, f)}>{t("store.use")}</button>
+            {#if o.main !== false}
+              <button class="btn small primary" disabled={!f.fits} onclick={() => use(o, f)}>{t("store.use")}</button>
+            {/if}
           {/if}
         {:else if o.repo}
           <button class="btn small primary" disabled={!f.fits} onclick={() => install(o, f)}>
@@ -246,6 +264,7 @@
       <span><MemoryStick size={14} />{memory(runtime.hardware.ram_bytes)} {t("setup.ram")}</span>
       {#each runtime.hardware.gpus as gpu, i (i)}<span><Gpu size={14} />{gpu}</span>{/each}
     </div>
+    <SubstituteWarning />
 
     <Segmented options={TABS} value={tab} label={(v) => t(`store.tab.${v}` as never)} onpick={(v) => (tab = v)} name={t("store.title")} />
 
@@ -273,6 +292,7 @@
     <div class="list">
       {#if tab === "for_you"}
         <p class="lead">{t("store.for_you.lead")}</p>
+        <EngineNotes />
         {#if recommended === null}
           <div class="wait"><span class="spinner"></span>{t("store.loading")}</div>
         {:else}
@@ -292,10 +312,10 @@
           <input bind:value={query} placeholder={t("store.search.placeholder")} aria-label={t("store.tab.search")} />
           <button class="btn small primary" disabled={searching}>{t("store.search.go")}</button>
         </form>
-        {#if results === null}
-          <p class="lead">{t("store.search.lead")}</p>
-        {:else if searching}
+        {#if searching}
           <div class="wait"><span class="spinner"></span>{t("store.searching")}</div>
+        {:else if results === null}
+          <p class="lead">{t("store.search.lead")}</p>
         {:else if results.length === 0}
           <p class="lead">{t("store.search.empty")}</p>
         {:else}

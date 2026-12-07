@@ -116,3 +116,37 @@ def test_one_model_is_recommended_and_every_fit_holds_a_working_context(profile:
     assert all(f.context >= prefs.min_context for o in offers for f in o.fits if f.fits)
     fast = [o.best.est_decode_tps >= 8 for o in offers[1:] if o.best is not None]
     assert fast == sorted(fast, reverse=True)  # fast enough before slower
+
+
+def test_a_repo_the_catalog_knows_is_offered_under_the_catalog_id():
+    # Its download is installed under the catalog's id (ModelStore.pull with the identity):
+    # the offer uses the same id, or an installed quantisation would show as not installed.
+    known = Catalog.load_default().get("qwen3-1.7b").model_copy(update={"gguf_repo": REPO})
+    files = {"Tiny-Q4_K_M.gguf": MODEL, "Tiny-Q8_0.gguf": MODEL}
+    with FakeHub(files).client() as client:
+        got = remote_offer(client, REPO, load_profile(LAPTOP), Preferences(),
+                           installed={("qwen3-1.7b", "Q4_K_M")}, catalog=Catalog([known]))  # fmt: skip
+    assert (got.model_id, got.name) == ("qwen3-1.7b", known.name)
+    assert {f.quant: f.installed for f in got.fits} == {"Q4_K_M": True, "Q8_0": False}
+
+
+def test_a_speed_is_called_measured_only_when_this_machine_measured_it():
+    from meitapo.calibration import Calibration
+    from meitapo.engines.bench import Speeds, bench_result
+    from meitapo.models.market import offer
+    from meitapo.planner import assign
+
+    catalog = Catalog.load_default()
+    cpu_only = load_profile("laptop_cpu_only_8gb")
+    spec = catalog.get("qwen3-1.7b")
+    guessed = offer(spec, cpu_only, Preferences())
+    assert guessed.best is not None and not guessed.best.measured
+    a = assign(cpu_only, catalog, "qwen3-1.7b", "Q4_K_M")
+    speeds = Speeds(short_context=40, short_decode_tps=20, long_context=1040, long_decode_tps=18,
+                    prompt_tokens=1024, prefill_tps=200)  # fmt: skip
+    calibration = Calibration(fingerprint="x").with_result(bench_result(spec, a, speeds, threads=4))
+    measured = offer(spec, cpu_only, Preferences(), calibration)
+    assert measured.best is not None and measured.best.measured
+    # With part of the machine, a speed measured with all of it is an estimate.
+    shared = offer(spec, cpu_only, Preferences(share=50), calibration)
+    assert shared.best is not None and not shared.best.measured

@@ -225,6 +225,7 @@ class ModelRuntime:
         self._profile: HardwareProfile | None = None  # as the installed build can use it
         self._trying_cuda = False
         self._offer_lock = threading.Lock()  # the offer's check and set, against a trial starting
+        self._target: ModelRef | None = None  # the model a worker downloads or starts
 
     # -- public -----------------------------------------------------------------
 
@@ -236,6 +237,14 @@ class ModelRuntime:
     def start(self) -> None:
         """Detect, plan, and launch the model if everything is installed."""
         self._spawn(self._prepare)
+
+    def uses(self, model_id: str, quant: str) -> bool:
+        """The model runs, or is being downloaded or started: its files must stay."""
+        running = self.state.model
+        if running is not None and (running.model_id, running.quant) == (model_id, quant):
+            return True
+        target = self._target
+        return self._busy.locked() and target is not None and (target.id, target.quant) == (model_id, quant)
 
     def choose(self, model_id: str, quant: str) -> None:
         """Use this model from now on: download what is missing, then launch it."""
@@ -340,6 +349,7 @@ class ModelRuntime:
         return (ModelRef(id=best.id, quant=best.quant) if best else None), substitute
 
     def _install_and_launch(self, ref: ModelRef) -> None:
+        self._target = ref
         self._set(substitute=None)  # the user chose
         if self._hardware is None:
             self._hardware = self.deps.detect()
@@ -369,6 +379,7 @@ class ModelRuntime:
         self._offer_cuda(self.deps.find_engine(), ref.id)
 
     def _launch(self, ref: ModelRef) -> None:
+        self._target = ref
         profile = self._profile
         assert profile is not None
         catalog = self._catalog()
