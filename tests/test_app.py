@@ -1141,3 +1141,24 @@ def test_the_models_name_for_a_task_is_cleaned_or_refused():
     assert named("<tool_call>answer</tool_call>", 48) is None
     assert named("один два три чотири п'ять шість сім вісім дев'ять десять одинадцять", 48) is None
     assert len(named("Дуже довга назва " + "слово " * 8, 30) or "") <= 30
+    assert named("Назва: Кошик і оплата", 48) == "Кошик і оплата"
+    assert named("Title — Shop API", 48) == "Shop API"
+    assert named("__init__ cleanup", 48) == "__init__ cleanup"
+    assert named("_Кошик_", 48) == "Кошик"
+    assert named("Що зробити далі?", 48) is None
+    assert named("Привіт!", 48, answer="Привіт! Чим допомогти?") is None
+    assert named("Кошик", 48, answer="Додала кошик і оплату.") == "Кошик"
+
+
+def test_a_name_the_user_gave_before_chats_knew_who_named_them_is_kept(tmp_path: Path):
+    root = tmp_path / "chats"
+    root.mkdir()
+    for title, request in (("Мій звіт", "Порахуй рядки"), ("Порахуй рядки", "Порахуй рядки")):
+        chat = Chat(title=title, messages=[Message(role="user", content=request)])
+        data = json.loads(chat.model_dump_json())
+        del data["named"]  # as saved before
+        (root / f"{chat.id}.json").write_text(json.dumps(data))
+    service = ChatService(EventBus(), lambda: None, root=root)
+    assert sorted((c.title, c.named) for c in service._chats.values()) == [
+        ("Мій звіт", "user"), ("Порахуй рядки", "request"),
+    ]

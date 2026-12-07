@@ -9,8 +9,12 @@ import re
 _MARKER = re.compile(r"^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)")
 _FENCE = re.compile(r"^(?:```|~~~)")
 _ENDS = " ,;:—–-"
-_QUOTES = "\"'«»“”„`*_ "
-MAX_WORDS = 10  # more is a sentence about the task, not its name
+_QUOTES = "\"'«»“”„` "
+# Bold or italic around the whole name (Markdown); `__init__` keeps its underscores.
+_EMPHASIS = re.compile(r"^(\*{1,3}|_{1,3})(\S.*?)\1$")
+# A label that says back what NAME_ASK asked for ("Name: …"): only words that mean a name.
+_LABEL = re.compile(r"^(?:name|title|task|topic|назва|заголовок|тема|задача)\s*[:：—–-]\s*", re.IGNORECASE)
+MAX_WORDS = 8  # NAME_ASK asks for 2 to 6; more is a sentence about the task, not its name
 
 
 def title_of(text: str, limit: int) -> str:
@@ -40,14 +44,21 @@ def title_of(text: str, limit: int) -> str:
     return line.rstrip(_ENDS) or line
 
 
-def named(text: str, limit: int) -> str | None:
+def named(text: str, limit: int, answer: str = "") -> str | None:
     """The model's name for a task from its reply, or None when the reply is not a name:
-    the first line, without quotes, marks and a full stop. Markup, or more than MAX_WORDS
-    words, is something else (a sentence of the answer, a tool call)."""
+    the first line, without quotes, emphasis, a label and a full stop. Markup, more than
+    MAX_WORDS words, a question, or the start of its own `answer` said again (small models
+    copy an earlier answer) is something else."""
     line = next((raw.strip() for raw in text.splitlines() if raw.strip()), "")
     while (marker := _MARKER.match(line)) is not None:
         line = line[marker.end() :].strip()
-    line = line.strip(_QUOTES).rstrip(".!;:,").strip(_QUOTES)
-    if not line or len(line.split()) > MAX_WORDS or any(c in line for c in "<>{}[]"):
+    line = _LABEL.sub("", line.strip(_QUOTES)).strip(_QUOTES)
+    if (emphasis := _EMPHASIS.match(line)) is not None:
+        line = emphasis.group(2).strip()
+    line = line.rstrip(".!;:,").strip(_QUOTES)
+    if not line or len(line.split()) > MAX_WORDS or any(c in line for c in "<>{}[]") or line.endswith("?"):
+        return None
+    said = " ".join(answer.split()).casefold()
+    if said and said.startswith(line.casefold()):
         return None
     return title_of(line, limit)

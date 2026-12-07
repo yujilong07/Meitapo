@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -68,6 +69,8 @@ TITLE_LENGTH = 48
 # no progress (the same step again, failures in a row), never a count of steps. (It was 16:
 # a whole project spec ended after 16 steps with "say continue".) This bound only ends a
 # loop nobody noticed; past it the model reports what is done and what is left.
+log = logging.getLogger(__name__)
+
 MAX_STEPS = 200
 # When a step's context passes this share of the model's context, a checkpoint goes into
 # the chat: everything before it is sent short (earlier tasks clipped, the task's older
@@ -265,7 +268,9 @@ NAME_ASK = (
     "in the language of the user's request, saying what it is about. Reply with the name only: no "
     "quotes, no full stop."
 )
-NAME_TOKENS = 32
+# Room for a name as long as a title is kept, at a token per character (the worst
+# tokenizers on Cyrillic); a reply cut at the limit is not taken.
+NAME_TOKENS = TITLE_LENGTH + 16
 # Times a task that Meitapo's closing interrupted goes on by itself when Meitapo opens again.
 # Bounded: a task that makes the app close (it runs out of memory) must not start forever.
 AUTO_RESUMES = 2
@@ -722,6 +727,11 @@ class ChatService:
                 chat = Chat.model_validate_json(path.read_text())
             except (OSError, ValueError):
                 continue  # a damaged file must not stop the app
+            if "named" not in chat.model_fields_set:
+                # Saved before chats knew who named them: a title that is not its request's
+                # line is the user's (rename), and the model must not replace it.
+                first = next((m.content for m in chat.messages if m.role == "user"), "")
+                chat.named = "request" if not chat.title or chat.title == title_of(first) else "user"
             for message in chat.messages:  # interrupted by a crash or quit
                 if message.status == "streaming":
                     message.status = "stopped"
@@ -949,15 +959,19 @@ class ChatService:
         finally:
             self._running = None
             self._end(task, outcome or _outcome(chat, task))
-            if self._wants_name(chat, task) and (base_url := self._base_url()) is not None:
-                # The request is made now: a follow-up that starts next joins the chat at once.
-                naming = asyncio.get_running_loop().create_task(self._name(chat, base_url, self._name_payload(chat)))
-                self._naming.add(naming)
-                naming.add_done_callback(self._naming.discard)
+            try:
+                if self._wants_name(chat, task) and (base_url := self._base_url()) is not None:
+                    # Made now: a follow-up that starts next joins the chat at once.
+                    payload = self._name_payload(chat)
+                    naming = asyncio.get_running_loop().create_task(self._name(chat, base_url, payload))
+                    self._naming.add(naming)
+                    naming.add_done_callback(self._naming.discard)
+            except Exception:  # a name is a nicety: the queue goes on without it
+                log.exception("could not ask for a name for chat %s", chat.id)
             self._pump()  # the next task's request waits for the name's at the model server
 
     def _wants_name(self, chat: Chat, task: Task) -> bool:
-        """The chat's first request is done (answered, asked, reported) and nobody named it:
+        """The chat's first request is done (answered, asked, reported, rejected) and nobody named it:
         not the user, not a feature (its title is the user's)."""
         first = sum(m.role == "user" for m in chat.messages) == 1
         return (
@@ -981,10 +995,14 @@ class ChatService:
             async with self._client_factory() as client:
                 response = await client.post(f"{base_url}/v1/chat/completions", json=payload)
                 response.raise_for_status()
-                text = response.json()["choices"][0]["message"].get("content") or ""
+                choice = response.json()["choices"][0]
+                text = choice["message"].get("content") or ""
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return
-        title = _titles.named(_clean(text), TITLE_LENGTH)
+        if choice.get("finish_reason") == "length" or "<think" in text:
+            return  # cut off, or still reasoning: not a whole name
+        answer = next((m.content for m in reversed(chat.messages) if m.role == "assistant" and m.content.strip()), "")
+        title = _titles.named(_clean(text), TITLE_LENGTH, answer)
         if title is None or chat.named != "request" or chat.id in self._deleted:
             return  # not a name, or the user named it meanwhile
         chat.title, chat.named = title, "model"

@@ -113,6 +113,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     announces its next step, and its own reading   words with no question mark ask nothing: sent
     takes the words for a question ("Відкриємо     back as announced work (ask_user stays for a
     файл для редагування."; Qwen3 1.7B)            real question)
+    asked to name the chat, says its answer again, the chat keeps the line of its request
+    writes a sentence, JSON, a question, starts
+    to reason or is cut off
 """
 
 from __future__ import annotations
@@ -1271,3 +1274,46 @@ def test_announces_work_again_after_being_pushed(home: Path, tmp_path: Path):
     assert not any("Виконую запис" in str(m.get("content")) for m in after_push)
     assert after_push[-1]["content"].startswith("[Meitapo] Note from the app: your reply says you are going on")
     assert (home / "desk" / "templates" / "availability.html").exists()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"choices": [{"message": {"content": "Привіт! Чим допомогти?"}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": "Привіт! Ось що я можу зробити"}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": "Ця розмова про привітання користувача та пропозицію допомогти з будь-чим"}}]},
+        {"choices": [{"message": {"content": '{"name": "Привітання"}'}}]},
+        {"choices": [{"message": {"content": "<think>\nOkay, the user"}, "finish_reason": "length"}]},
+        {"choices": [{"message": {"content": "Привітання і перелік можливостей асист"}, "finish_reason": "length"}]},
+    ],
+)
+def test_a_name_that_is_not_a_name_keeps_the_requests_line(home: Path, tmp_path: Path, reply: dict):
+    """Asked for the chat's name, a small model says its answer again (or a sentence, JSON,
+    starts reasoning, is cut off): the chat keeps the line of its request."""
+    import asyncio
+
+    import httpx as _httpx
+    from scripted import Model
+
+    from meitapo.app.chat import ChatService
+    from meitapo.app.events import EventBus
+
+    model = Model([words("Привіт! Ось що я можу зробити: читати файли, запускати команди.")], [reply])
+    service = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats", name_chats=True,
+        client_factory=lambda: _httpx.AsyncClient(transport=_httpx.MockTransport(model)),
+    )  # fmt: skip
+
+    async def scenario():
+        chat = service.create()
+        service.send(chat.id, "привіт, що ти вмієш")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        for _ in range(100):
+            if not service._naming:
+                break
+            await asyncio.sleep(0.01)
+        return chat
+
+    chat = asyncio.run(scenario())
+    assert len(model.requests) == 2  # it was asked
+    assert (chat.title, chat.named) == ("привіт, що ти вмієш", "request")
