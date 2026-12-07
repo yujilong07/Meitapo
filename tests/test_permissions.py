@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from meitapo.app.chat import _not_allowed
 from meitapo.agent.permissions import CommandRule, judge, pattern_error, suggestion, with_rules
 from meitapo.agent.workspace import Policy
 
@@ -323,7 +324,7 @@ def test_a_command_no_rule_allows_is_still_asked(home: Path, tmp_path: Path):
     chat, _ = _task(home, tmp_path, "touch made > log", [allow("touch *")])  # writes a file: asked
     refused = _commands(chat)[0]
     assert refused.status == "rejected" and not (home / "project" / "made").exists()
-    assert refused.output.startswith("The user did not allow this command.")
+    assert refused.output == _not_allowed("this command")
 
 
 def test_always_allow_keeps_each_rule_for_where_its_part_ran(home: Path, tmp_path: Path):

@@ -57,10 +57,13 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes an empty `answer` call as its reply     asked once more in words
     writes a real tool call as text the server     the app makes the call
     did not parse
-    answers a plain question with a tag named      the tag is a call (its text the tool's one
-    after a tool ("<List_dir> /home/meilong        argument): made; in the last words cut, and
+    answers a plain question with a tag named      the tag is a call (its text the argument
+    after a tool ("<List_dir> /home/meilong        still missing): made; in the last words cut,
     </List_dir>"; Qwen3 1.7B)                      asked once more in words; a tag shown as
-                                                   code stays
+                                                   code or named in prose stays
+    is refused a call and writes what it will do   the refusal says the fact and the next step
+    next instead of answering (Qwen3 1.7B)         (another way, or answer and say what was not
+                                                   done); the same note for every kind of call
     writes hundreds of calls in one step (Qwen3    the stream stops past MAX_STEP_CALLS; the
     1.7B: read_file at line 1, 2, 3, ...)          calls before it run, the task goes on
     "fixes" a failing assert by changing the       refused (in the app's repair and in its own
@@ -634,6 +637,57 @@ def test_a_tool_tag_shown_as_code_is_the_answer(home: Path, tmp_path: Path):
     shown = "Інструмент `<list_dir>` показує вміст теки:\n```\n<list_dir>~/project</list_dir>\n```"
     chat, _ = run_task(home, tmp_path, "як Meitapo дивиться в теки?", [words(shown)])
     assert chat.messages[-1].content == shown and not chat.messages[-1].tool_calls
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "Я можу використати <read_file> щоб читати файли і <list_dir> щоб дивитися теки.",
+        "Інструменти:\n- <read_file>: читає файл\n- <list_dir>: показує теку",
+        "Ось так: ``<list_dir>`` і все.",
+        "Приклад:\n\n    <list_dir>~/project</list_dir>\n\nОсь і все.",
+        "План: <update_plan>спершу прочитати</update_plan>.",
+    ],
+)
+def test_a_tool_named_in_prose_is_no_call(home: Path, tmp_path: Path, prose: str):
+    chat, _ = run_task(home, tmp_path, "що ти вмієш?", [words(prose)])
+    assert chat.messages[-1].content == prose and not chat.messages[-1].tool_calls
+
+
+@pytest.mark.parametrize(
+    ("text", "made"),
+    [
+        ("<list-dir>~/p</list_dir>", [("list_dir", {"path": "~/p"})]),
+        ('<write_file path="a.py">print(1)</write_file>', [("write_file", {"path": "a.py", "content": "print(1)"})]),
+        ("<list_dir>\n<list_dir>~/p</list_dir>", [("list_dir", {}), ("list_dir", {"path": "~/p"})]),
+        ("я викликаю <list_dir>.\nОсь:\n<list_dir>~/p</list_dir>", [("list_dir", {"path": "~/p"})]),
+    ],
+)
+def test_what_a_tool_tag_calls(text: str, made: list):
+    assert [(name, arguments) for _, _, name, arguments in chat_module._written_calls(text)] == made
+
+
+def test_calls_written_inside_each_other_are_one():
+    inner = '<tool_call>{"name": "list_dir", "arguments": {"path": "x"}}</tool_call>'
+    spans = [(a, b) for a, b, _, _ in chat_module._written_calls(f"<read_file>\n{inner}\nok</read_file> tail")]
+    assert all(end <= start for (_, end), (start, _) in zip(spans, spans[1:]))
+
+
+@pytest.mark.parametrize(
+    ("first", "refused"),
+    [
+        (call("list_dir", {"path": "~/Documents"}), "access to ~"),
+        (call("run_command", {"command": "rm -rf build"}), "this command"),
+    ],
+)
+def test_is_refused_a_call_and_says_what_it_will_do(home: Path, tmp_path: Path, first: bytes, refused: str):
+    """Qwen3 1.7B, refused a list_dir, wrote "I will now use ask_user..." instead of an
+    answer. The refusal says the fact and the move that is left, never "try again"."""
+    steps = [sse(first), words("Не вийшло: ви не дозволили. Ось що я знаю: ...")]
+    chat, model = run_task(home, tmp_path, "що в моїх документах?", steps, decide="reject")
+    assert chat.messages[1].tool_calls[0].status == "rejected"
+    assert model.requests[1]["messages"][-1]["content"] == chat_module._not_allowed(refused)
+    assert chat.messages[-1].content.startswith("Не вийшло")
 
 
 def test_a_users_json_is_not_taken_for_a_call(home: Path, tmp_path: Path):

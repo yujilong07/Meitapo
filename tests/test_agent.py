@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from meitapo.app.chat import _not_allowed
 from meitapo.agent.changes import ChangeError, ChangeLog
 from meitapo.agent.tools import OUTPUT_LIMIT, Command, Toolbox, run_command, system_prompt
 from meitapo.agent.workspace import PathError, Policy, Workspace
@@ -389,7 +390,7 @@ def test_rejected_changes_are_not_written(home: Path, tmp_path: Path):
     tool = call("write_file", {"path": "~/sublimeproj/hello.py", "content": "x"})
     _, server, _ = run_agent(home, tmp_path, tool, ["reject"])
     assert not (home / "sublimeproj").exists()
-    assert server.requests[1]["messages"][-1]["content"] == "The user rejected this change."
+    assert server.requests[1]["messages"][-1]["content"] == _not_allowed("this change")
 
 
 def test_folder_access_once_or_always(home: Path, tmp_path: Path):
@@ -406,7 +407,7 @@ def test_folder_access_once_or_always(home: Path, tmp_path: Path):
 
 def test_denied_access_tells_the_model(home: Path, tmp_path: Path):
     _, server, _ = run_agent(home, tmp_path, call("list_dir", {"path": "~/Documents"}), ["reject"])
-    assert server.requests[1]["messages"][-1]["content"].startswith("The user did not allow access to ~/Documents.")
+    assert server.requests[1]["messages"][-1]["content"] == _not_allowed("access to ~/Documents")
 
 
 def test_approved_commands_run_and_report(home: Path, tmp_path: Path):

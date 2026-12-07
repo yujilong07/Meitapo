@@ -257,8 +257,9 @@ INTERRUPTED_RUNNING = (
 # What the model reads when the user said no: the fact, and the move that is left (a small
 # model asked for the same again, or said in words that it would ask: Qwen3 1.7B).
 NOT_ALLOWED = (
-    "The user did not allow {what}. Asking again will not change that. Go on without it: answer "
-    "the request from what you know and the steps above, and say what you could not do."
+    "The user did not allow {what}. Asking again will not change that. Go on without it: do the "
+    "task another way that does not need it; if there is none, answer from what you know and the "
+    "steps above, and say what you could not do."
 )
 
 
@@ -2626,7 +2627,7 @@ class ChatService:
             if await self._ask(chat, answer, call) == "reject":
                 self.changes.reject(result.change.id)
                 call.change = _view(self.changes.get(result.change.id))
-                return self._finish(chat, answer, call, "rejected", result.note + "The user rejected this change.")
+                return self._finish(chat, answer, call, "rejected", result.note + _not_allowed("this change"))
             try:
                 applied = await asyncio.to_thread(self.changes.apply, result.change.id)
                 call.change = _view(applied)
@@ -2807,18 +2808,19 @@ _TOOL_TEXT = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|\Z)", re.DOTALL)
 _GEMMA_CALL = re.compile(r"<\|tool_call>\s*call:([\w-]+)\s*(.*?)\s*(?:<tool_call\|>|\Z)", re.DOTALL)
 _GEMMA_STRING = re.compile(r'<\|"\|>(.*?)<\|"\|>', re.DOTALL)
 _JSON_CALL_START = re.compile(r'\{\s*"name"\s*:')
-# A tag named after a tool, in any case: <list_dir>~/x</list_dir>, <List_dir> /home/u
-# </List_dir> (Qwen3 1.7B, as its whole answer), <read_file path="a.py"/>. Unclosed, it
-# takes the rest of its line. `answer` is left to _ANSWER_TAG (its text is the answer).
+# A tag named after a tool, in any case, `-` or `_`: <list_dir>~/x</list_dir>, <List_dir>
+# /home/u </List_dir> or <List_dir> alone (Qwen3 1.7B, as its whole answer), <read_file
+# path="a.py"/>. Unclosed, it is a call only alone on its line (in prose it names a tool).
+# `answer` is left to _ANSWER_TAG (its text is the answer).
 _TAG_OPEN = re.compile(r"<([A-Za-z][\w-]*)((?:\s+[\w-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*(/?)>")
-_CODE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.DOTALL)  # a tag shown as code is no call
+# A tag shown as code is no call: fences, inline code of any number of backticks, an
+# indented block.
+_CODE = re.compile(
+    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|(`+)[^\n]*?(?<!`)\1(?!`)|^(?: {4}|\t)[^\n]*",
+    re.DOTALL | re.MULTILINE,
+)
 _TAG_ATTRIBUTE = re.compile(r"([\w-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
-# A tool's one required argument: the text inside its tag, when that is all there is.
-_LONE_ARGUMENT = {
-    spec["function"]["name"]: spec["function"]["parameters"]["required"][0]
-    for spec in STEP_SPECS
-    if len(spec["function"]["parameters"].get("required", [])) == 1
-}
+_PARAMETERS = {spec["function"]["name"]: spec["function"]["parameters"] for spec in STEP_SPECS}
 # Keys whose text is what a call written as text meant to say to the user.
 _SPOKEN_KEYS = ("text", "answer", "message", "content", "_content", "question")
 # The app's turn, written by the model as if it were the app (a tool result it imagines):
@@ -2874,7 +2876,7 @@ def _written_calls(text: str) -> list[tuple[int, int, str, dict]]:
         found.append((match.start(), match.end(), match.group(1), _gemma_arguments(match.group(2))))
     taken = [(a, b) for a, b, _, _ in found]
     for start, end, name, arguments in _tag_calls(text):
-        if not any(a <= start < b for a, b in taken):
+        if not any(a < end and start < b for a, b in taken):
             found.append((start, end, name, arguments))
             taken.append((start, end))
     decoder = json.JSONDecoder()
@@ -2886,7 +2888,7 @@ def _written_calls(text: str) -> list[tuple[int, int, str, dict]]:
         except ValueError:
             continue
         call = _json_call(value)
-        if call is not None and _known_tool(call[0]):
+        if call is not None and _known_tool(call[0]) and not any(a < end and match.start() < b for a, b in taken):
             found.append((match.start(), end, *call))
             taken.append((match.start(), end))
     return sorted(found)
@@ -2894,8 +2896,9 @@ def _written_calls(text: str) -> list[tuple[int, int, str, dict]]:
 
 def _tag_calls(text: str) -> list[tuple[int, int, str, dict]]:
     """Tool calls written as tags named after a tool (_TAG_OPEN): (start, end, name,
-    arguments). The arguments: the tag's attributes, a JSON object inside it, or the
-    text inside it as the tool's one required argument."""
+    arguments). The arguments: the tag's attributes, then what is inside it: a JSON
+    object, or the one required argument still missing. A tag whose inside fits no
+    argument is left as text (making the call would drop what it says)."""
     found: list[tuple[int, int, str, dict]] = []
     code = [m.span() for m in _CODE.finditer(text)]
     position = 0
@@ -2906,23 +2909,46 @@ def _tag_calls(text: str) -> list[tuple[int, int, str, dict]]:
             continue
         arguments: dict = {m.group(1): m.group(2) if m.group(2) is not None else m.group(3) for m in _TAG_ATTRIBUTE.finditer(opening.group(2))}
         end, body = opening.end(), ""
-        if not opening.group(3):  # not <name/>: what is inside, up to </name> or the line's end
-            closing = re.compile(rf"</{re.escape(opening.group(1))}\s*>", re.IGNORECASE).search(text, opening.end())
-            line_end = text.find("\n", opening.end())
-            stop = closing.start() if closing else (len(text) if line_end < 0 else line_end)
-            body, end = text[opening.end() : stop].strip(), closing.end() if closing else stop
-        if body:
-            try:
-                value = json.loads(body)
-            except ValueError:
-                value = None
-            if isinstance(value, dict):
-                arguments |= value.get("arguments", value) if isinstance(value.get("arguments"), dict) else value
-            elif name in _LONE_ARGUMENT:
-                arguments.setdefault(_LONE_ARGUMENT[name], body)
+        if not opening.group(3):  # not <name/>: what is inside, up to </name> before the next <name>
+            spelled = "".join("[-_]" if c in "-_" else re.escape(c) for c in name)
+            following = re.compile(rf"<{spelled}[\s/>]", re.IGNORECASE).search(text, opening.end())
+            limit = following.start() if following else len(text)
+            closing = re.compile(rf"</{spelled}\s*>", re.IGNORECASE).search(text, opening.end(), limit)
+            if closing is not None:
+                body, end = text[opening.end() : closing.start()].strip(), closing.end()
+            elif not _alone_on_line(text, opening.start(), opening.end()):
+                continue
+        if body and (arguments := _tag_arguments(name, arguments, body)) is None:
+            continue
         found.append((opening.start(), end, name, arguments))
         position = end
     return found
+
+
+def _alone_on_line(text: str, start: int, end: int) -> bool:
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    return not text[line_start:start].strip() and not text[end : None if line_end < 0 else line_end].strip()
+
+
+def _tag_arguments(name: str, arguments: dict, body: str) -> dict | None:
+    """A tag's arguments with what is inside it, or None when that fits no argument."""
+    try:
+        value = json.loads(body)
+    except ValueError:
+        value = body
+    if isinstance(value, dict):
+        return arguments | (value["arguments"] if isinstance(value.get("arguments"), dict) else value)
+    parameters = _PARAMETERS.get(name, {})
+    missing = [key for key in parameters.get("required", []) if key not in arguments]
+    if len(missing) != 1:
+        return None
+    kind = parameters["properties"][missing[0]].get("type")
+    if kind == "string":
+        return arguments | {missing[0]: body}
+    if kind == "array" and isinstance(value, list):
+        return arguments | {missing[0]: value}
+    return None
 
 
 def _json_call(value: str | object) -> tuple[str, dict] | None:

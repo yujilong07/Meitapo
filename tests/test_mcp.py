@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from meitapo.app.chat import _not_allowed
 from meitapo.agent.mcp import (
     INFORMATION,
     MAX_TOOLS,
@@ -307,7 +308,7 @@ def test_a_call_the_user_rejects_is_not_made(home: Path, tmp_path: Path):
     finally:
         hub.close()
     made = _mcp_calls(chat)[0]
-    assert made.status == "rejected" and made.output.startswith("The user did not allow this call.")
+    assert made.status == "rejected" and made.output == _not_allowed("this call")
 
 
 def test_always_allow_keeps_the_tool_and_an_allowed_tool_is_not_asked(home: Path, tmp_path: Path):
