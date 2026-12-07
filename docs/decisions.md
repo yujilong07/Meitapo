@@ -1061,5 +1061,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   user rejected this" the model, refused a `list_dir`, wrote English text about what it
   would do next instead of answering. Every kind of refusal (a change, a command, a
   folder, a search, an MCP call) gets this note.
+- After a refusal the answer is left alone: a refused call does not make a plain chat
+  one that works on files (its answer is not judged "going on", which a small model got
+  wrong and was pushed into writing a file), and the words said with the refused call,
+  said again as the answer, are no copy (only answers to earlier requests are compared;
+  the note on a copy no longer claims those answers were wrong).
 - Rejected: any unknown tag as a call (`<br>`, `<div>` in real answers); stripping the
   tag only (the question stays unanswered and the user sees an empty reply).
