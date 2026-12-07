@@ -66,6 +66,14 @@ never come back unnoticed. No real model and no network: the whole file runs in 
                                                    done); the same note for every kind of call;
                                                    its answer is not judged "going on" (a
                                                    refused call did nothing)
+    tells of calls and their results in words,     cut where the calls are first told of; told
+    makes none ("Виконую edit_file. Помилка." x20; that nothing ran and nothing came back; once
+    Gemma 4 12B)                                   more after each piece of work
+    writes a report after each file while its      a report on the way: taken on to the next
+    plan is open (Gemma 4 12B, DeskFlow)           step, as often as there was work since; no
+                                                   request to judge the words
+    "fixes" a failing test by changing a comment   the result says the code runs as before; no
+    (Gemma 4 12B, DST test)                        work: the same check is not run again
     says again, as its answer, the words it said   no copy: only answers to earlier requests
     with a refused call (Qwen3 1.7B)               are compared; the note on a copy claims
                                                    nothing about those answers
@@ -716,6 +724,36 @@ def test_says_again_the_words_it_said_with_a_refused_call(home: Path, tmp_path: 
     assert [m for m in chat.messages if m.role == "note"] == []
 
 
+NARRATION = (
+    "Я виявив три проблеми: test_r10_refunds, test_r7_horizon, test_r16_dst_check.\n\n"
+    "Виконую write_file для app/services/booking_service.py.\n\n"
+    "Помилка: old_text не знайдено. Я використаю edit_file.\n\n"
+    "Виконую edit_file.\n\nПомилка.\n\nЯ використаю write_file з контентом.\n\n"
+    "Виконую write_file.\n\nОскільки система каже \"Not run again\", я перейду до edit_file.\n\n"
+    "Виконую edit_file.\n\nПомилка.\n\nСпробую write_file.\n\nВиконую write_file.\n\n"
+)
+
+
+def test_tells_of_calls_it_does_not_make(home: Path, tmp_path: Path):
+    """Gemma 4 12B, after its tests failed: "Виконую `edit_file`. Помилка." for 4480
+    characters; no call was made, and every error it told of was invented."""
+    steps = [words(NARRATION), sse(call("read_file", {"path": "~/project/a.py"})), words("Ось що в a.py.")]
+    (home / "project" / "a.py").write_text("x = 1\n")
+    chat, _ = run_task(home, tmp_path, "що робить ~/project/a.py?", steps)
+    told = next(m for m in chat.messages if m.kind == "cut")
+    assert told.detail == {"reason": "narrated"}
+    assert told.content.startswith("Я виявив три проблеми") and "Помилка" not in told.content
+    assert kinds(chat, "push") == ["narrated"]
+    made = [c for m in chat.messages for c in m.tool_calls if c.name == "read_file"]
+    assert made and chat.messages[-1].content == "Ось що в a.py."
+
+
+def test_names_each_tool_once_in_an_answer(home: Path, tmp_path: Path):
+    listed = "Я вмію: read_file читає файл, write_file пише, edit_file правит, run_command виконує команду."
+    chat, _ = run_task(home, tmp_path, "що ти вмієш?", [words(listed)])
+    assert chat.messages[-1].content == listed and not chat.messages[-1].kind
+
+
 def test_a_users_json_is_not_taken_for_a_call(home: Path, tmp_path: Path):
     json_answer = '{"name": "Оля", "arguments": ["a", "b"]}'
     chat, _ = run_task(home, tmp_path, "дай JSON з полями name і arguments", [words(json_answer)])
@@ -1316,6 +1354,39 @@ def test_stops_again_with_its_plan_open_after_more_work(home: Path, tmp_path: Pa
     )  # fmt: skip
     assert kinds(chat, "push") == ["plan_open", "plan_open"]
     assert all((home / "project" / f"m{n}.py").exists() for n in (1, 2, 3))
+
+
+def test_reports_in_words_after_each_file_of_its_plan(home: Path, tmp_path: Path):
+    """Gemma 4 12B on DeskFlow wrote a report after nearly every file ("I created the
+    models. Next I will..."), and each was shown as "the model wanted to finish". While
+    the plan has open steps a report goes on to the next one: as often as there was work
+    since the last, with no request to judge the words."""
+    write = lambda n: sse(call("write_file", {"path": f"~/project/m{n}.py", "content": f"N = {n}\n"}))  # noqa: E731
+    five = [(str(n), "pending") for n in range(1, 6)]
+    steps = [_plan(*five)]
+    for n in range(1, 6):
+        steps += [write(n), words(f"Створив m{n}.py. Далі наступний модуль.")]
+    steps += [_plan(*[(s, "done") for s, _ in five]), sse(call("answer", {})), words("Усі п'ять готові.")]
+    # The guided requests: the last words read, the check, the words after it; none before.
+    chat, model = run_task(home, tmp_path, "Напиши п'ять модулів.", steps, guided=[ENDS, LIBRARY, ENDS])
+    assert kinds(chat, "push") == ["plan_open"] * 5
+    assert all((home / "project" / f"m{n}.py").exists() for n in range(1, 6))
+    assert chat.messages[-1].content == "Усі п'ять готові."
+
+
+def test_fixes_a_failure_by_changing_a_comment(home: Path, tmp_path: Path):
+    """Gemma 4 12B "fixed" a failing DST test by deleting a comment line, again and again.
+    The result says the code is the same, and the same check is not run again as if
+    something had changed."""
+    source = home / "project" / "t.py"
+    source.write_text("# check the sum\nassert 1 + 1 == 3\n")
+    run = sse(call("run_command", {"command": "python3 t.py", "cwd": "~/project"}))
+    edit = sse(call("edit_file", {"path": "~/project/t.py", "old_text": "# check the sum\n", "new_text": ""}))
+    chat, _ = run_task(home, tmp_path, "запусти t.py в ~/project", [run, edit, run, words("Не виходить.")])
+    calls = [c for m in chat.messages for c in m.tool_calls if not c.app]  # not the app's own look
+    assert [c.name for c in calls] == ["run_command", "edit_file", "run_command"]
+    assert "the code runs exactly as before" in calls[1].output
+    assert calls[0].command is not None and calls[2].command is None  # not run again
 
 
 def test_renames_what_other_files_import(home: Path, tmp_path: Path):

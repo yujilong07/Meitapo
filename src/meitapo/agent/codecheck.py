@@ -20,6 +20,8 @@ Python only for now: imports and names are read with `ast`. A module outside the
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
 from pathlib import Path
 
 from meitapo.agent import facts
@@ -285,3 +287,43 @@ def _collect(body: list[ast.stmt], names: set[str]) -> bool:
             if not _collect(inner, names):
                 return False
     return True
+
+
+# Whole-line comment marks by file type. A mark that is code in some language (`#include`)
+# is used only for the types where it is a comment; a type not listed is never judged.
+_LINE_COMMENTS = {
+    **dict.fromkeys((".sh", ".bash", ".rb", ".pl", ".r", ".yaml", ".yml", ".toml", ".cfg", ".ini"), ("#",)),
+    **dict.fromkeys(
+        (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".go",
+         ".rs", ".cs", ".kt", ".swift", ".scala", ".dart", ".php", ".css", ".scss"),
+        ("//", "/*", "*", "*/"),
+    ),
+    **dict.fromkeys((".sql", ".lua", ".hs"), ("--",)),
+}
+
+
+def same_code(path: Path, before: str, after: str) -> bool:
+    """Whether a change touched only comments and blank space, so the code runs exactly
+    as before (a small model "fixed" a failing test by deleting a comment line). False
+    when unsure: a file type not known, or Python that does not parse."""
+    if before == after:
+        return False  # no change at all is said elsewhere
+    if path.suffix == ".py":
+        tokens = _python_tokens(after)
+        return tokens is not None and _python_tokens(before) == tokens
+    marks = _LINE_COMMENTS.get(path.suffix.lower())
+    if marks is None:
+        return False
+
+    def code(text: str) -> list[str]:
+        return [s for line in text.splitlines() if (s := line.strip()) and not s.startswith(marks)]
+
+    return code(before) == code(after)
+
+
+def _python_tokens(text: str) -> list[tuple[int, str]] | None:
+    skipped = {tokenize.COMMENT, tokenize.NL, tokenize.ENCODING}
+    try:
+        return [(t.type, t.string) for t in tokenize.generate_tokens(io.StringIO(text).readline) if t.type not in skipped]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None

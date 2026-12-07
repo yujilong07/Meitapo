@@ -169,7 +169,10 @@ def system_prompt(
         + "To act, call a tool. Use the tools on files and folders directly, with full paths: "
         "to change a file, call read_file, then edit_file; to run something, run_command; to look "
         "something up on the internet, web_search, then read_page. To fix a "
-        "failing test or command, run it, read the error, and fix the code it tests, not the test. "
+        "failing test or command, run it, read the error and the code it points to, find the cause, and "
+        "change the code that causes it (not the test, not comments), then run it again. "
+        "Never write a tool call or its result in words: only a call does something, and only its result "
+        "says what happened. Do not apologise: say what failed and make the next step. "
         "The app asks the user to approve changes and commands, so just call the tool. "
         "For a request with several parts, first call update_plan with its steps, then work through "
         "them in order and mark each one done with update_plan as soon as it is done. "
@@ -516,6 +519,11 @@ def applied_message(change: Change, policy: Policy | None = None) -> str:
     summary = change.summary()
     verb = "Created" if summary["new_file"] else "Changed"
     text = f"{verb} {change.shown_path} (+{summary['added']} -{summary['removed']} lines)."
+    if not summary["new_file"] and codecheck.same_code(Path(change.path), change.before or "", change.after):
+        text += (
+            " Only comments and blank lines changed: the code runs exactly as before, so nothing it does, and "
+            "no check's result, can change."
+        )
     if policy is not None:
         text += codecheck.report(
             Path(change.path), change.after, policy.base or policy.home, change.shown_path, before=change.before,

@@ -40,7 +40,7 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web, workflows
-from meitapo.agent import mcp, permissions
+from meitapo.agent import codecheck, mcp, permissions
 from meitapo.agent import plan as taskplan
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
@@ -194,6 +194,10 @@ PUSHES = {
     # Facts: the words went round and were cut; nothing was done by them.
     "looped": "your reply went round, repeating the same words, and was cut there; it did nothing. Make the "
     "next step now with a tool call, or answer the user in a few plain words",
+    # Facts: the calls its words told of were never made, so what they say came back did not.
+    "narrated": "your reply told of tool calls in words and made none: nothing ran, nothing changed, and "
+    "no result came back, so what it says happened did not happen. Make the next step now as one real tool "
+    "call",
     # Facts: which steps of its plan are open, and that only update_plan changes it (Gemma 4
     # 12B, its last step done, wrote the plan with [x] in words, and it stayed open).
     "plan_open": "your plan has steps not marked done:\n{steps}\nA step that is done is marked done only by "
@@ -203,9 +207,10 @@ PUSHES = {
 # goes_on: again after each step that did something (a long build stops more than once).
 PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
-    "plan_open": 3, "looped": 1,
+    "looped": 1, "narrated": 1,
 }  # fmt: skip
-# plan_open: again only after work was done since the last one (a file changed, a command ran).
+# plan_open has no limit: it comes again only after work was done since the last one (a file
+# changed, a command ran); the task ends when the plan is done, or with a question.
 PUSH = "[Meitapo] Note from the app: {reason}."
 REVIEW_REQUESTS = 8  # the user's requests the reviewer reads: the chat's first and the latest
 MAX_LOOKS = 2  # named folders or files the app opens for the model before its first step
@@ -442,6 +447,10 @@ class _Repeat(Exception):
 
 class _Looped(Exception):
     """The answer being streamed started saying the same again (cut, kept up to there)."""
+
+
+class _Narrated(Exception):
+    """The answer being streamed tells of tool calls it does not make (cut before them)."""
 
 
 class _TooManyCalls(Exception):
@@ -1330,6 +1339,8 @@ class ChatService:
                 push = ""
                 if answer.kind == "cut" and answer.detail.get("reason") == "loop" and control is None and not answer.tool_calls:
                     push = "looped"  # words that went round are not an answer (Qwen3 1.7B, a step's words)
+                elif answer.kind == "cut" and answer.detail.get("reason") == "narrated" and not answer.tool_calls:
+                    push = "narrated"  # calls told in words, none made: nothing it tells happened
                 elif control is not None and control.name == "ask_user" and not acted and guided.named_paths(request):
                     push = "look_first"  # it names something to look at, and nothing was looked at
                 elif control is not None and control.name == "ask_user" and last_failed:
@@ -1368,9 +1379,27 @@ class ChatService:
                     if control is not None and control.name == "answer" and not answer.content.strip():
                         answer.content = _spoken(_json_call({"name": "answer", "arguments": control.arguments})[1])
                     answer.tool_calls = []  # an `answer` call (or a forced end) becomes words
-                    # First whether the words end the work at all: "Continuing." with no call
-                    # has stopped, and is sent back before anything is checked.
-                    reply = None if final else await self._reply_of(chat, answer, request)
+                    # First whether the words end the work at all. While its own plan has open
+                    # steps they are a report on the way, not the end (Gemma 4 12B wrote one
+                    # after nearly every file of DeskFlow): the task goes on with the next
+                    # step, as often as work was done since the last report. Only words that
+                    # may ask the user something are read (a question waits for the user).
+                    checklist = taskplan.latest(self._current(chat)) or []
+                    on_the_way = bool(taskplan.open_steps(checklist)) and not final and plan_armed
+                    if final or on_the_way and not guided.may_ask(answer.content):
+                        reply = None
+                    else:
+                        reply = await self._reply_of(chat, answer, request)
+                    waits = reply is not None and reply.waits
+                    if on_the_way and not waits:
+                        plan_armed = False
+                        steps = taskplan.render(checklist, open_only=True)
+                        self._add_note(chat, answer, Message(
+                            role="note", kind="push", detail={"reason": "plan_open"},
+                            content=PUSH.format(reason=PUSHES["plan_open"].format(steps=steps)),
+                        ))  # fmt: skip
+                        continue
+                    # "Continuing." with no call has stopped: sent back before anything is checked.
                     if reply is not None and reply.goes_on:
                         answer.detail = {**answer.detail, "announced": "1"}  # said work, did none (see _compact)
                     if reply is not None and reply.goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
@@ -1378,18 +1407,6 @@ class ChatService:
                         self._add_note(chat, answer, Message(
                             role="note", kind="push", detail={"reason": "goes_on"},
                             content=PUSH.format(reason=PUSHES["goes_on"]),
-                        ))  # fmt: skip
-                        continue
-                    checklist = taskplan.latest(self._current(chat)) or []
-                    waits = reply is not None and reply.waits
-                    pushes_left = pushed.get("plan_open", 0) < PUSH_LIMITS["plan_open"]
-                    if taskplan.open_steps(checklist) and not final and not waits and plan_armed and pushes_left:
-                        # Its own plan says the work is not done: words now end it half done.
-                        pushed["plan_open"], plan_armed = pushed.get("plan_open", 0) + 1, False
-                        steps = taskplan.render(checklist, open_only=True)
-                        self._add_note(chat, answer, Message(
-                            role="note", kind="push", detail={"reason": "plan_open"},
-                            content=PUSH.format(reason=PUSHES["plan_open"].format(steps=steps)),
                         ))  # fmt: skip
                         continue
                     read = answer
@@ -1505,9 +1522,11 @@ class ChatService:
                     done[key] = _clip(call.output, EARLIER_CHARS)
                     # An MCP tool acts outside the files (an issue, a page, a database), so
                     # it counts as work, and after it the same call may give something new.
+                    # A change of comments only is no work: the code runs as before.
+                    coded = call.change is not None and call.change.status == "applied" and not self._cosmetic(call)
                     did = (
                         (call.command is not None and call.command.status == "done")
-                        or (call.change is not None and call.change.status == "applied")
+                        or coded
                         or (call.mcp is not None and call.mcp.status == "done")
                     )
                     worked = worked or did
@@ -1515,6 +1534,7 @@ class ChatService:
                     last_failed = call.status == "error"
                     if not last_failed:
                         pushed.pop("goes_on", None)  # it did something: the next stop may be pushed again
+                        pushed.pop("narrated", None)
                     if did:
                         plan_armed = True  # work since the last plan_open push
                     if last_failed:
@@ -1522,9 +1542,10 @@ class ChatService:
                     if call.mcp is not None and call.mcp.status == "done":
                         done = {key: done[key]}  # only this very call again is a repeat
                     if call.change is not None and call.change.status == "applied":
-                        # The files changed: running the same check or reading the same file
+                        # The code changed: running the same check or reading the same file
                         # again is progress now, not a repeat.
-                        done = {key: done[key]}
+                        if coded:
+                            done = {key: done[key]}
                         if Path(call.change.path).name in instructions.FILES and chat.project:
                             self._publish_projects()  # the project view shows the file it has now
                         self._record_change(chat, call, changed, touched)
@@ -1778,6 +1799,14 @@ class ChatService:
             return policy.locate(path) if policy is not None else None
         except PathError:
             return None
+
+    def _cosmetic(self, call: ToolCall) -> bool:
+        """Whether an applied change touched only comments and blank space."""
+        try:
+            change = self.changes.get(call.change.id) if call.change is not None else None
+        except ChangeError:
+            return False
+        return change is not None and codecheck.same_code(Path(change.path), change.before or "", change.after)
 
     def _mark_seen(self, chat: Chat, call: ToolCall) -> None:
         """The file a finished read or write left in front of the model, as it is now."""
@@ -2095,6 +2124,10 @@ class ChatService:
                                     if cut is not None:
                                         answer.content = answer.content[:cut].rstrip()
                                         raise _Looped
+                                    told = _narrating(answer.content) if ended and not calls else None
+                                    if told is not None:
+                                        answer.content = answer.content[:told].rstrip()
+                                        raise _Narrated
                                 if delta.get("reasoning_content"):
                                     answer.reasoning += delta["reasoning_content"]
                                     pending_reasoning.append(delta["reasoning_content"])
@@ -2148,6 +2181,8 @@ class ChatService:
             for index in sorted(calls):
                 calls[index].id = calls[index].id or _id()
             answer.tool_calls += [calls[i] for i in sorted(calls) if calls[i].name]
+        except _Narrated:
+            answer.status, answer.kind, answer.detail = "done", "cut", {"reason": "narrated"}
         except _Looped:
             # Small models fall into a loop and repeat a paragraph until the context ends
             # (Qwen3 1.7B: one answer, forever). What came before the loop is the answer.
@@ -2805,6 +2840,7 @@ def _listing(root: Path) -> list[str]:
 
 
 _KNOWN_TOOLS = {spec["function"]["name"] for spec in TOOL_SPECS} | CONTROL_TOOLS | {taskplan.TOOL}
+_TOOL_WORD = re.compile(r"(?<![\w-])(" + "|".join(sorted(n for n in _KNOWN_TOOLS if "_" in n)) + r")(?![\w-])")
 
 
 def _known_tool(name: str) -> bool:
@@ -3179,6 +3215,25 @@ def _project_root(path: Path, home: Path) -> Path | None:
             return None
         if any((folder / marker).exists() for marker in markers):
             return folder
+    return None
+
+
+# A tool's name said again and again in words while no call is made: the model tells of
+# calls and their results instead of making them (Gemma 4 12B: "Виконую `edit_file`.
+# Помилка." over and over, 4480 characters, nothing ran). Naming each tool once, as an
+# answer about what Meitapo can do does, is no such thing. `answer` is a plain word.
+NARRATED_NAMES = 4
+
+
+def _narrating(text: str) -> int | None:
+    """Where words start telling of calls they do not make (the line where the tool said
+    NARRATED_NAMES times was first named), or None."""
+    seen: dict[str, list[int]] = {}
+    for match in _TOOL_WORD.finditer(text):
+        starts = seen.setdefault(match.group(1), [])
+        starts.append(match.start())
+        if len(starts) >= NARRATED_NAMES:
+            return text.rfind("\n", 0, starts[0]) + 1
     return None
 
 

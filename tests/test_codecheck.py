@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from meitapo.agent.codecheck import importers, problems, report
+from meitapo.agent.codecheck import importers, problems, report, same_code
 
 
 def project(tmp_path: Path) -> Path:
@@ -111,3 +111,21 @@ def test_a_syntax_error_shows_the_lines_around_it(tmp_path: Path):
         "    6 |     with open(path) as handle:",
         "    7 |         return [Item(r) for r in csv.DictReader(handle)]",
     ]
+
+
+PY = "def f(x):\n    # make sure it is local\n    if x:\n        return 1  # one\n    return 2\n"
+
+
+def test_a_change_of_comments_only_is_the_same_code():
+    assert same_code(Path("a.py"), PY, PY.replace("    # make sure it is local\n", ""))
+    assert same_code(Path("a.py"), PY, PY.replace("# one", "# uno") + "\n\n")
+    assert same_code(Path("a.js"), "// a\nlet x = 1;\n", "/* b */\nlet x = 1;\n")
+
+
+def test_a_change_of_code_or_an_unknown_kind_is_not():
+    assert not same_code(Path("a.py"), PY, PY.replace("return 2", "return 3"))
+    assert not same_code(Path("a.py"), PY, PY.replace("    if x:", "if x:"))  # indentation is code
+    assert not same_code(Path("a.py"), PY, PY.replace('"', "") + "def (")  # does not parse: unsure
+    assert not same_code(Path("a.c"), "#include <a.h>\nint x;\n", "#include <b.h>\nint x;\n")
+    assert not same_code(Path("a.txt"), "a\n", "b\n")
+    assert not same_code(Path("a.py"), PY, PY)  # no change at all is said elsewhere

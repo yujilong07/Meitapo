@@ -53,6 +53,11 @@ questions are answered in words, as the model would answer them on its own.
   services now. Continuing.") with no tool called have stopped the task: the model is
   sent back to make the step (`goes_on`), again after each step that did something,
   never twice in a row for nothing.
+- **Told calls are not calls.** Words that name one tool again and again with no call
+  made (`_narrating`) tell of calls and results that never happened: cut there, and the
+  model is told so (`narrated`, once more after each piece of work).
+- **A change of comments only is no work** (`codecheck.same_code`): its result says the
+  code runs as before, and the same failing check is not run again as if it had changed.
 - **Relative paths in a project's chat** are taken in the project's folder (`Policy.base`),
   not the home folder; in other chats, in the folder the task's request names
   (`Policy.start`, as a shell's current folder), without making it a project.
@@ -63,9 +68,9 @@ questions are answered in words, as the model would answer them on its own.
   through, read from the chat itself, so it needs no state of its own. It survives:
   where the task is shortened the plan is said whole ("Your plan as it stood"), and a new
   request in a chat whose plan has open steps starts with it (`PLAN_CARRIED`, a note of
-  kind `plan`), so "continue" goes on from the first open step. Ending with steps open is
-  pushed back to them (`plan_open`, again only after work since the last push, at most
-  `PUSH_LIMITS`); a model that only re-plans gets its third update in a row refused with
+  kind `plan`), so "continue" goes on from the first open step. Words with steps open are
+  a report on the way, not the end: the task goes on to them (`plan_open`, again after
+  each piece of work since the last, no total limit; decision 53); a model that only re-plans gets its third update in a row refused with
   the plan's next step. The supervisor sees the plan: each step marked done is a claim.
 - **Task-specific guidance** (`agent/workflows.py`): each request gets one compact note
   for direct answers, analysis, code changes, debugging or review. It is derived

@@ -1068,3 +1068,26 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   the note on a copy no longer claims those answers were wrong).
 - Rejected: any unknown tag as a call (`<br>`, `<div>` in real answers); stripping the
   tag only (the question stays unanswered and the user sees an empty reply).
+
+## 53. A task ends only when it is done, waits, or is stopped (2026-12-07)
+- The owner: a task ends only when the user must decide something, when the user stops
+  it, or when everything asked is done. Gemma 4 12B on DeskFlow (207 messages) was sent
+  back about 25 times, each shown as "the model wanted to finish".
+- Words while the model's own plan has open steps are a report on the way: the task goes
+  on with the next step, as often as there was work since the last report (no total
+  limit; a model that only talks ends, as before). The words are read by the model (one
+  short request) only when they may ask the user something. The interface calls it a
+  report, not a wish to finish.
+- Words that tell of tool calls the model never makes ("Виконую `edit_file`. Помилка."
+  for 4480 characters) are cut where the calls are first told of (`_narrating`: one
+  tool's name NARRATED_NAMES times, no call made); the note says nothing ran and nothing
+  came back. Naming each tool once (an answer about what Meitapo can do) is not that.
+- A change of comments and blank space only (`codecheck.same_code`: Python by its
+  tokens, other languages by whole comment lines, unknown kinds never judged) is said
+  in its result, and is no work: it does not re-arm the pushes, and the same failing
+  check is not run again as if the code had changed.
+- The model is told not to apologise (say what failed and make the next step) and not to
+  write a call or its result in words.
+- Rejected: a bigger push limit (the owner wants no stop while work remains; progress
+  already bounds it); stripping apologies from the words (the model would still spend
+  its steps on them).
