@@ -202,12 +202,22 @@ def test_a_model_being_started_is_not_removed(tmp_path: Path):
     market.download(REPO, "Q4_K_M")
     _finished(market)
     # The user chose it: the runtime downloads or loads it now (its worker holds the files).
+    # While a worker runs, nothing is removed: which files it opens is decided as it goes.
     with runtime._busy:
         runtime._target = ModelRef(id="small-coder", quant="Q4_K_M")
-        with pytest.raises(Refusal) as refused:
-            market.remove("small-coder", "Q4_K_M")
-        assert refused.value.code == "market.in_use"
+        for model_id in ("small-coder", "tiny"):
+            with pytest.raises(Refusal) as refused:
+                market.remove(model_id, "Q4_K_M")
+            assert refused.value.code == "market.preparing"
         assert next(o for o in market.installed() if o["model_id"] == "small-coder")["in_use"]
+    with pytest.raises(Refusal) as running:
+        market.remove("tiny", "Q4_K_M")
+    assert running.value.code == "market.in_use"
+    # A removal holds workers off: a model chosen meanwhile waits for it.
+    with runtime.idle():
+        with pytest.raises(Refusal) as busy:
+            runtime.choose("tiny", "Q4_K_M")
+        assert busy.value.code == "model.busy"
     market.remove("small-coder", "Q4_K_M")  # started and gone: it may go
     assert runtime.deps.store.find("small-coder", "Q4_K_M") is None
     runtime.stop()
@@ -227,6 +237,22 @@ def test_ollama_models_are_removed_in_ollama_and_helpers_are_not_offered_as_main
         market.remove("from-ollama", "Q4_K_M")  # unlisted, Ollama's sync would list it again
     assert refused.value.code == "market.ollama" and refused.value.params["name"] == "from-ollama:latest"
     assert store.find("from-ollama", "Q4_K_M") is not None
-    main = {o["model_id"]: o["main"] for o in market.installed()}
+    main = {o["model_id"]: o["main"] for o in market.installed()}  # "Use" is offered for these
     assert main["tiny"] and main["from-ollama"] and not main["a-guard"]
+    runtime.stop()
+
+
+def test_a_download_waiting_for_the_same_file_can_be_cancelled(tmp_path: Path):
+    from meitapo.models.hub import find_quant, list_quants
+    from meitapo.models.store import _pulling
+
+    runtime, market, _ = _running(tmp_path, hub())
+    with runtime.deps.http_client() as client:
+        remote = find_quant(list_quants(client, REPO), "Q4_K_M")
+    assert remote is not None
+    with _pulling(remote, runtime.deps.store.root):  # the runtime downloads the same file
+        started = market.download(REPO, "Q4_K_M")
+        time.sleep(0.6)
+        market.cancel(started.id)
+        assert _finished(market, timeout=3)["status"] == "cancelled"  # not after the other one
     runtime.stop()

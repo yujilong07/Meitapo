@@ -26,7 +26,7 @@ from meitapo.catalog.spec import ModelSpec
 from meitapo.calibration import Calibration
 from meitapo.hardware import HardwareProfile
 from meitapo.models.hub import HF_URL, HubError, RemoteQuant, list_quants, remote_spec
-from meitapo.planner.measuring import pool_measured, pools
+from meitapo.planner.measuring import was_measured
 from meitapo.planner.planner import SPEED_TARGET_TPS, NoFeasiblePlan, Preferences, assign, plan
 
 SEARCH_LIMIT = 24
@@ -77,6 +77,7 @@ class Offer(_Frozen):
     context_max: int
     source: str  # "catalog" or "hf"
     fits: tuple[Fit, ...]
+    main: bool = True  # it can be the main model (a guard or reviewer model cannot)
     top: bool = False  # the planner's own pick for this machine (catalog offers)
 
     @property
@@ -186,6 +187,7 @@ def offer(
         context_max=spec.context_max,
         source=source,
         fits=fits,
+        main="main" in spec.roles,
     )
 
 
@@ -253,7 +255,8 @@ def _fit(
         total_layers=a.total_layers,
         context=a.context,
         est_decode_tps=a.est_decode_tps,
-        # Measured with all of the machine only (as the runtime says of the running model).
-        measured=prefs.share == 100 and all(pool_measured(calibration, pool) for pool in pools(a)),
+        # This very configuration ran here, with all of the machine; any other speed is
+        # an estimate (even one scaled from this machine's measurements).
+        measured=prefs.share == 100 and was_measured(calibration, a),
         quality=quality,
     )

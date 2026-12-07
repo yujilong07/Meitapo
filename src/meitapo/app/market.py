@@ -22,7 +22,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from meitapo.app.events import EventBus
-from meitapo.app.runtime import ModelRuntime
+from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.catalog import Catalog
 from meitapo.download import DownloadError
 from meitapo.errors import Refusal
@@ -76,16 +76,14 @@ class ModelMarket:
         return [o.model_dump(mode="json") for o in offers]
 
     def installed(self) -> list[dict]:
-        """Installed models judged for this machine, with what removing one would do and
-        whether it can be the main model (a guard or reviewer model cannot)."""
+        """Installed models judged for this machine, with what removing one would do."""
         profile, prefs, calibration = self._judging()
         out = []
         for model in self.runtime.deps.store.list():
             judged = market.offer(model.spec.model_copy(update={"quants": (model.quant,)}), profile, prefs, calibration,
                                   self._installed(), source=model.source.split(":", 1)[0])  # fmt: skip
             in_use = self.runtime.uses(model.id, model.quant)
-            main = "main" in model.spec.roles
-            out.append({**judged.model_dump(mode="json"), "in_use": in_use, "managed": model.managed, "main": main})
+            out.append({**judged.model_dump(mode="json"), "in_use": in_use, "managed": model.managed})
         return out
 
     def search(self, query: str) -> list[dict]:
@@ -136,8 +134,18 @@ class ModelMarket:
         stop.set()
 
     def remove(self, model_id: str, quant: str) -> None:
-        if self.runtime.uses(model_id, quant):
-            raise Refusal(f"{model_id} {quant} runs or is being started now", "market.in_use")
+        """Delete an installed model (unlist one whose files are not Meitapo's). Never
+        while the runtime prepares a model: which files it opens is decided as it goes."""
+        try:
+            with self.runtime.idle():
+                self._remove(model_id, quant)
+        except RuntimeBusy as exc:
+            raise Refusal("a model is being prepared now", "market.preparing") from exc
+        self.runtime.refresh_choices()
+
+    def _remove(self, model_id: str, quant: str) -> None:  # no worker runs (runtime.idle)
+        if self.runtime.runs(model_id, quant):
+            raise Refusal(f"{model_id} {quant} is the model running now", "market.in_use")
         found = self.runtime.deps.store.find(model_id, quant)
         if found is not None and found.source.startswith("ollama:"):
             # Ollama's models are listed from Ollama itself: unlisted, they come back.
@@ -147,7 +155,6 @@ class ModelMarket:
             self.runtime.deps.store.remove(model_id, quant)
         except (KeyError, ValueError) as exc:
             raise Refusal(str(exc), "market.not_installed") from exc
-        self.runtime.refresh_choices()
 
     def _run(self, download_id: str) -> None:
         item = self._downloads[download_id]
@@ -176,7 +183,10 @@ class ModelMarket:
         except _Cancelled:
             self._update(download_id, status="cancelled")
             if remote is not None:
-                store.discard(remote)  # the user asked it to stop: nothing stays behind
+                try:
+                    store.discard(remote)  # the user asked it to stop: nothing stays behind
+                except OSError:
+                    log.exception("cleaning up after download %s", download_id)
             return
         except HubError:
             self._update(download_id, status="failed", error_code="market.not_found")

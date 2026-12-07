@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -238,10 +239,24 @@ class ModelRuntime:
         """Detect, plan, and launch the model if everything is installed."""
         self._spawn(self._prepare)
 
+    @contextmanager
+    def idle(self) -> Iterator[None]:
+        """No worker runs (none downloads, starts or measures a model) while this is held:
+        installed files can be removed. A worker already running: RuntimeBusy."""
+        if not self._busy.acquire(blocking=False):
+            raise RuntimeBusy("the model is being prepared", "model.busy")
+        try:
+            yield
+        finally:
+            self._busy.release()
+
+    def runs(self, model_id: str, quant: str) -> bool:
+        running = self.state.model
+        return running is not None and (running.model_id, running.quant) == (model_id, quant)
+
     def uses(self, model_id: str, quant: str) -> bool:
         """The model runs, or is being downloaded or started: its files must stay."""
-        running = self.state.model
-        if running is not None and (running.model_id, running.quant) == (model_id, quant):
+        if self.runs(model_id, quant):
             return True
         target = self._target
         return self._busy.locked() and target is not None and (target.id, target.quant) == (model_id, quant)

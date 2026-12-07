@@ -183,8 +183,16 @@ class ModelStore:
         `identity` (a catalog entry) supplies id, name, family and roles; the
         architecture always comes from the downloaded header.
         """
-        with _pulling(remote, self.root):
+        lock = _pulling(remote, self.root)
+        while not lock.acquire(timeout=0.5):
+            if progress:
+                progress(0, remote.size)  # waiting for the other download (it may stop this one)
+        try:
+            if progress:
+                progress(0, remote.size)  # a stop asked while waiting
             return self._pull(client, remote, identity, progress)
+        finally:
+            lock.release()
 
     def _pull(
         self, client: httpx.Client, remote: RemoteQuant, identity: ModelSpec | None, progress: ProgressFn | None

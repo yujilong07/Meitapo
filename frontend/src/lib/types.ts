@@ -367,7 +367,7 @@ export interface Offer {
   top?: boolean; // the planner's own pick for this computer
   in_use?: boolean; // installed list only
   managed?: boolean; // installed list only: Meitapo owns the files and deletes them
-  main?: boolean; // installed list only: it can be the main model (a guard or reviewer cannot)
+  main: boolean; // it can be the main model (a guard or reviewer model cannot)
 }
 
 export interface Listing {

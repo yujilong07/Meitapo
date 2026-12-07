@@ -114,7 +114,9 @@
     o.fits[0];
   const loading = (o: Offer, f: Fit): Loading | undefined =>
     app.downloads.find((d) => d.status === "running" && d.quant === f.quant && d.repo === o.repo);
-  const inUse = (o: Offer, f: Fit) => running?.model_id === o.model_id && running?.quant === f.quant;
+  // The store knows of a model being started too (the installed list); else the one running.
+  const inUse = (o: Offer, f: Fit) =>
+    o.in_use ?? (running?.model_id === o.model_id && running?.quant === f.quant);
 
   function placement(f: Fit): string {
     if (!f.fits) return tf("store.fit.no", { n: memory(f.needed_bytes) });
@@ -241,7 +243,7 @@
                 {confirmRemove === key ? t("store.remove.confirm") : o.managed ? t("store.remove") : t("store.unlist")}
               </button>
             {/if}
-            {#if o.main !== false}
+            {#if o.main}
               <button class="btn small primary" disabled={!f.fits} onclick={() => use(o, f)}>{t("store.use")}</button>
             {/if}
           {/if}

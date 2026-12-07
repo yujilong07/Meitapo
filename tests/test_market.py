@@ -145,8 +145,34 @@ def test_a_speed_is_called_measured_only_when_this_machine_measured_it():
     speeds = Speeds(short_context=40, short_decode_tps=20, long_context=1040, long_decode_tps=18,
                     prompt_tokens=1024, prefill_tps=200)  # fmt: skip
     calibration = Calibration(fingerprint="x").with_result(bench_result(spec, a, speeds, threads=4))
-    measured = offer(spec, cpu_only, Preferences(), calibration)
-    assert measured.best is not None and measured.best.measured
+    measured = {f.quant: f.measured for f in offer(spec, cpu_only, Preferences(), calibration).fits}
+    assert measured["Q4_K_M"] and not measured["Q8_0"]  # only the configuration that ran
     # With part of the machine, a speed measured with all of it is an estimate.
     shared = offer(spec, cpu_only, Preferences(share=50), calibration)
-    assert shared.best is not None and not shared.best.measured
+    assert not any(f.measured for f in shared.fits)
+
+
+def test_a_speed_scaled_from_another_model_is_an_estimate():
+    from meitapo.calibration import Calibration
+    from meitapo.engines.bench import Speeds, bench_result
+    from meitapo.models.market import offer
+    from meitapo.planner import assign
+
+    catalog = Catalog.load_default()
+    cpu_only = load_profile("laptop_cpu_only_8gb")
+    small = catalog.get("qwen3-0.6b")
+    a = assign(cpu_only, catalog, "qwen3-0.6b", "Q4_K_M")
+    speeds = Speeds(short_context=40, short_decode_tps=30, long_context=1040, long_decode_tps=28,
+                    prompt_tokens=1024, prefill_tps=300)  # fmt: skip
+    calibration = Calibration(fingerprint="x").with_result(bench_result(small, a, speeds, threads=4))
+    other = offer(catalog.get("qwen3-1.7b"), cpu_only, Preferences(), calibration)
+    assert other.best is not None and not other.best.measured  # the CPU pool is calibrated, not this model
+
+
+def test_a_helper_model_is_not_offered_as_the_main_one():
+    from meitapo.models.market import offer
+
+    catalog = Catalog.load_default()
+    guard = next(m for m in catalog if "main" not in m.roles)
+    assert not offer(guard, load_profile(LAPTOP), Preferences()).main
+    assert offer(catalog.get("qwen3-1.7b"), load_profile(LAPTOP), Preferences()).main
