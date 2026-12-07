@@ -86,6 +86,10 @@
   <Row tone="app" icon={Shrink} verb={t("act.meitapo")}><div class="atext">{t("message.checkpoint")}</div></Row>
 {:else if m.kind === "import_fix"}
   <Row tone="app" icon={Wrench} verb={t("act.meitapo")}><div class="atext">{tf("message.import_fix", d)}</div></Row>
+{:else if m.kind === "app_error"}
+  <Row tone="warn" icon={OctagonX} verb={t("act.meitapo")}>
+    <div class="atext" title={d.error}>{t("message.app_error")}</div>
+  </Row>
 {:else if m.kind === "resumed"}
   <Row tone="app" icon={Play} verb={t("act.meitapo")}><div class="atext">{tx(`message.resumed.${d.why}`)}</div></Row>
 {:else if m.kind === "push"}

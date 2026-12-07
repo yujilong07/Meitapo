@@ -1095,6 +1095,12 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   whose line is not in the file as it is now is dismissed like a syntax error the app
   does not find. Qwen3 1.7B, reviewing a fix that had passed its check, reported the old
   line as still there, and the model broke the working code after it.
+- (Added the same day.) A repeated write is refused with the fact that the file holds
+  that change already and that a change with other content is applied. Told only "not
+  run again" with the earlier "Changed (+4 -1 lines)", Gemma 4 decided the system blocks
+  writes, said so for the rest of the task, and proposed a comment "so the system sees a
+  change". A defect of the app inside a task ends it with a note saying so (`app_error`),
+  never in silence.
 
 ## 54. A model store: any GGUF model, judged for this machine before it is downloaded (2026-12-07)
 - The owner: choosing a model opens a store where any model can be installed, with

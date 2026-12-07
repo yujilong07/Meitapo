@@ -154,8 +154,18 @@ TRIAL_SKIPPED = (
     "No code was executed, so do not claim the program was run or verified."
 )
 # A repeated call is not run again; the model gets the earlier result back, so it cannot
-# take the refusal itself for a result ("already done above" read as "it worked").
-REPEATED = "Not run again: this exact call was already made above, and it gave:\n{earlier}"
+# take the refusal itself for a result ("already done above" read as "it worked"). Both say
+# why nothing ran and that another call runs: Gemma 4 read the bare refusal of a write as
+# "the system blocks writes" and spent the task working around it (adding comments).
+REPEATED = (
+    "Not run again: this exact call was already made above and nothing it reads has changed since, "
+    "so it would give the same. A different call runs as usual. What it gave:\n{earlier}"
+)
+REPEATED_WRITE = (
+    "Not written again: this exact change was already applied above, so {path} holds it now and writing "
+    "it again would change nothing. Writing is not blocked: a change with other content is applied as "
+    "usual. What the change gave then:\n{earlier}"
+)
 # An edit that would change the check that failed: refused, with the facts.
 CHECK_EDIT = (
     "Not changed: this edit changes the check that failed (`{line}`). Changing a check makes it pass "
@@ -1254,6 +1264,7 @@ class ChatService:
         if not resumed:
             self._carry_plan(chat)  # carried when it first started
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
+        written: dict[str, str] = {}  # the keys in `done` of changes that were applied: their file
         failures = 0
         repeats = 0
         last_error = ""  # what the last failed call gave, for the note that ends the attempts
@@ -1500,7 +1511,12 @@ class ChatService:
                     key = f"{call.name}:{_normalized(call.arguments)}"
                     if key in done:
                         earlier = done[key]
-                        self._finish(chat, answer, call, "error", REPEATED.format(earlier=earlier))
+                        said = (
+                            REPEATED_WRITE.format(path=written[key], earlier=earlier)
+                            if key in written
+                            else REPEATED.format(earlier=earlier)
+                        )
+                        self._finish(chat, answer, call, "error", said)
                         repeats += 1
                         if repeats >= MAX_REPEATS:
                             stuck = stuck or "repeat"
@@ -1550,6 +1566,7 @@ class ChatService:
                     if call.mcp is not None and call.mcp.status == "done":
                         done = {key: done[key]}  # only this very call again is a repeat
                     if call.change is not None and call.change.status == "applied":
+                        written = {key: call.change.path}
                         # The code changed: running the same check or reading the same file
                         # again is progress now, not a repeat.
                         if coded:
@@ -1569,6 +1586,12 @@ class ChatService:
             # task ends as stopped, never as answered. _stream / _run_one recorded the rest.
             if answer.status in ("streaming", "done"):
                 answer.status = "stopped"
+        except Exception as exc:
+            # A defect of the app, not of the model: the task never stops in silence.
+            log.exception("the task in chat %s failed", chat.id)
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            self._add_note(chat, answer, Message(role="note", kind="app_error", detail={"error": error}))
+            raise
         finally:
             self._auto_approve.discard(chat.id)  # "allow everything" lasts one task
             chat.updated = _now()

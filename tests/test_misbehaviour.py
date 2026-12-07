@@ -11,6 +11,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     asks the user right after a failed step        sends it back to correct the step
     calls a repair done without doing anything     sends it back once: run, read, fix
     repeats the same step                          does not run it again; it must report or ask
+    repeats a write it just made, then believes    the repeat says the file holds that change
+    writes are blocked (Gemma 4 12B, DeskFlow)     already and that another change is applied
+    (the app) fails inside a task (a defect)       a note says Meitapo itself failed; never silence
     fails step after step                          after MAX_FAILURES: report or ask
     never finishes                                 at the step limit: report or ask
     edits the wrong file (the text is in another  made in the one file that has the text; told
@@ -210,6 +213,22 @@ def test_repeats_the_same_step(home: Path, tmp_path: Path):
     assert kinds(chat, "stuck") == ["repeat"]  # only after MAX_REPEATS
     assert model.stepped[-1]["tool_choice"] == "none"  # the last move: words
     assert chat.messages[-1].content == "Там src/."
+
+
+def test_repeats_a_write_it_just_made(home: Path, tmp_path: Path):
+    """Gemma 4 12B (DeskFlow) wrote a file, then the same content again. Told only "not run
+    again" with the earlier "Changed (+4 -1 lines)", it said the system blocks writes and
+    spent the rest of the task working around that (edits that add a comment)."""
+    write = call("write_file", {"path": "~/project/b.py", "content": "B = 2\n"})
+    other = call("write_file", {"path": "~/project/b.py", "content": "B = 3\n"})
+    steps = [sse(write), sse(write), sse(other), words("B = 3.")]
+    chat, _ = run_task(home, tmp_path, "створи ~/project/b.py з B = 3", steps)
+    calls = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"]
+    first, again, changed = calls
+    assert again.status == "error" and again.change is None  # nothing written twice
+    assert "~/project/b.py" in again.output and first.output in again.output  # where, and what it gave
+    assert again.output != chat_module.REPEATED.format(earlier=first.output)  # not the bare refusal of a read
+    assert changed.status == "done" and (home / "project" / "b.py").read_text() == "B = 3\n"
 
 
 def test_fails_step_after_step(home: Path, tmp_path: Path):
@@ -1548,3 +1567,16 @@ def test_a_name_that_is_not_a_name_keeps_the_requests_line(home: Path, tmp_path:
     chat = asyncio.run(scenario())
     assert len(model.requests) == 2  # it was asked
     assert (chat.title, chat.named) == ("привіт, що ти вмієш", "request")
+
+
+def test_the_app_failing_inside_a_task_is_said(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A defect in the loop (here: recording a change) ended the task with nothing shown."""
+    def broken(*_args: object) -> None:
+        raise AttributeError("'ChangeView' object has no attribute 'shown_path'")
+
+    monkeypatch.setattr(chat_module.ChatService, "_record_change", broken)
+    fix = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy milk", "new_text": "buy bread"})
+    chat, _ = run_task(home, tmp_path, "виправ notes.txt", [sse(fix), words("Готово.")])
+    told = [m for m in chat.messages if m.kind == "app_error"]
+    assert len(told) == 1 and "shown_path" in told[0].detail["error"]
+    assert chat.messages[-1] is told[0]  # the last thing in the chat says why it ended
