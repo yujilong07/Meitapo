@@ -36,6 +36,7 @@ from meitapo.review.service import ReviewService
 from meitapo.review.source import Mode, SourceError, Target
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
+from meitapo.app.market import ModelMarket
 from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.errors import Refusal
@@ -63,11 +64,29 @@ class AppContext:
     # The window's folder dialog (start folder -> chosen folder or None); None without a window.
     pick_folder: Callable[[str], str | None] | None = None
     mcp: McpHub | None = None  # the MCP servers the user added, running
+    market: ModelMarket | None = None  # the model store
 
 
 class SendRequest(BaseModel):
     text: str
     thinking: bool | None = None  # None: use the saved setting
+
+
+class DownloadRequest(BaseModel):
+    repo: str
+    quant: str
+
+
+class RemoveModelRequest(BaseModel):
+    id: str
+    quant: str
+
+
+# The store's refusals and the HTTP status each answers with.
+_MARKET_STATUS = {
+    "market.offline": 502, "market.not_found": 404, "market.bad_repo": 400, "market.busy": 409,
+    "market.in_use": 409, "market.not_installed": 404, "market.no_download": 404, "market.not_ready": 409,
+}  # fmt: skip
 
 
 class ChooseRequest(BaseModel):
@@ -244,6 +263,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "settings": settings.view(),
             "mcp": ctx.mcp.status() if ctx.mcp else [],
             "can_pick_folder": ctx.pick_folder is not None,
+            "market": ctx.market.view() if ctx.market else {"downloads": []},
         }
 
     @app.patch("/api/settings")
@@ -381,6 +401,51 @@ def create_app(ctx: AppContext) -> FastAPI:
         if ctx.mcp is not None:
             ctx.mcp.restart(req.name)
         return {"mcp": ctx.mcp.status() if ctx.mcp else []}
+
+    # -- model store ----------------------------------------------------------------
+    # Plain `def`s: they wait on the network or the disk in a worker thread.
+
+    def _market() -> ModelMarket:
+        if ctx.market is None:
+            raise _refuse(404, "no model store", "market.not_ready")
+        return ctx.market
+
+    def _store_call(action: Callable[[], object]) -> object:
+        try:
+            return action()
+        except Refusal as exc:
+            raise _refuse(_MARKET_STATUS.get(exc.code, 400), str(exc), exc.code, **exc.params) from exc
+
+    @app.get("/api/market/recommended")
+    def market_recommended() -> dict:
+        return {"offers": _store_call(lambda: _market().recommended())}
+
+    @app.get("/api/market/installed")
+    def market_installed() -> dict:
+        return {"offers": _store_call(lambda: _market().installed())}
+
+    @app.get("/api/market/search")
+    def market_search(q: str = "") -> dict:
+        return {"results": _store_call(lambda: _market().search(q[:100]))}
+
+    @app.get("/api/market/offer")
+    def market_offer(repo: str) -> dict:
+        return {"offer": _store_call(lambda: _market().offer(repo))}
+
+    @app.post("/api/market/downloads")
+    def market_download(req: DownloadRequest) -> dict:
+        started = _store_call(lambda: _market().download(req.repo, req.quant))
+        return {"download": started.model_dump(mode="json")}  # type: ignore[union-attr]
+
+    @app.post("/api/market/downloads/{download_id}/cancel")
+    def market_cancel(download_id: str) -> dict:
+        _store_call(lambda: _market().cancel(download_id))
+        return {"ok": True}
+
+    @app.post("/api/market/remove")
+    def market_remove(req: RemoveModelRequest) -> dict:
+        _store_call(lambda: _market().remove(req.id, req.quant))
+        return {"ok": True}
 
     # -- model runtime ------------------------------------------------------------
 

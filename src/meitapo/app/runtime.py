@@ -553,6 +553,20 @@ class ModelRuntime:
         self.deps.calibrations.set_ram_reserve(profile, reserve)
         return reserve
 
+    def judging(self) -> tuple[HardwareProfile, Preferences, Calibration | None] | None:
+        """What the model store judges models by: this machine (as the running build sees
+        it), the user's preferences, its measurements. None before the hardware is known."""
+        profile = self._profile
+        if profile is None:
+            return None
+        return profile, self._prefs(), self._calibration(profile)
+
+    def refresh_choices(self) -> None:
+        """The models to choose from again, after the store installed or removed one."""
+        profile = self._profile
+        if profile is not None:
+            self._set(choices=self._choices(profile))
+
     def _prefs(self) -> Preferences:
         settings = load_settings(self.deps.settings_path)
         return Preferences(speed=settings.speed, share=settings.share)

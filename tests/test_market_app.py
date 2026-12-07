@@ -1,0 +1,155 @@
+"""The model store in the app: downloads beside a running model, cancel, remove, the API."""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from gguf_writer import dense_model
+from test_app import ORIGIN, RecordingBus, _app, _deps
+
+from meitapo.app.market import ModelMarket
+from meitapo.app.runtime import ModelRuntime, Phase
+from meitapo.app.server import TOKEN_HEADER
+from meitapo.errors import Refusal
+
+REPO, NAME = "someone/Small-Coder-GGUF", "Small-Coder-Q4_K_M.gguf"
+DATA = dense_model(layers=6)
+
+
+def hub(gate: threading.Event | None = None):
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/api/models/{REPO}":
+            sibling = {"rfilename": NAME, "size": len(DATA), "lfs": {"sha256": hashlib.sha256(DATA).hexdigest()}}
+            return httpx.Response(200, json={"siblings": [sibling]})
+        if request.url.path == f"/{REPO}/resolve/main/{NAME}":
+            if gate is not None and request.headers.get("Range") is None:
+                gate.wait(5)  # the whole file: held until the test lets it go
+            content = DATA
+            if (wanted := request.headers.get("Range")) is not None:
+                start, _, end = wanted.removeprefix("bytes=").partition("-")
+                content = DATA[int(start) : int(end) + 1 if end else None]
+                return httpx.Response(206, content=content)
+            return httpx.Response(200, content=content)
+        if request.url.path == "/api/models":
+            return httpx.Response(200, json=[{"id": REPO, "downloads": 5, "tags": ["license:mit"]}])
+        return httpx.Response(404)
+
+    return answer
+
+
+def _running(tmp_path: Path, handler) -> tuple[ModelRuntime, ModelMarket, RecordingBus]:
+    deps, _ = _deps(tmp_path)
+    deps.http_client = lambda: httpx.Client(transport=httpx.MockTransport(handler))
+    bus = RecordingBus()
+    runtime = ModelRuntime(bus, deps)
+    runtime.choose("tiny", "Q4_K_M")
+    assert runtime.wait_idle(10) and runtime.state.phase is Phase.READY, runtime.state.error
+    return runtime, ModelMarket(runtime, bus), bus
+
+
+def _finished(market: ModelMarket, timeout: float = 10) -> dict:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        downloads = market.view()["downloads"]
+        if downloads and downloads[-1]["status"] != "running":
+            return downloads[-1]
+        time.sleep(0.02)
+    raise AssertionError("the download did not finish")
+
+
+def test_a_model_downloads_while_the_running_one_keeps_working(tmp_path: Path):
+    runtime, market, bus = _running(tmp_path, hub())
+    server = runtime.base_url
+    market.download(REPO, "Q4_K_M")
+    done = _finished(market)
+    assert done["status"] == "done" and done["model_id"] == "small-coder" and done["done"] == len(DATA)
+    assert runtime.deps.store.find("small-coder", "Q4_K_M") is not None
+    assert runtime.state.phase is Phase.READY and runtime.base_url == server  # never stopped
+    assert any(c.id == "small-coder" and c.installed for c in runtime.state.choices)  # ready to choose
+    assert any(e["type"] == "market" for e in bus.events)
+    runtime.stop()
+
+
+def test_a_cancelled_download_leaves_nothing(tmp_path: Path):
+    gate = threading.Event()
+    runtime, market, _ = _running(tmp_path, hub(gate))
+    started = market.download(REPO, "Q4_K_M")
+    with pytest.raises(Refusal) as twice:
+        market.download(REPO, "Q4_K_M")
+    assert twice.value.code == "market.busy"
+    market.cancel(started.id)
+    gate.set()
+    assert _finished(market)["status"] == "cancelled"
+    assert runtime.deps.store.find("small-coder", "Q4_K_M") is None
+    assert not (runtime.deps.store.root / REPO.replace("/", "--")).exists()
+    runtime.stop()
+
+
+def test_the_running_model_is_not_removed(tmp_path: Path):
+    runtime, market, _ = _running(tmp_path, hub())
+    with pytest.raises(Refusal) as refused:
+        market.remove("tiny", "Q4_K_M")
+    assert refused.value.code == "market.in_use" and runtime.deps.store.find("tiny", "Q4_K_M")
+    market.download(REPO, "Q4_K_M")
+    _finished(market)
+    market.remove("small-coder", "Q4_K_M")
+    assert runtime.deps.store.find("small-coder", "Q4_K_M") is None
+    assert not any(c.id == "small-coder" for c in runtime.state.choices)
+    runtime.stop()
+
+
+def test_installed_and_recommended_models_are_judged_here(tmp_path: Path):
+    runtime, market, _ = _running(tmp_path, hub())
+    installed = market.installed()
+    tiny = next(o for o in installed if o["model_id"] == "tiny")
+    assert tiny["in_use"] and tiny["fits"][0]["fits"] and not tiny["managed"]  # imported: files stay
+    assert market.recommended() and all(o["source"] == "catalog" for o in market.recommended())
+    runtime.stop()
+
+
+def test_the_store_over_the_api(tmp_path: Path):
+    app, ctx = _app(tmp_path)
+    ctx.runtime.deps.http_client = lambda: httpx.Client(transport=httpx.MockTransport(hub()))
+    ctx.market = ModelMarket(ctx.runtime, ctx.bus)
+    ctx.runtime.choose("tiny", "Q4_K_M")
+    assert ctx.runtime.wait_idle(10)
+    key = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/api/market/search", params={"q": "coder"}).status_code == 403  # the token
+        found = client.get("/api/market/search", params={"q": "coder"}, headers=key).json()["results"]
+        assert found[0]["repo"] == REPO and found[0]["license"] == "mit"
+        offer = client.get("/api/market/offer", params={"repo": REPO}, headers=key).json()["offer"]
+        assert offer["model_id"] == "small-coder" and offer["fits"][0]["recommended"]
+        bad = client.get("/api/market/offer", params={"repo": "../../etc"}, headers=key)
+        assert (bad.status_code, bad.json()["code"]) == (400, "market.bad_repo")
+        gone = client.get("/api/market/offer", params={"repo": "nobody/Nothing-GGUF"}, headers=key)
+        assert (gone.status_code, gone.json()["code"]) == (404, "market.not_found")
+        started = client.post("/api/market/downloads", json={"repo": REPO, "quant": "Q4_K_M"}, headers=key)
+        assert started.status_code == 200
+        _finished(ctx.market)
+        state = client.get("/api/state", headers=key).json()
+        assert state["market"]["downloads"][-1]["status"] == "done"
+        in_use = client.post("/api/market/remove", json={"id": "tiny", "quant": "Q4_K_M"}, headers=key)
+        assert (in_use.status_code, in_use.json()["code"]) == (409, "market.in_use")
+    ctx.runtime.stop()
+
+
+def test_hugging_face_out_of_reach_is_said(tmp_path: Path):
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no network")
+
+    runtime, market, _ = _running(tmp_path, hub())
+    runtime.deps.http_client = lambda: httpx.Client(transport=httpx.MockTransport(offline))
+    with pytest.raises(Refusal) as refused:
+        market.search("qwen")
+    assert refused.value.code == "market.offline"
+    market.download(REPO, "Q4_K_M")
+    failed = _finished(market)
+    assert (failed["status"], failed["error_code"]) == ("failed", "market.offline")
+    runtime.stop()

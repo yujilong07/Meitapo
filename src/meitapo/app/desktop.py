@@ -18,6 +18,7 @@ from pathlib import Path
 
 import uvicorn
 
+from meitapo.app.market import ModelMarket
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
@@ -95,7 +96,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
-            pick_folder=picker if window else None, mcp=hub,
+            pick_folder=picker if window else None, mcp=hub, market=ModelMarket(runtime, bus),
         )  # fmt: skip
     )
 

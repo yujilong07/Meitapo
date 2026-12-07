@@ -339,6 +339,55 @@ export interface ReviewSummary {
   findings: number;
 }
 
+// The model store (app/market.py, models/market.py).
+export interface Fit {
+  quant: string;
+  size_bytes: number;
+  fits: boolean;
+  placement: "gpu" | "split" | "cpu" | null;
+  gpu_layers: number;
+  total_layers: number;
+  context: number;
+  est_decode_tps: number;
+  needed_bytes: number | null;
+  quality: number;
+  recommended: boolean;
+  installed: boolean;
+}
+
+export interface Offer {
+  model_id: string;
+  name: string;
+  repo: string | null;
+  params_b: number;
+  context_max: number;
+  source: string; // "catalog", "hf", "ollama", "local"
+  fits: Fit[];
+  in_use?: boolean; // installed list only
+  managed?: boolean; // installed list only: Meitapo owns the files and deletes them
+}
+
+export interface Listing {
+  repo: string;
+  downloads: number;
+  likes: number;
+  updated: string;
+  license: string | null;
+  gated: boolean;
+}
+
+export interface Download {
+  id: string;
+  repo: string;
+  quant: string;
+  name: string;
+  done: number;
+  total: number;
+  status: "running" | "done" | "failed" | "cancelled";
+  error_code: string | null;
+  model_id: string | null;
+}
+
 export type AppEvent = (
   | { type: "review"; review: Review }
   | { type: "reviews"; reviews: ReviewSummary[] }
@@ -351,4 +400,5 @@ export type AppEvent = (
   | { type: "message"; chat_id: string; message: Message }
   | { type: "settings"; settings: Settings }
   | { type: "mcp"; servers: McpStatus[] }
+  | { type: "market"; downloads: Download[] }
 ) & { seq?: number };

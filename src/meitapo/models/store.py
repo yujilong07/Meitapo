@@ -9,6 +9,7 @@ Imported files stay where they are; the registry only points at them.
 from __future__ import annotations
 
 import shutil
+import threading
 from pathlib import Path
 
 import httpx
@@ -30,6 +31,9 @@ from meitapo.models.ollama import OllamaModel, Skipped, carries_projector, quant
 from meitapo.paths import models_dir, nearest_existing
 
 DISK_MARGIN_BYTES = 512 * 1024**2
+# The registry is read, changed and written whole: one change at a time (the model store
+# downloads in its own threads while the runtime installs and imports).
+_REGISTRY = threading.RLock()
 
 
 
@@ -80,11 +84,16 @@ class ModelStore:
         tmp.replace(self.registry_path)
 
     def _add(self, installed: InstalledModel) -> InstalledModel:
-        others = [m for m in self.list() if (m.id, m.quant) != (installed.id, installed.quant)]
-        self._save([*others, installed])
+        with _REGISTRY:
+            others = [m for m in self.list() if (m.id, m.quant) != (installed.id, installed.quant)]
+            self._save([*others, installed])
         return installed
 
     def remove(self, model_id: str, quant: str | None = None) -> InstalledModel:
+        with _REGISTRY:
+            return self._remove(model_id, quant)
+
+    def _remove(self, model_id: str, quant: str | None) -> InstalledModel:
         matches = [m for m in self.list() if m.id == model_id and (quant is None or m.quant == quant.upper())]
         if not matches:
             raise KeyError(f"{model_id}{' ' + quant if quant else ''} is not installed")
@@ -111,6 +120,10 @@ class ModelStore:
     def sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[list[InstalledModel], list[Skipped]]:
         """Register the user's Ollama models where they lie, and forget those Ollama no
         longer has. Returns what was added, and the models that cannot run (and why)."""
+        with _REGISTRY:
+            return self._sync_ollama(found)
+
+    def _sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[list[InstalledModel], list[Skipped]]:
         models = self.list()
         kept = [m for m in models if not m.source.startswith("ollama:") or m.path.is_file()]
         known = {m.path.resolve() for m in kept}

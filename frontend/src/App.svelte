@@ -5,6 +5,7 @@
   import NewReview from "./components/NewReview.svelte";
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
+  import ModelStore from "./components/ModelStore.svelte";
   import NewTask from "./components/shell/NewTask.svelte";
   import Palette from "./components/shell/Palette.svelte";
   import Sidebar from "./components/shell/Sidebar.svelte";
@@ -111,8 +112,10 @@
     </Sheet>
   {/if}
 
-  {#if blocking || pickingModel}
-    <SetupScreen dismissible={!blocking} onClose={() => (pickingModel = false)} />
+  {#if blocking}
+    <SetupScreen dismissible={false} onClose={() => (pickingModel = false)} />
+  {:else if pickingModel}
+    <ModelStore onClose={() => (pickingModel = false)} />
   {/if}
 {/if}
 

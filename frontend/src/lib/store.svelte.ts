@@ -2,7 +2,7 @@
 
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Feature, McpStatus, Project, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Feature, Listing, McpStatus, Offer, Project, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -31,6 +31,7 @@ interface AppState {
   notice: string | null; // a transient error to show the user
   canPickFolder: boolean; // the window can show its folder dialog (not in a browser tab)
   mcp: McpStatus[]; // the MCP servers, as they run now
+  downloads: Download[]; // the model store's downloads, running and recent
 }
 
 export const app: AppState = $state({
@@ -51,6 +52,7 @@ export const app: AppState = $state({
   notice: null,
   canPickFolder: false,
   mcp: [],
+  downloads: [],
 });
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,8 +81,10 @@ async function refresh(): Promise<void> {
     projects: Project[];
     can_pick_folder: boolean;
     mcp: McpStatus[];
+    market?: { downloads: Download[] };
   }>("/state");
   app.mcp = state.mcp;
+  app.downloads = state.market?.downloads ?? [];
   app.canPickFolder = state.can_pick_folder;
   app.projects = state.projects;
   app.runtime = state.runtime;
@@ -111,6 +115,9 @@ function handle(event: AppEvent): void {
       break;
     case "mcp":
       app.mcp = event.servers;
+      break;
+    case "market":
+      app.downloads = event.downloads;
       break;
     case "projects":
       app.projects = event.projects;
@@ -219,6 +226,18 @@ export async function stop(): Promise<void> {
 export async function chooseModel(id: string, quant: string): Promise<void> {
   await post("/runtime/choose", { id, quant });
 }
+
+// -- the model store --------------------------------------------------------------
+
+export const storeRecommended = () => api<{ offers: Offer[] }>("/market/recommended").then((r) => r.offers);
+export const storeInstalled = () => api<{ offers: Offer[] }>("/market/installed").then((r) => r.offers);
+export const storeSearch = (q: string) =>
+  api<{ results: Listing[] }>(`/market/search?q=${encodeURIComponent(q)}`).then((r) => r.results);
+export const storeOffer = (repo: string) =>
+  api<{ offer: Offer }>(`/market/offer?repo=${encodeURIComponent(repo)}`).then((r) => r.offer);
+export const storeDownload = (repo: string, quant: string) => post("/market/downloads", { repo, quant });
+export const storeCancel = (id: string) => post(`/market/downloads/${encodeURIComponent(id)}/cancel`);
+export const storeRemove = (id: string, quant: string) => post("/market/remove", { id, quant });
 
 export async function tryCuda(): Promise<void> {
   await post("/runtime/try-cuda");
