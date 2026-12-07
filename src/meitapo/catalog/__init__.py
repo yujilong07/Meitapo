@@ -44,7 +44,10 @@ class Catalog:
         raise KeyError(model_id)
 
     def for_role(self, role: Role) -> list[ModelSpec]:
-        return [m for m in self._models if role in m.roles]
+        """Models to offer for a role. One whose successor is here is left out: it
+        is offered only once installed (`with_installed` clears the mark)."""
+        ids = {m.id for m in self._models}
+        return [m for m in self._models if role in m.roles and m.superseded_by not in ids]
 
 
 __all__ = ["Catalog", "ModelSpec", "Role"]

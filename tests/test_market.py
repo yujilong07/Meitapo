@@ -98,6 +98,12 @@ def test_the_catalog_is_offered_fitting_first_with_one_choice_each(profile: str)
     assert all(o.best is None or o.best.fits for o in offers)
 
 
+def test_the_catalog_offers_the_newest_generation():
+    # A review of the store: "why Qwen3 here, not even 3.5?"
+    ids = {o.model_id for o in catalog_offers(Catalog.load_default(), load_profile("laptop_cpu_only_8gb"), Preferences())}
+    assert "qwen3.5-2b" in ids and "qwen3-1.7b" not in ids
+
+
 def test_a_bigger_machine_fits_more():
     catalog = Catalog.load_default()
     small = sum(o.best is not None for o in catalog_offers(catalog, load_profile("sbc_arm_2gb"), Preferences()))

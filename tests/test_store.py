@@ -223,3 +223,25 @@ def test_installed_models_join_the_catalog_and_the_plan(tmp_path: Path, catalog:
     # The tiny imported model is now a planning option (main role by default).
     result = plan(load_profile("laptop_i7_mx150_nouveau"), merged)
     assert result.main.model_id in {m.id for m in merged}
+
+
+def test_a_superseded_model_is_offered_only_once_installed(tmp_path: Path, catalog: Catalog):
+    # The store recommended Qwen3 after Qwen3.5 came out: a newer generation replaces
+    # the old one in what is offered, but a model the user has stays usable.
+    assert catalog.get("qwen3-4b").superseded_by == "qwen3.5-4b"
+    assert "qwen3-4b" not in {m.id for m in catalog.for_role("main")}
+    assert "qwen3.5-4b" in {m.id for m in catalog.for_role("main")}
+
+    store = ModelStore(tmp_path)
+    qwen = tmp_path / "Qwen3-4B-Q5_K_M.gguf"
+    qwen.write_bytes(dense_model(layers=36))
+    store.import_file(qwen, model_id="qwen3-4b")
+    assert "qwen3-4b" in {m.id for m in with_installed(catalog, store.list()).for_role("main")}
+
+    # Without its successor (a catalog of its own) it is offered as before.
+    assert Catalog([catalog.get("qwen3-4b")]).for_role("main")
+
+
+def test_every_successor_is_in_the_catalog(catalog: Catalog):
+    ids = {m.id for m in catalog}
+    assert all(m.superseded_by in ids for m in catalog if m.superseded_by)

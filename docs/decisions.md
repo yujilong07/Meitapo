@@ -1101,6 +1101,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   writes, said so for the rest of the task, and proposed a comment "so the system sees a
   change". A defect of the app inside a task ends it with a note saying so (`app_error`),
   never in silence.
+- (Added the same day.) Words that say the model will go on ("I will run the test to
+  confirm the fix") after a repair are checked first: the failing command runs, and when
+  it passes the task ends. Pushed on in this case, Qwen3 1.7B rewrote a program whose
+  check had just passed and broke it (eval round 20261207, py-average).
 
 ## 54. A model store: any GGUF model, judged for this machine before it is downloaded (2026-12-07)
 - The owner: choosing a model opens a store where any model can be installed, with
@@ -1167,3 +1171,27 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   rounds (the label names both models).
 - Rejected: keeping the reviewer loaded (its memory taken for a step that runs once per
   task); a reviewer chosen by family before strength; downloading one unasked.
+
+## 56. The catalog follows the newest generation; the work's context comes before helpers (2026-12-07)
+- A review of the store asked why it offered Qwen3 when Qwen3.5 and Gemma 4 were out.
+  The catalog was typed in by hand once and never followed new releases.
+- Qwen3.5 (0.8B to 397B-A17B) and Gemma 4 (E2B to 31B) were added from their GGUF headers
+  read over HTTP ranges (`models.hub.remote_spec`): parameters, layers, which layers keep
+  a KV cache (Qwen3.5: one in four), the sliding-window layout (Gemma 4), exact file sizes.
+  Gemma 4 E2B/E4B count their per-layer embedding tables as parameters (4.6B, 7.5B); those
+  are looked up, not multiplied, so `active_params_b` is the "E" size of their names.
+- A model of an old generation has `superseded_by`: it is not offered while its successor
+  is in the catalog, and is offered as before once installed (`with_installed` clears the
+  mark). The ranking is still by size (`ModelSpec.score`), which cannot tell generations
+  apart; superseding says it where it is known instead of inventing quality numbers.
+- Qwen4-35B-A3B was not added: its GGUF (`qwen4exp`) needs llama.cpp b13024 or newer and
+  is 35 GB at Q4_K_M (56B parameters with its n-gram embeddings), more than a 16 GB laptop
+  holds. It joins when an engine update and a machine that holds it are both there.
+- Quantisations offered for the new models: Q4_K_M, Q6_K, Q8_0 (Unsloth's "UD-" files are
+  found under the same names, `find_quant`).
+- The main model's context grows to `agent_context` (32K) before the guard and reviewer
+  take memory. Gemma 4 31B on a 24 GB GPU kept 16K (about 5K for the work) so that a guard
+  fitted beside it; room for the work is worth more than a helper alongside.
+- Rejected: a hand-written quality score per model (no measurement behind it); removing
+  Qwen3 (users have it installed, and plans keep it).
+

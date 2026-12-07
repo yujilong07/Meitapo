@@ -8,14 +8,16 @@ Decisions, in order:
    fits in free memory and reaches the speed target, with context up to the
    preferred size. Each option is placed fully on the accelerator, split by
    layers between accelerator and CPU, or on the CPU — whichever is fastest.
-2. Guard: a small model loaded alongside, if memory and speed allow;
+2. The main model's context grows to what agent work needs (`agent_context`) when that
+   costs little speed, within the memory set aside for models. Before the helpers: a
+   guard or reviewer alongside is worth less than room for the work itself.
+3. Guard: a small model loaded alongside, if memory and speed allow;
    otherwise the main model judges risky actions, or only rules do.
-3. Reviewer: a model of another family loaded alongside, if one fits and is
+4. Reviewer: a model of another family loaded alongside, if one fits and is
    strong enough; otherwise the main model with a fresh context.
-4. The main model's context grows to what agent work needs (`agent_context`) when that
-   costs little speed, within the memory already set aside for models; past that, only
-   GPU memory that is left grows it, up to the maximum. RAM is shared with the user's
-   other programs, so leftover RAM never pays for a longer context.
+5. Past `agent_context`, only GPU memory left after the helpers grows the context, up
+   to the maximum. RAM is shared with the user's other programs, so leftover RAM never
+   pays for a longer context.
 """
 
 from __future__ import annotations
@@ -197,6 +199,10 @@ def plan(
         )
     alternatives = _alternatives(catalog, budget, prefs, main)
     budget.take(main.assignment)
+    # The context the work needs comes before the helpers (seen: Gemma 4 31B on a 24 GB
+    # GPU kept 16K, about 5K for the work, so that a guard fitted alongside).
+    working = _grow_context(main.model, main.assignment, budget, prefs, taken=True, top=prefs.agent_context)
+    main = replace(main, assignment=working)
 
     role_notes: list[Note] = []
     guard_mode, guard = _plan_guard(catalog, budget, main, role_notes)
@@ -618,7 +624,13 @@ def _alternatives(
 
 
 def _grow_context(
-    model: ModelSpec, current: Assignment, budget: _Budget, prefs: Preferences, *, taken: bool
+    model: ModelSpec,
+    current: Assignment,
+    budget: _Budget,
+    prefs: Preferences,
+    *,
+    taken: bool,
+    top: int | None = None,
 ) -> Assignment:
     """A longer context for the main model, the longest that is worth it:
     - up to `agent_context`, what agent work needs, at up to AGENT_CONTEXT_COST of speed,
@@ -628,11 +640,12 @@ def _grow_context(
       the CPU and FREE_GROWTH_COST of speed at worst. Never leftover RAM: the user's
       programs share it, and filling it got the model killed when they grew (on unified
       memory the GPU's memory is that same RAM).
-    `taken`: `budget` already holds `current` (the plan's), else it is all free."""
+    `taken`: `budget` already holds `current` (the plan's), else it is all free.
+    `top`: the longest to try (default `prefs.max_context`)."""
     trial = replace(budget)
     if taken:
         trial.release(current)
-    for context in _context_ladder(model, prefs.max_context, current.context * 2):
+    for context in _context_ladder(model, top or prefs.max_context, current.context * 2):
         bigger = _fit(model, current.quant, context, current.kv_cache_type, trial)
         if bigger is None:
             continue

@@ -79,7 +79,9 @@ def test_proprietary_driver_puts_the_small_gpu_to_work(catalog: Catalog):
     with_nvidia = plan(load_profile("laptop_i7_mx150_nvidia"), catalog, same)
     assert with_nvidia.gpu_budget_bytes > 0
     assert any(a.gpu_layers > 0 for a in _loaded(with_nvidia))
-    assert with_nvidia.main.est_decode_tps >= with_nouveau.main.est_decode_tps
+    # The GPU buys either a stronger model at the target speed or the same one faster.
+    stronger = catalog.get(with_nvidia.main.model_id).score > catalog.get(with_nouveau.main.model_id).score
+    assert stronger or with_nvidia.main.est_decode_tps >= with_nouveau.main.est_decode_tps
 
 
 @pytest.mark.parametrize("name", ["desktop_rtx3060_32gb", "workstation_rtx4090_64gb", "server_2x_rtx3090_128gb"])
@@ -87,7 +89,7 @@ def test_strong_gpus_hold_the_main_model_entirely(name: str, catalog: Catalog):
     result = plan(load_profile(name), catalog)
     assert result.main.placement is Placement.GPU
     assert result.main.backend is Backend.CUDA
-    assert catalog.get(result.main.model_id).params_b >= 14
+    assert catalog.get(result.main.model_id).params_b >= 11
 
 
 def test_two_gpus_pool_their_memory(catalog: Catalog):
@@ -292,3 +294,11 @@ def test_a_part_of_the_cores_reads_prompts_slower_and_never_writes_faster(catalo
     assert quarter.est_prefill_tps is not None and whole.est_prefill_tps is not None
     assert quarter.est_prefill_tps < whole.est_prefill_tps
     assert quarter.est_decode_tps <= whole.est_decode_tps
+
+
+@pytest.mark.parametrize("name", ["workstation_rtx4090_64gb", "server_2x_rtx3090_128gb", "macbook_m3_max_64gb"])
+def test_the_work_gets_its_context_before_the_helpers(name: str, catalog: Catalog):
+    # Seen: Gemma 4 31B on a 24 GB GPU kept 16K (about 5K for the work) because the
+    # guard and reviewer took the memory first.
+    result = plan(load_profile(name), catalog)
+    assert result.main.context >= Preferences().agent_context

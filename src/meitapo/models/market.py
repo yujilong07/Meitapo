@@ -200,7 +200,8 @@ def catalog_offers(
 ) -> list[Offer]:
     """The catalog's main models for this machine: the planner's pick first, then those
     that reach the speed asked for, then those that fit but write slower, each group the
-    strongest first; the models that do not fit last, the smallest first."""
+    strongest first; the models that do not fit last, the smallest first. A model of an
+    old generation is left out (`Catalog.for_role`); installed, it is in its own list."""
     try:
         chosen = plan(profile, catalog, prefs, calibration).main
         pick: tuple[str, str] | None = (chosen.model_id, chosen.quant)
@@ -208,9 +209,7 @@ def catalog_offers(
         pick = None
     target = SPEED_TARGET_TPS[prefs.speed]
     offers = []
-    for spec in catalog:
-        if "main" not in spec.roles:
-            continue
+    for spec in catalog.for_role("main"):
         judged = offer(spec, profile, prefs, calibration, installed)
         if pick is not None and pick[0] == spec.id:
             # The planner's quantisation is the one shown (it weighed context and speed).

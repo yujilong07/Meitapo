@@ -276,6 +276,7 @@ def with_installed(catalog: Catalog, installed: list[InstalledModel]) -> Catalog
             "family": base.family,
             "roles": base.roles,
             "quality": base.quality,
+            "superseded_by": None,  # installed: the user has it, so it stays on offer
             "quants": quants,
             "file_size_gb": base.file_size_gb | {inst.quant: size_gb},
             "gguf_repo": base.gguf_repo or inst.spec.gguf_repo,

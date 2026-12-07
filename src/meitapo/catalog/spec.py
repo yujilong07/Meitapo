@@ -73,6 +73,8 @@ class ModelSpec(BaseModel):
     file_size_gb: dict[str, float] = Field(default_factory=dict)  # exact sizes, when known
     quality: float | None = None  # overrides the size-based score below
     gguf_repo: str | None = None  # Hugging Face repo with GGUF files
+    # The newer generation's model of about this size: this one is offered only once installed.
+    superseded_by: str | None = None
     # The authors' sampling settings. In models.toml only to correct or fill in what the
     # model itself does not say; installed models get them from their header or repo.
     sampling: Sampling | None = None
