@@ -8,9 +8,11 @@ from meitapo.planner.planner import (
     Preferences,
     ReviewerMode,
     RuntimePlan,
+    SHARES,
     SpeedPreference,
     assign,
     plan,
+    threads_for,
 )
 
 __all__ = [
@@ -21,7 +23,9 @@ __all__ = [
     "Preferences",
     "ReviewerMode",
     "RuntimePlan",
+    "SHARES",
     "SpeedPreference",
     "assign",
     "plan",
+    "threads_for",
 ]

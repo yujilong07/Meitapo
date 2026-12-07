@@ -1004,3 +1004,28 @@ steps it had made). The owner decided otherwise:
   round's tasks.json and must not run a scenario an earlier sitting left.
 - Rejected: resuming a user-stopped task by itself on the next start (the user stopped
   it on purpose); keeping "ask to continue" as a new request (it loses the steps).
+
+## 51. The user chooses the part of the machine models may use (2026-12-07)
+
+On a laptop with 16 GB of RAM and 8 GB of GPU memory the plan took nearly all of both (a
+30B MoE: 7.2 GB on the GPU, 9.1 GB in RAM) and every core, and anything else the owner
+opened made the computer stall. The reserve for other programs (decision on
+`ram_reserve`: a quarter of RAM, 512 MiB per GPU) is right for a machine that only runs
+Meitapo, not for one in daily use, and only the user knows which it is.
+
+- **Settings → Models → "Part of the computer for the model"**: all, 75%, half or a
+  quarter (`Settings.share`, `planner.SHARES`). It caps the plan's budgets (`_budget`):
+  RAM at that part of the total, each GPU's memory at that part of its size, on top of
+  the usual reserves, so a smaller part picks a smaller model or puts less on the GPU
+  (on the laptop above: half gives Qwen3 8B, 3.9 GB GPU + 2.2 GB RAM).
+- The model server gets that part of the cores (`threads_for`, also for prompts) and,
+  below all of it, a lower priority (`nice 10`, Windows' below-normal class): the
+  user's programs get the CPU first, an idle machine still runs the model at its speed.
+- It applies when the model restarts, as the speed preference does (the same bar).
+  A speed measured with the whole machine is shown as an estimate under a smaller part,
+  and nothing is measured then (a measurement with fewer cores would calibrate the
+  machine as slower than it is). The estimates do not model fewer threads yet: the
+  setting says the model gets slower.
+- Rejected: a free percentage (four steps say the same and stay readable); lowering the
+  priority for everyone (not asked for; costs some speed under load).
+

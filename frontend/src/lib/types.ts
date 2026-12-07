@@ -49,6 +49,7 @@ export interface RuntimeState {
   progress: { label: string; done: number; total: number } | null;
   model: Assignment | null;
   speed: Speed | null; // what the running model was planned for
+  share: Share | null; // the part of the machine it was started with
   error: string | null;
   error_code: string | null;
   cuda_offer: { download_bytes: number; current: BuildSpeed | null } | null;
@@ -271,6 +272,7 @@ export interface Project {
 }
 
 export type Speed = "fast" | "balanced" | "quality";
+export type Share = 100 | 75 | 50 | 25;
 
 export interface Settings {
   thinking: boolean;
@@ -280,6 +282,7 @@ export interface Settings {
   command_rules: CommandRule[];
   mcp_servers: McpServerView[];
   speed: Speed;
+  share: Share; // percent of the machine models may use
   appearance: Appearance;
   main_model: { id: string; quant: string } | null;
 }

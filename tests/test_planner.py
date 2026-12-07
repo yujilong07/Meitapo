@@ -20,7 +20,7 @@ from meitapo.planner import (
     assign,
     plan,
 )
-from meitapo.planner.planner import AGENT_CONTEXT_COST, SPEED_FLOOR_TPS, raised_reserve, ram_reserve
+from meitapo.planner.planner import AGENT_CONTEXT_COST, SHARES, SPEED_FLOOR_TPS, raised_reserve, ram_reserve, threads_for
 
 
 def _loaded(result: RuntimePlan) -> list[Assignment]:
@@ -248,3 +248,33 @@ def test_sliding_window_layers_leave_room_for_a_long_context():
     assert after.kv_cache_type == "f16"  # room enough for the exact cache
     with pytest.raises(ValueError, match="swa_window"):
         ModelSpec(**base | dict(swa_layers=40))
+
+
+@pytest.mark.parametrize("name", ["laptop_rtx4060_intel_16gb", "macbook_m3_max_64gb", "laptop_cpu_only_8gb", "server_2x_rtx3090_128gb"])
+def test_a_part_of_the_machine_caps_what_models_take(name: str, catalog: Catalog):
+    """The owner's case: 16 GB of RAM and 8 GB of GPU memory, and other programs to run.
+    Models never take more than the user's share, on any machine; a smaller share never
+    gives a stronger model."""
+    profile = load_profile(name)
+    vram = sum(g.vram_bytes or 0 for g in profile.gpus if g.usable)
+    scores = []
+    for share in SHARES:
+        try:
+            result = plan(profile, catalog, Preferences(share=share))
+        except NoFeasiblePlan:
+            assert share < 100
+            scores.append(-1.0)
+            continue
+        assert result.ram_budget_bytes <= profile.memory.total_bytes * share // 100
+        assert result.gpu_budget_bytes <= max(vram, profile.memory.total_bytes) * share // 100
+        loaded = _loaded(result)
+        assert sum(a.cpu_bytes for a in loaded) <= result.ram_budget_bytes
+        assert sum(a.gpu_bytes for a in loaded) <= result.gpu_budget_bytes
+        assert ("memory.share" in _codes(result)) == (share < 100)
+        scores.append(catalog.get(result.main.model_id).score)
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_a_share_of_the_cores_is_at_least_one():
+    assert [threads_for(8, s) for s in SHARES] == [8, 6, 4, 2]
+    assert threads_for(1, 25) == 1 and threads_for(4, 25) == 1

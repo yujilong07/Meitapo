@@ -171,6 +171,7 @@ class FakeServer:
         self.command = command
         self.base_url = f"http://127.0.0.1:{port}"
         self.started = False
+        self.low_priority = False
         self.alive = True
         self.code = 1  # how it ends when it dies
 
@@ -205,8 +206,9 @@ def _deps(tmp_path: Path, *, engine: bool = True) -> tuple[RuntimeDeps, list[Fak
     installed = {"engine": engine}
     servers: list[FakeServer] = []
 
-    def make_server(command: list[str], port: int, log: Path) -> FakeServer:
+    def make_server(command: list[str], port: int, log: Path, low_priority: bool = False) -> FakeServer:
         servers.append(FakeServer(command, port, log))
+        servers[-1].low_priority = low_priority
         return servers[-1]
 
     def install_engine(client, profile, progress) -> EngineInstall:
@@ -310,6 +312,35 @@ def test_a_new_speed_applies_when_the_model_restarts(tmp_path: Path):
     assert not first.running and servers[-1].running and runtime.state.model.model_id == "tiny"
     runtime.stop()
     assert runtime.state.speed is None
+
+
+def test_a_part_of_the_machine_runs_the_model_with_fewer_threads_at_a_lower_priority(tmp_path: Path):
+    """The user's share applies when the model starts: fewer threads, a lower priority,
+    and a speed measured with the whole machine is said to be an estimate."""
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.share == 100 and not servers[-1].low_priority
+    cores = runtime._profile.cpu.physical_cores
+    threads = lambda server: int(server.command[server.command.index("--threads") + 1])  # noqa: E731
+    assert threads(servers[-1]) == cores
+
+    save_settings(load_settings(deps.settings_path).model_copy(update={"share": 25}), deps.settings_path)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY and runtime.state.share == 25
+    assert servers[-1].low_priority and threads(servers[-1]) == max(1, round(cores / 4))
+    assert runtime.state.calibrated is False
+    runtime.stop()
+    assert runtime.state.share is None
+
+
+def test_a_share_this_version_does_not_offer_is_the_whole_machine():
+    assert Settings.model_validate({"share": 50}).share == 50
+    for odd in (60, "50", True, None, -1):
+        assert Settings.model_validate({"share": odd, "thinking": True}) == Settings(thinking=True)
 
 
 def test_choosing_a_missing_model_downloads_it(tmp_path: Path):
@@ -488,9 +519,12 @@ def test_chats_and_settings_over_the_api(tmp_path: Path):
         assert "brave-key" not in client.get("/api/state", headers=headers).text
         assert client.patch("/api/settings", headers=headers, json={"speed": "quality"}).json()["speed"] == "quality"
         assert client.patch("/api/settings", headers=headers, json={"speed": "turbo"}).status_code == 422
+        assert client.patch("/api/settings", headers=headers, json={"share": 50}).json()["share"] == 50
+        assert client.patch("/api/settings", headers=headers, json={"share": 60}).status_code == 422
     assert load_settings(tmp_path / "settings.json").thinking is True
     assert load_settings(tmp_path / "settings.json").search_key == "brave-key"
     assert load_settings(tmp_path / "settings.json").speed is SpeedPreference.QUALITY
+    assert load_settings(tmp_path / "settings.json").share == 50
     assert (tmp_path / "settings.json").stat().st_mode & 0o077 == 0  # the key: readable by the user only
 
 

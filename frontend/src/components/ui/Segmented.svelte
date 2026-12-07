@@ -1,7 +1,7 @@
 <!-- A segmented control: equal parts, and a thumb that slides to the chosen one. The thumb is
      placed by its index (the parts are equal), so nothing is measured and the first paint is
      already right; it moves only when the choice changes. -->
-<script lang="ts" generics="T extends string">
+<script lang="ts" generics="T extends string | number">
   interface Props {
     options: readonly T[];
     value: T | undefined;

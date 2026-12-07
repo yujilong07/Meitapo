@@ -420,3 +420,20 @@ def test_only_a_kill_by_the_system_reads_as_out_of_memory():
     assert killed_for_memory(-signal.SIGKILL)
     assert not killed_for_memory(-signal.SIGTERM)  # how Meitapo stops it
     assert not killed_for_memory(1) and not killed_for_memory(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX nice")
+def test_a_model_given_part_of_the_machine_runs_at_a_lower_priority():
+    import subprocess
+
+    from meitapo.engines.server import LOW_PRIORITY, _child_setup
+
+    def niceness(low: bool) -> int:
+        out = subprocess.run(
+            [sys.executable, "-c", "import os; print(os.nice(0))"], preexec_fn=_child_setup(low),
+            capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        return int(out.stdout)
+
+    assert niceness(True) == min(19, os.nice(0) + LOW_PRIORITY)
+    assert niceness(False) == os.nice(0)

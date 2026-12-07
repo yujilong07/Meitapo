@@ -36,11 +36,12 @@
     restartMcpServer,
     setMcpEnabled,
     removeCommandRule,
+    setShare,
     setSpeed,
     setThinking,
     setWorkspaces,
   } from "../lib/store.svelte";
-  import type { CommandRule, Speed, Workspace } from "../lib/types";
+  import type { CommandRule, Share, Speed, Workspace } from "../lib/types";
   import Segmented from "./ui/Segmented.svelte";
   import Switch from "./ui/Switch.svelte";
 
@@ -61,12 +62,15 @@
     })),
   );
 
-  // The saved speed differs from the one the running model was planned for.
+  // The saved speed or share differs from the one the running model was started with.
   const needsRestart = $derived(
-    runtime?.phase === "ready" && !!runtime.speed && !!settings && settings.speed !== runtime.speed,
+    runtime?.phase === "ready" &&
+      !!settings &&
+      ((!!runtime.speed && settings.speed !== runtime.speed) || (!!runtime.share && settings.share !== runtime.share)),
   );
-  let laterFor = $state<string | null>(null); // "later" hides the bar until the speed changes again
-  const showBar = $derived(needsRestart && laterFor !== settings?.speed);
+  const wanted = $derived(settings ? `${settings.speed}/${settings.share}` : null);
+  let laterFor = $state<string | null>(null); // "later" hides the bar until a setting changes again
+  const showBar = $derived(needsRestart && laterFor !== wanted);
 
   // -- what the settings are -------------------------------------------------------------
   // A section holds groups. A group of rows ("rows") is one card of small settings; any
@@ -94,6 +98,7 @@
           rows: [
             { id: "model" },
             { id: "speed", changed: settings?.speed !== "balanced", reset: () => run(() => setSpeed("balanced")) },
+            { id: "share", changed: (settings?.share ?? 100) !== 100, reset: () => run(() => setShare(100)) },
             { id: "thinking", changed: settings?.thinking === true, reset: () => run(() => setThinking(false)) },
           ],
         },
@@ -273,6 +278,7 @@
   });
 
   const SPEEDS: Speed[] = ["fast", "balanced", "quality"];
+  const SHARES: Share[] = [100, 75, 50, 25];
   const THEMES: Theme[] = ["system", "light", "dark"];
   const DETAILS: Detail[] = ["full", "brief"];
   const DENSITIES: Density[] = ["normal", "compact"];
@@ -303,6 +309,8 @@
     <button class="btn small" onclick={onChangeModel}>{t("settings.model.change")}</button>
   {:else if row.id === "speed"}
     <Segmented options={SPEEDS} value={settings?.speed} label={(v) => tx(`settings.speed.${v}`)} onpick={(v) => run(() => setSpeed(v))} />
+  {:else if row.id === "share"}
+    <Segmented options={SHARES} value={settings?.share ?? 100} label={(v) => tx(`settings.share.${v}`)} onpick={(v) => run(() => setShare(v))} />
   {:else if row.id === "thinking"}
     <Switch on={settings?.thinking ?? false} label={t("settings.thinking.name")} onchange={(on) => run(() => setThinking(on))} />
   {:else if row.id === "theme"}
@@ -354,6 +362,9 @@
   {:else if row.id === "speed"}
     {t("settings.speed.desc")}
     {#if runtime?.speed}{tf("settings.speed.running", { speed: tx(`settings.speed.${runtime.speed}`) })}{/if}
+  {:else if row.id === "share"}
+    {t("settings.share.desc")}
+    {#if runtime?.share}{tf("settings.share.running", { share: tx(`settings.share.${runtime.share}`) })}{/if}
   {:else}
     {named(`settings.${row.id}.desc`)}
   {/if}
@@ -603,7 +614,7 @@
         {t("settings.restart.bar")}
         {#if busy}<span class="faint">{t("settings.restart.busy")}</span>{/if}
       </span>
-      <button class="btn small" onclick={() => (laterFor = settings?.speed ?? null)}>{t("settings.restart.later")}</button>
+      <button class="btn small" onclick={() => (laterFor = wanted)}>{t("settings.restart.later")}</button>
       <button class="btn small primary" disabled={busy} onclick={() => run(restartModel)}>{t("settings.restart.now")}</button>
     </div>
   {/if}

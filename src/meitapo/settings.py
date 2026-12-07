@@ -14,7 +14,7 @@ from meitapo.agent.mcp import McpServer
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
 from meitapo.paths import data_dir
-from meitapo.planner import SpeedPreference
+from meitapo.planner import SHARES, SpeedPreference
 
 
 class ModelRef(BaseModel):
@@ -56,6 +56,7 @@ class Settings(BaseModel):
 
     main_model: ModelRef | None = None  # the user's choice; None = follow the plan
     speed: SpeedPreference = SpeedPreference.BALANCED
+    share: int = 100  # percent of the machine models may use (planner.SHARES); applies on restart
     thinking: bool = False  # let reasoning models think before answering (slower)
     workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
     command_rules: tuple[CommandRule, ...] = ()  # commands run without asking, or never (agent/permissions.py)
@@ -82,6 +83,13 @@ class Settings(BaseModel):
                     folder = item.get("folder")
                     kept.append(CommandRule(pattern=item["pattern"], effect="deny", folder=folder if isinstance(folder, str) else ""))
         return kept
+
+    @field_validator("share", mode="before")
+    @classmethod
+    def _a_known_share(cls, value: object) -> object:
+        """A share this version does not offer (an edit by hand, a newer version) is all of
+        the machine, never an error that resets every setting."""
+        return value if isinstance(value, int) and not isinstance(value, bool) and value in SHARES else 100
 
     @field_validator("appearance", mode="before")
     @classmethod

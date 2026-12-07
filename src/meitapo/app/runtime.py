@@ -55,7 +55,7 @@ from meitapo.models.ollama import OllamaModel, Skipped, find_models
 from meitapo.models.store import InstalledModel, ModelStore, with_installed
 from meitapo.paths import data_dir
 from meitapo.catalog.spec import ModelSpec
-from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, SpeedPreference, assign, plan
+from meitapo.planner import Assignment, NoFeasiblePlan, Preferences, SpeedPreference, assign, plan, threads_for
 from meitapo.planner.measuring import cpu_alternative, pool_measured, pools, should_measure, worth_checking_cpu
 from meitapo.planner.planner import free_for_models, raised_reserve
 from meitapo.settings import ModelRef, load_settings, update_settings
@@ -130,6 +130,7 @@ class RuntimeState(BaseModel):
     # The speed preference the running model was planned for: when the saved one differs,
     # the interface says a restart applies it.
     speed: SpeedPreference | None = None
+    share: int | None = None  # the same for the part of the machine it may use (settings.share)
     error: str | None = None
     # A known error the interface words itself (see i18n "runtime.error.*"); `error` is
     # the English text and details.
@@ -193,8 +194,9 @@ class RuntimeDeps:
         lambda client, profile, progress: install_best(client, profile, progress=progress)
     )
     http_client: Callable[[], httpx.Client] = _client
-    make_server: Callable[[list[str], int, Path], LlamaServer] = (
-        lambda command, port, log: LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log)
+    # The model server: its command, port, log, and whether it runs at a lower priority.
+    make_server: Callable[[list[str], int, Path, bool], LlamaServer] = (
+        lambda command, port, log, low: LlamaServer(command, host=DEFAULT_HOST, port=port, log_path=log, low_priority=low)
     )
     measure: Callable[[str, bool], Speeds] = _measure  # a running server's speed: base URL, on a GPU
     libraries: Callable[[str], frozenset[str]] = system_libraries
@@ -257,7 +259,7 @@ class ModelRuntime:
         server, self._server = self._server, None
         if server:
             server.stop()
-        self._set(phase=Phase.STOPPED, step="Stopped", model=None, speed=None)
+        self._set(phase=Phase.STOPPED, step="Stopped", model=None, speed=None, share=None)
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until no worker is running (for tests and shutdown)."""
@@ -324,7 +326,7 @@ class ModelRuntime:
         catalog = self._catalog()
         fitting = [c for c in choices if c.installed and c.fits]
         best = max(fitting, key=lambda c: catalog.get(c.id).score, default=None)
-        prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
+        prefs = self._prefs()
         ram, gpu = free_for_models(profile, prefs, self._calibration(profile))
         substitute = Substitute(
             wanted_id=saved.id, wanted_quant=saved.quant, wanted_name=saved.name, needed_bytes=saved.needed_bytes,
@@ -374,14 +376,16 @@ class ModelRuntime:
         installed = self.deps.store.find(ref.id, ref.quant)
         if engine is None or installed is None:
             raise RuntimeError("llama.cpp or the model is missing; choose the model again to install it")
-        launch = _Launcher(self, profile, engine, installed.path, spec)
-        prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
+        prefs = self._prefs()
+        launch = _Launcher(self, profile, engine, installed.path, spec, prefs.share)
         try:
             assignment = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
         except NoFeasiblePlan as exc:
             raise KnownError("model.does_not_fit", str(exc)) from exc
         server = launch.start(assignment)
-        if should_measure(self._calibration(profile), assignment):
+        # Measured with all of the machine only: a measurement with fewer cores would
+        # calibrate it as slower than it is.
+        if prefs.share == 100 and should_measure(self._calibration(profile), assignment):
             self._set(phase=Phase.MEASURING, step=f"Measuring {spec.name} on this computer")
             measured = launch.measure(server, assignment)
             calibration = self._calibration(profile)
@@ -400,8 +404,11 @@ class ModelRuntime:
             self._set(choices=self._choices(profile))
         if self._server is server:
             calibration = self._calibration(profile)
-            measured = all(pool_measured(calibration, pool) for pool in pools(assignment))
-            self._set(phase=Phase.READY, step="Ready", model=assignment, calibrated=measured, speed=prefs.speed)
+            # With part of the machine, a speed measured with all of it is an estimate.
+            measured = prefs.share == 100 and all(pool_measured(calibration, pool) for pool in pools(assignment))
+            self._set(
+                phase=Phase.READY, step="Ready", model=assignment, calibrated=measured, speed=prefs.speed, share=prefs.share
+            )
 
     def _offer_cuda(self, engine: EngineInstall | None, model_id: str | None) -> None:
         """Offer the CUDA build when the NVIDIA GPU runs without it and it was never
@@ -471,13 +478,13 @@ class ModelRuntime:
         catalog = self._catalog()
         installed = self.deps.store.find(ref.id, ref.quant)
         assert installed is not None
-        prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
+        prefs = self._prefs()
         try:
             a = assign(profile, catalog, ref.id, ref.quant, prefs, self._calibration(profile))
         except NoFeasiblePlan:
             return None
         self._set(phase=Phase.MEASURING, step=f"Measuring the {engine.variant} build")
-        launch = _Launcher(self, profile, engine, installed.path, catalog.get(ref.id))
+        launch = _Launcher(self, profile, engine, installed.path, catalog.get(ref.id), prefs.share)
         server = launch.start(a)
         try:
             speeds = launch.measure(server, a)
@@ -539,6 +546,10 @@ class ModelRuntime:
         self.deps.calibrations.set_ram_reserve(profile, reserve)
         return reserve
 
+    def _prefs(self) -> Preferences:
+        settings = load_settings(self.deps.settings_path)
+        return Preferences(speed=settings.speed, share=settings.share)
+
     def _catalog(self) -> Catalog:
         return with_installed(Catalog.load_default(), self.deps.store.list())
 
@@ -549,7 +560,7 @@ class ModelRuntime:
         """The recommended main model first, then installed models that can be main."""
         catalog = self._catalog()
         calibration = self._calibration(profile)
-        prefs = Preferences(speed=load_settings(self.deps.settings_path).speed)
+        prefs = self._prefs()
         stored = {(m.id, m.quant): m for m in self.deps.store.list()}
         installed = set(stored)
         try:
@@ -621,19 +632,26 @@ class _Launcher:
     """Starts one model on the installed build, and measures it (first runs)."""
 
     def __init__(
-        self, runtime: ModelRuntime, profile: HardwareProfile, engine: EngineInstall, model_path: Path, spec: ModelSpec
-    ) -> None:
+        self, runtime: ModelRuntime, profile: HardwareProfile, engine: EngineInstall, model_path: Path, spec: ModelSpec,
+        share: int = 100,
+    ) -> None:  # fmt: skip
         self.runtime, self.profile, self.engine, self.model_path, self.spec = runtime, profile, engine, model_path, spec
+        self.share = share  # the part of the machine it may use: its threads and priority
         self.running: Assignment | None = None
 
     def command(self, a: Assignment | None, port: int = 0) -> list[str]:
         if a is None:
             return []
         calibration = self.runtime._calibration(self.profile)
+        flags = calibration.flags_for(a.placement.value, a.kv_cache_type) if calibration else None
+        if flags is not None and flags.threads_batch and self.share < 100:
+            # prompts use the same part of the cores as generation
+            cap = threads_for(self.profile.cpu.logical_cores, self.share)
+            flags = flags.model_copy(update={"threads_batch": min(flags.threads_batch, cap)})
         return server_command(
             self.engine.server, self.model_path, a,
-            threads=self.profile.cpu.physical_cores, port=port, webui=False,
-            flags=calibration.flags_for(a.placement.value, a.kv_cache_type) if calibration else None,
+            threads=threads_for(self.profile.cpu.physical_cores, self.share), port=port, webui=False,
+            flags=flags,
             sampling=self.spec.sampling,
             device=device_args(self.profile, self.engine.devices, a.backend, a.gpu_layers > 0),
         )  # fmt: skip
@@ -642,7 +660,7 @@ class _Launcher:
         runtime = self.runtime
         port = free_port()
         server = runtime.deps.make_server(
-            self.command(a, port), port, runtime.deps.logs_dir / f"llama-server-{a.model_id}.log"
+            self.command(a, port), port, runtime.deps.logs_dir / f"llama-server-{a.model_id}.log", self.share < 100
         )
         server.start()
         runtime._server = server

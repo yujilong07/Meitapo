@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 from pathlib import Path
 
@@ -84,6 +84,27 @@ def killed_for_memory(exit_code: int | None) -> bool:
     return sigkill is not None and exit_code == -sigkill
 
 
+# How much lower a model given part of the machine runs (POSIX nice): the user's own
+# programs get the CPU first; with the CPU idle the model still gets all it may use.
+LOW_PRIORITY = 10
+
+
+def _child_setup(low_priority: bool) -> Callable[[], None] | None:
+    """What a POSIX child does before it runs the server: die with Meitapo (Linux), and run
+    at a lower priority when asked."""
+    linux = sys.platform.startswith("linux")
+    if os.name != "posix" or not (linux or low_priority):
+        return None
+
+    def setup() -> None:
+        if linux:
+            _die_with_parent()
+        if low_priority:
+            os.nice(LOW_PRIORITY)
+
+    return setup
+
+
 def _die_with_parent() -> None:
     """Linux: have the kernel send SIGTERM to the server if Meitapo dies,
     even by SIGKILL, so a model never keeps holding RAM on its own."""
@@ -147,8 +168,9 @@ class LlamaServer:
     Use as a context manager so the process never outlives us.
     """
 
-    def __init__(self, command: Sequence[str], *, host: str, port: int, log_path: Path) -> None:
+    def __init__(self, command: Sequence[str], *, host: str, port: int, log_path: Path, low_priority: bool = False) -> None:
         self.command = list(command)
+        self.low_priority = low_priority  # the model has part of the machine: others' programs go first
         self.base_url = f"http://{host}:{port}"
         self.log_path = log_path
         self._process: subprocess.Popen[bytes] | None = None
@@ -172,7 +194,8 @@ class LlamaServer:
                 stdin=subprocess.DEVNULL,
                 # Ctrl-C reaches us, and we stop the server cleanly.
                 start_new_session=os.name == "posix",
-                preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None,
+                preexec_fn=_child_setup(self.low_priority),
+                creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if self.low_priority else 0,
             )
         deadline = time.monotonic() + timeout
         with httpx.Client(timeout=2.0) as client:

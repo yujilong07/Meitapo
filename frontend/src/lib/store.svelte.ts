@@ -2,23 +2,7 @@
 
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type {
-  AppEvent,
-  Chat,
-  ChatSummary,
-  CommandRule,
-  Feature,
-  McpStatus,
-  Project,
-  Review,
-  ReviewMode,
-  ReviewSummary,
-  RuntimeState,
-  Settings,
-  Speed,
-  Task,
-  Workspace,
-} from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Feature, McpStatus, Project, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -331,6 +315,11 @@ export async function setThinking(thinking: boolean): Promise<void> {
 /** A Brave Search API key; "" removes it. */
 export async function setSpeed(speed: Speed): Promise<void> {
   app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ speed }) });
+}
+
+/** The part of the machine models may use; applies when the model restarts. */
+export async function setShare(share: Share): Promise<void> {
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ share }) });
 }
 
 /** Plan and launch the model again so changed settings apply (refused while a task runs). */

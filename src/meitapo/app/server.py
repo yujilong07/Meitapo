@@ -78,6 +78,7 @@ class ChooseRequest(BaseModel):
 class SettingsPatch(BaseModel):
     thinking: bool | None = None
     speed: SpeedPreference | None = None  # applies when the model restarts (/api/runtime/restart)
+    share: Literal[100, 75, 50, 25] | None = None  # planner.SHARES; applies on restart too
     appearance: Appearance | None = None
     search_key: str | None = None  # "" removes the key
     instructions: str | None = Field(default=None, max_length=USER_LENGTH)  # "" removes them

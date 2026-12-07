@@ -108,6 +108,9 @@ class Preferences(_Frozen):
     max_context: int = 65_536
     ram_reserve_bytes: int | None = None  # RAM kept for everything else; None: `ram_reserve`
     gpu_reserve_bytes: int = 512 * MiB  # per GPU, for the desktop and driver
+    # The part of the machine models may use, in percent (one of SHARES): of RAM, of each
+    # GPU's memory and of the CPU cores (`threads_for`). The user's choice (settings).
+    share: int = 100
 
 
 class Assignment(_Frozen):
@@ -296,6 +299,14 @@ def _speed_source_note(calibration: Calibration | None) -> Note:
     )
 
 
+SHARES = (100, 75, 50, 25)  # the parts of the machine the user may give to models (percent)
+
+
+def threads_for(cores: int, share: int) -> int:
+    """Threads for a model given `share` percent of `cores` (at least one)."""
+    return max(1, round(cores * share / 100))
+
+
 RESERVE_SHARE = 0.25  # of RAM kept for the system and the user's programs
 RESERVE_MIN = 2 * GiB  # a desktop, a browser and an editor need at least this...
 RESERVE_MAX = 8 * GiB  # ...and rarely more, even on a big machine
@@ -345,7 +356,16 @@ def _budget(
                     ),
                 )
             )
-    ram = max(0, profile.memory.available_bytes - reserve)
+    # The user's part of the machine caps what is free: models never take more than it,
+    # however much is free now.
+    ram = max(0, min(profile.memory.available_bytes - reserve, profile.memory.total_bytes * prefs.share // 100))
+    if prefs.share < 100:
+        notes.append(
+            Note(
+                code="memory.share",
+                message=f"Models may use {prefs.share}% of this computer: of its memory, GPU memory and CPU cores.",
+            )
+        )
     cpu = cpu_speed(profile, calibration)
 
     if profile.unified_memory:
@@ -376,7 +396,7 @@ def _budget(
     free = 0
     for g in group:
         known_free = g.vram_free_bytes if g.vram_free_bytes is not None else g.vram_bytes
-        free += max(0, (known_free or 0) - prefs.gpu_reserve_bytes)
+        free += max(0, min((known_free or 0) - prefs.gpu_reserve_bytes, (g.vram_bytes or 0) * prefs.share // 100))
     # Each extra GPU in a layer split needs its own scratch buffers.
     free = max(0, free - BASE_COMPUTE_BYTES * (len(group) - 1))
     return _Budget(
