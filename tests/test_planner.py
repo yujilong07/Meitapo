@@ -280,11 +280,15 @@ def test_a_share_of_the_cores_is_at_least_one():
     assert threads_for(1, 25) == 1 and threads_for(4, 25) == 1
 
 
-def test_a_part_of_the_cores_is_estimated_slower_never_faster(catalog: Catalog):
+def test_a_part_of_the_cores_reads_prompts_slower_and_never_writes_faster(catalog: Catalog):
+    """Prompts are compute: fewer cores, slower. Writing is memory reads: not scaled (measured
+    on an i5-12450H, half of the threads kept most of the speed)."""
     from meitapo.planner import assign
 
     profile = load_profile("laptop_cpu_only_8gb")
     full = plan(profile, catalog).main
     quarter = assign(profile, catalog, full.model_id, full.quant, Preferences(share=25))
     whole = assign(profile, catalog, full.model_id, full.quant, Preferences())
-    assert quarter.est_decode_tps < whole.est_decode_tps
+    assert quarter.est_prefill_tps is not None and whole.est_prefill_tps is not None
+    assert quarter.est_prefill_tps < whole.est_prefill_tps
+    assert quarter.est_decode_tps <= whole.est_decode_tps

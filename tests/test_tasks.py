@@ -573,7 +573,8 @@ def test_the_model_names_a_chat_once_its_first_request_is_done(tmp_path: Path):
     step, naming = model.stepped[0], next(r for r in model.requests if not r.get("stream"))
     assert naming["messages"][: len(step["messages"])] == step["messages"]
     assert [m["role"] for m in naming["messages"][len(step["messages"]) :]] == ["assistant", "user"]
-    assert naming["messages"][-1]["content"] == NAME_ASK
+    asked = "Зроби кошик для магазину і оплату карткою, з тестами і документацією для всіх"
+    assert naming["messages"][-1]["content"] == NAME_ASK.format(request=asked)  # it names the request
     assert naming["chat_template_kwargs"] == {"enable_thinking": False} and naming["max_tokens"] > 0
     assert len([r for r in model.requests if not r.get("stream")]) == 1  # the follow-up names nothing
 

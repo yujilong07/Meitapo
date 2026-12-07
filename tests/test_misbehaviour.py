@@ -114,8 +114,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     takes the words for a question ("Відкриємо     back as announced work (ask_user stays for a
     файл для редагування."; Qwen3 1.7B)            real question)
     asked to name the chat, says its answer again, the chat keeps the line of its request
-    writes a sentence, JSON, a question, starts
-    to reason or is cut off
+    writes a sentence, JSON, a question, names
+    a Ukrainian request in English, starts to
+    reason or is cut off (Qwen3 1.7B)
 """
 
 from __future__ import annotations
@@ -1285,6 +1286,8 @@ def test_announces_work_again_after_being_pushed(home: Path, tmp_path: Path):
         {"choices": [{"message": {"content": '{"name": "Привітання"}'}}]},
         {"choices": [{"message": {"content": "<think>\nOkay, the user"}, "finish_reason": "length"}]},
         {"choices": [{"message": {"content": "Привітання і перелік можливостей асист"}, "finish_reason": "length"}]},
+        {"choices": [{"message": {"content": "Greeting and abilities"}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": "Відповідь: Що вмієш?"}, "finish_reason": "stop"}]},
     ],
 )
 def test_a_name_that_is_not_a_name_keeps_the_requests_line(home: Path, tmp_path: Path, reply: dict):

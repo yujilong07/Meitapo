@@ -337,6 +337,27 @@ def test_a_part_of_the_machine_runs_the_model_with_fewer_threads_at_a_lower_prio
     assert runtime.state.share is None
 
 
+def test_a_restart_detects_the_machine_with_the_old_model_stopped(tmp_path: Path):
+    """Detected while the old model runs, its own memory counts as taken: on a restart the
+    model (Gemma 4 12B on an 8 GB GPU) did not fit where it had just run."""
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    detect, running_then = deps.detect, []
+
+    def detecting():
+        running_then.append(any(s.running for s in servers))
+        return detect()
+
+    deps.detect = detecting
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    runtime.start()  # the restart the settings' bar asks for
+    assert runtime.wait_idle(10)
+    assert running_then == [False, False] and runtime.state.phase is Phase.READY
+    runtime.stop()
+
+
 def test_a_share_this_version_does_not_offer_is_the_whole_machine():
     assert Settings.model_validate({"share": 50}).share == 50
     for odd in (60, "50", True, None, -1):
@@ -1194,12 +1215,17 @@ def test_the_models_name_for_a_task_is_cleaned_or_refused():
     assert named("один два три чотири п'ять шість сім вісім дев'ять десять одинадцять", 48) is None
     assert len(named("Дуже довга назва " + "слово " * 8, 30) or "") <= 30
     assert named("Назва: Кошик і оплата", 48) == "Кошик і оплата"
-    assert named("Title — Shop API", 48) == "Shop API"
+    assert named("Відповідь: Вмію виконувати різноманітні дії", 48) == "Вмію виконувати різноманітні дії"
     assert named("__init__ cleanup", 48) == "__init__ cleanup"
     assert named("_Кошик_", 48) == "Кошик"
     assert named("Що зробити далі?", 48) is None
     assert named("Привіт!", 48, answer="Привіт! Чим допомогти?") is None
     assert named("Кошик", 48, answer="Додала кошик і оплату.") == "Кошик"
+    # in the request's writing system (Qwen3 1.7B named a Ukrainian request in English)
+    assert named("List vs tuple in Python", 48, request="Чим відрізняється список від кортежу?") is None
+    assert named("Список і кортеж у Python", 48, request="Чим відрізняється список від кортежу?") == "Список і кортеж у Python"
+    assert named("Shop API", 48, request="Build a shop API") == "Shop API"
+    assert named("Shop API", 48, request="```\n```") == "Shop API"  # no letters: anything goes
 
 
 def test_a_name_the_user_gave_before_chats_knew_who_named_them_is_kept(tmp_path: Path):

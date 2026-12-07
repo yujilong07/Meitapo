@@ -4,6 +4,8 @@ then the model's own name for it (`named`) once its first request is done."""
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections import Counter
 
 # What starts a line without saying anything: a heading, a quote, a list item or a number.
 _MARKER = re.compile(r"^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)")
@@ -12,8 +14,9 @@ _ENDS = " ,;:—–-"
 _QUOTES = "\"'«»“”„` "
 # Bold or italic around the whole name (Markdown); `__init__` keeps its underscores.
 _EMPHASIS = re.compile(r"^(\*{1,3}|_{1,3})(\S.*?)\1$")
-# A label that says back what NAME_ASK asked for ("Name: …"): only words that mean a name.
-_LABEL = re.compile(r"^(?:name|title|task|topic|назва|заголовок|тема|задача)\s*[:：—–-]\s*", re.IGNORECASE)
+# A label before the name, in any language ("Name: …", "Відповідь: …" from Qwen3 1.7B): one
+# word of letters and a colon. A word with other signs stays ("C++: збірка").
+_LABEL = re.compile(r"^[^\W\d_]+\s*[:：]\s*(?=\S)")
 MAX_WORDS = 8  # NAME_ASK asks for 2 to 6; more is a sentence about the task, not its name
 
 
@@ -44,11 +47,18 @@ def title_of(text: str, limit: int) -> str:
     return line.rstrip(_ENDS) or line
 
 
-def named(text: str, limit: int, answer: str = "") -> str | None:
+def _script(text: str) -> str | None:
+    """The writing system most letters of `text` are in (LATIN, CYRILLIC, CJK, ...)."""
+    scripts = Counter(unicodedata.name(c, "?").split()[0] for c in text if c.isalpha())
+    return scripts.most_common(1)[0][0] if scripts else None
+
+
+def named(text: str, limit: int, answer: str = "", request: str = "") -> str | None:
     """The model's name for a task from its reply, or None when the reply is not a name:
     the first line, without quotes, emphasis, a label and a full stop. Markup, more than
-    MAX_WORDS words, a question, or the start of its own `answer` said again (small models
-    copy an earlier answer) is something else."""
+    MAX_WORDS words, a question, the start of its own `answer` said again (small models
+    copy an earlier answer), or a name in another writing system than the `request` (Qwen3
+    1.7B named a Ukrainian request in English) is something else."""
     line = next((raw.strip() for raw in text.splitlines() if raw.strip()), "")
     while (marker := _MARKER.match(line)) is not None:
         line = line[marker.end() :].strip()
@@ -60,5 +70,8 @@ def named(text: str, limit: int, answer: str = "") -> str | None:
         return None
     said = " ".join(answer.split()).casefold()
     if said and said.startswith(line.casefold()):
+        return None
+    wanted = _script(request)
+    if wanted is not None and wanted not in {unicodedata.name(c, "?").split()[0] for c in line if c.isalpha()}:
         return None
     return title_of(line, limit)

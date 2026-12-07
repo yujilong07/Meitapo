@@ -934,8 +934,14 @@ hybrid and settings mockups.
   generation prompt, while reasoning would cost hundreds of tokens per name; a template
   that puts the flag in the system prompt misses the cache once per chat. A reply that
   is not a name keeps the request's line (`titles.named`): a sentence, markup, a
-  question, the start of its own answer said again, reasoning, or a reply cut at the
-  limit (room for a title's length at a token per character). `Chat.named` says who
+  question, the start of its own answer said again, a name in another writing system
+  than the request, reasoning, or a reply cut at the limit (room for a title's length
+  at a token per character); a one-word label ("Відповідь: …") is taken off. The note
+  quotes the request (300 characters): asked to name "this conversation", Qwen3 1.7B
+  named its own answer ("Підпис програми"). Measured: Gemma 4 12B gives good names
+  ("Різниця між списками та кортежами", "Казка про аксолотля"); Qwen3 1.7B often gives
+  none that passes, and the request's line stays. The note costs only its own tokens
+  (220-400 new prompt tokens on a warm cache, 1711 on a cold one). `Chat.named` says who
   named it (a chat saved before has it worked out: a title that is not its request's
   line is the user's); the user's name is never replaced,
   and a feature's chat keeps the feature's title. Only the app does it (`name_chats`),
@@ -1025,9 +1031,12 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   A speed measured with the whole machine is shown as an estimate under a smaller part,
   and nothing is measured then (a measurement with fewer cores would calibrate the
   machine as slower than it is); a build trial (CUDA) measures with the whole machine.
-  The CPU's estimated speed falls with its cores, linearly: a lower bound (memory
-  bandwidth needs fewer cores than all), so a smaller part never promises a speed it
-  will not reach. The priority is set from Meitapo right after the start
+  The CPU's estimated prompt speed falls with its cores (compute); its writing speed
+  does not (memory reads): measured on the owner's i5-12450H + RTX 4060, Gemma 4 12B
+  wrote 21.9 tok/s with all of the machine, 7.9 with half (22 of 48 layers left on the
+  GPU, 4 of 8 threads; scaling the cores linearly had estimated 2.5), and a quarter ran
+  Qwen3 1.7B whole on the GPU at 120 tok/s with 2 threads. A smaller part costs speed
+  mostly through the layers that leave the GPU. The priority is set from Meitapo right after the start
   (`lower_priority`), not in the child before exec.
 - Rejected: a free percentage (four steps say the same and stay readable); lowering the
   priority for everyone (not asked for; costs some speed under load).

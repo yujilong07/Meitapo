@@ -264,10 +264,11 @@ RESUMED = {
 # Asked once a chat's first request is done (ChatService._name), after the same history,
 # so the prompt cache holds: only this note and the name are new tokens.
 NAME_ASK = (
-    "[Meitapo] Note from the app: name this conversation for the user's list of tasks: 2 to 6 words "
-    "in the language of the user's request, saying what it is about. Reply with the name only: no "
-    "quotes, no full stop."
+    "[Meitapo] Note from the app: the user's list of tasks needs a short name for this conversation. "
+    "Their request was: «{request}». Reply with the name only: 2 to 6 words in the language of the "
+    "request, saying what it asks for. No label, no quotes, no full stop, no tools."
 )
+NAME_REQUEST_CHARS = 300  # of the request, quoted in NAME_ASK (the model names it, not its answer)
 # Room for a name as long as a title is kept, at a token per character (the worst
 # tokenizers on Cyrillic); a reply cut at the limit is not taken.
 NAME_TOKENS = TITLE_LENGTH + 16
@@ -983,7 +984,9 @@ class ChatService:
         """The request for a chat's name: the last step's request with NAME_ASK after it,
         so only the new tokens cost time."""
         payload = self._payload(chat, self._policy_for(chat.id), thinking=False, choice="none")
-        payload["messages"].append({"role": "user", "content": NAME_ASK})
+        request = next((m.content for m in chat.messages if m.role == "user"), "")
+        quoted = " ".join(request.split())[:NAME_REQUEST_CHARS]
+        payload["messages"].append({"role": "user", "content": NAME_ASK.format(request=quoted)})
         payload |= {"stream": False, "max_tokens": NAME_TOKENS}
         payload.pop("stream_options", None)
         return payload
@@ -1002,7 +1005,8 @@ class ChatService:
         if choice.get("finish_reason") == "length" or "<think" in text:
             return  # cut off, or still reasoning: not a whole name
         answer = next((m.content for m in reversed(chat.messages) if m.role == "assistant" and m.content.strip()), "")
-        title = _titles.named(_clean(text), TITLE_LENGTH, answer)
+        request = next((m.content for m in chat.messages if m.role == "user"), "")
+        title = _titles.named(_clean(text), TITLE_LENGTH, answer, request)
         if title is None or chat.named != "request" or chat.id in self._deleted:
             return  # not a name, or the user named it meanwhile
         chat.title, chat.named = title, "model"

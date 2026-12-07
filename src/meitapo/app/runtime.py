@@ -286,7 +286,12 @@ class ModelRuntime:
         threading.Thread(target=run, name="meitapo-runtime", daemon=True).start()
 
     def _prepare(self) -> None:
-        self._set(phase=Phase.DETECTING, step="Detecting hardware", error=None, error_code=None, progress=None)
+        # A restart: the running model goes first. Detected while it runs, its own memory
+        # would count as taken, and the plan would put less (or nothing) on the GPU.
+        old, self._server = self._server, None
+        if old:
+            old.stop()
+        self._set(phase=Phase.DETECTING, step="Detecting hardware", error=None, error_code=None, progress=None, model=None)
         self._hardware = self.deps.detect()
         _, skipped = self.deps.store.sync_ollama(self.deps.find_ollama())
         self._set(ollama_skipped=tuple(skipped))
