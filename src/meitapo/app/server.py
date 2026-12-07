@@ -146,6 +146,11 @@ class ProjectRequest(BaseModel):
     name: str = ""
 
 
+class ChatPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(max_length=1000)
+
+
 class ProjectPatch(BaseModel):
     name: str
 
@@ -426,6 +431,14 @@ def create_app(ctx: AppContext) -> FastAPI:
             return ctx.chats.get(chat_id).model_dump(mode="json")
         except ChatError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+    @app.patch("/api/chats/{chat_id}")
+    async def rename_chat(chat_id: str, req: ChatPatch) -> dict:
+        try:
+            chat = ctx.chats.rename(chat_id, req.title)
+        except ChatError as exc:
+            raise HTTPException(404 if exc.code == "chat.missing" else 409, str(exc)) from exc
+        return chat.summary()
 
     @app.delete("/api/chats/{chat_id}")
     async def delete_chat(chat_id: str) -> dict:

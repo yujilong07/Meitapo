@@ -186,6 +186,12 @@ export function start(): () => void {
 // -- commands ---------------------------------------------------------------
 
 
+/** The user's own name for a task (the task of a feature renames the feature too). */
+export async function renameChat(id: string, title: string): Promise<void> {
+  const shown = await api<{ title: string }>(`/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) });
+  if (app.current?.id === id) app.current.title = shown.title;
+}
+
 export async function deleteChat(id: string): Promise<void> {
   await api(`/chats/${id}`, { method: "DELETE" });
   if (app.current?.id === id) app.current = null;

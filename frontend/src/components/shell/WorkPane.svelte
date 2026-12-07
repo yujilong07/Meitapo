@@ -5,6 +5,7 @@
   import Copy from "@lucide/svelte/icons/copy";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import MessageSquare from "@lucide/svelte/icons/message-square";
+  import Pencil from "@lucide/svelte/icons/pencil";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Square from "@lucide/svelte/icons/square";
   import Trash from "@lucide/svelte/icons/trash-2";
@@ -12,7 +13,7 @@
   import { t, tf, tx } from "../../lib/i18n";
   import { STAGES, listed, stageMarks } from "../../lib/nav.svelte";
   import type { StageMark } from "../../lib/nav.svelte";
-  import { app, cancelTask, deleteChat, deleteReview, notify, placeOf, stop, stopReview, updateFeature } from "../../lib/store.svelte";
+  import { app, cancelTask, deleteChat, deleteReview, notify, placeOf, renameChat, stop, stopReview, updateFeature } from "../../lib/store.svelte";
   import Feed from "../talk/Feed.svelte";
   import ReviewView from "../ReviewView.svelte";
   import Menu from "../ui/Menu.svelte";
@@ -43,6 +44,33 @@
 
   let menuFor: HTMLElement | null = $state(null);
 
+  // Renaming: the title becomes a field; Enter or leaving it keeps the name, Escape does not.
+  let naming = $state<string | null>(null);
+  let renaming: string | null = null; // the chat being renamed, if the open one changes meanwhile
+  function startRename() {
+    if (!chat) return;
+    renaming = chat.id;
+    naming = title;
+  }
+  function rename() {
+    const name = naming?.trim();
+    const id = renaming;
+    naming = renaming = null;
+    if (id && name && name !== title) renameChat(id, name).catch(notify);
+  }
+  function renameKey(event: KeyboardEvent) {
+    if (event.key === "Enter") rename();
+    else if (event.key === "Escape") {
+      event.stopPropagation(); // the field's Escape, not the window's
+      naming = renaming = null;
+    }
+  }
+  // Another task opened while renaming: the field closes and nothing is renamed.
+  $effect(() => {
+    void app.sel;
+    naming = renaming = null;
+  });
+
   const answer = $derived(chat?.messages.findLast((m) => m.role === "assistant" && m.content.trim())?.content ?? "");
 
   const menu = $derived.by((): MenuItem[] => {
@@ -58,6 +86,7 @@
     if (!chat) return items;
     const id = chat.id;
     if (answer) items.push({ icon: Copy, label: t("task.menu.copy"), run: () => void navigator.clipboard.writeText(answer).catch(notify) });
+    items.push({ icon: Pencil, label: t("task.menu.rename"), run: startRename });
     items.push({ icon: MessageSquare, label: t("task.menu.follow"), run: () => (app.overlay = { kind: "task" }) });
     if (item?.group === "work" || item?.group === "wait") items.push({ icon: Square, label: t("task.menu.stop"), run: () => stop().catch(notify) });
     if (item?.group === "queue" && task) items.push({ icon: X, label: t("task.cancel"), run: () => cancelTask(task.id).catch(notify) });
@@ -85,7 +114,14 @@
   {#if app.sel && (chat || app.review)}
     <header>
       <div class="row">
-        <h2 title={title}>{title}</h2>
+        {#if naming !== null}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="inp rename" bind:value={naming} autofocus maxlength="120" aria-label={t("task.menu.rename")}
+            onkeydown={renameKey} onblur={rename} />
+        {:else}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <h2 title={chat ? t("task.rename.hint") : title} ondblclick={startRename}>{title}</h2>
+        {/if}
         <button class="round" title={t("task.menu")} aria-label={t("task.menu")} onclick={(e) => (menuFor = e.currentTarget)}><Ellipsis size={17} /></button>
       </div>
       <div class="where">{project ? `${project.name} · ${project.folder}` : app.review ? app.review.repo : t("place.loose")}</div>
@@ -137,6 +173,13 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+
+  .rename {
+    flex: 1;
+    height: 32px;
+    font-size: 17px;
+    font-weight: 600;
   }
 
   h2 {

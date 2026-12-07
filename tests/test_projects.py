@@ -78,6 +78,9 @@ def test_a_feature_is_a_chat_of_its_own_and_goes_with_it(home: Path, tmp_path: P
 
     chats.update_feature(feature.id, title="Кошик покупця", done=True)
     assert chats.get(feature.chat_id).title == "Кошик покупця"
+    chats.rename(feature.chat_id, "Кошик і оплата")  # renaming the task renames its feature
+    assert chats.projects.find_feature(feature.id)[1].title == "Кошик і оплата"
+    assert chats.get(feature.chat_id).title == "Кошик і оплата"
     assert chats.projects.get(project.id).features[0].done is True
 
     chats.delete(feature.chat_id)  # a feature without its chat is nothing

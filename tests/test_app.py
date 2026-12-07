@@ -17,7 +17,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from meitapo.agent.workflows import guidance
 from meitapo.app import runtime as runtime_module
-from meitapo.app.chat import Chat, ChatError, ChatService, Message
+from meitapo.app.chat import TITLE_LENGTH, Chat, ChatError, ChatService, Message, title_of
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime, Phase, RuntimeBusy, RuntimeDeps
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
@@ -1088,3 +1088,31 @@ def test_an_mcp_server_this_version_cannot_read_is_left_out_alone(tmp_path: Path
     path.write_text(_json.dumps({"search_key": "k", "mcp_servers": servers}))
     settings = load_settings(path)
     assert settings.search_key == "k" and [s.name for s in settings.mcp_servers] == ["ok"]
+
+
+def test_a_task_is_named_after_the_first_line_of_its_request_cut_at_a_word():
+    """The list shows one line per task: the request's first line that says something,
+    never cut in the middle of a word, without trailing punctuation or markdown marks."""
+    assert title_of("  Fix the login page.  ") == "Fix the login page"
+    assert title_of("\n\n# Shop API\n\nEndpoints: /books, /orders") == "Shop API"
+    assert title_of("Чому тест падає?") == "Чому тест падає?"
+    long = "Перепиши модуль оплати так, щоб він приймав картки, Apple Pay і перекази з рахунку"
+    cut = title_of(long)
+    assert len(cut) <= TITLE_LENGTH and cut.endswith("…") and long.startswith(cut[:-1])
+    assert long[len(cut) - 1] == " "  # it ends where a word ends
+    assert title_of("x" * 200) == "x" * (TITLE_LENGTH - 1) + "…"  # one long word is still cut
+
+
+def test_a_task_can_be_renamed_and_the_name_stays(tmp_path: Path):
+    app, ctx = _app(tmp_path)
+    chat = ctx.chats.create()
+    headers = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        shown = client.patch(f"/api/chats/{chat.id}", headers=headers, json={"title": "  Кошик\n  покупця  "})
+        assert shown.status_code == 200 and shown.json()["title"] == "Кошик покупця"
+        assert next(c for c in client.get("/api/state", headers=headers).json()["chats"] if c["id"] == chat.id)["title"] == "Кошик покупця"
+        empty = client.patch(f"/api/chats/{chat.id}", headers=headers, json={"title": "   "})
+        assert empty.status_code == 409 and empty.json()["code"] == "chat.title_empty"
+        assert client.patch("/api/chats/nope", headers=headers, json={"title": "x"}).status_code == 404
+    reloaded = ChatService(RecordingBus(), lambda: None, root=tmp_path / "chats")
+    assert reloaded.get(chat.id).title == "Кошик покупця"

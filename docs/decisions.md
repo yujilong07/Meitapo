@@ -892,7 +892,7 @@ hybrid and settings mockups.
   not started is "not started", and the task menu marks it done. A new task is a new
   chat with the request sent, in the chosen project or none. Rows are one keyed list, so
   a task that changes group slides to its new place and the highlight follows it.
-  Not yet: renaming a task (stage 5, the core has no rename), "next in the queue" (the
+  Not yet: "next in the queue" (the
   core's queue has no order to change), and showing a folder or AGENTS.md in the system.
 - **The conversation as a timeline** (`frontend/src/lib/feed.ts`, `components/talk/`): the
   chat's messages become blocks in the order things happened. Each tool call, each step
@@ -923,6 +923,13 @@ hybrid and settings mockups.
   (the icon, a welcome, the hardware, the models that fit, a progress bar); changing the
   model later is the same choice as a dialog. The review keeps its layout (decision 49) on
   rounded cards, with soft severity tags and green/red diffs.
+- **Task titles** (`chat.title_of`, `ChatService.rename`, `PATCH /api/chats/{id}`): a task is
+  named after the first line of its request that says something, without the marks of a
+  heading or a list, cut where a word ends (it was cut at 48 characters in mid-word). The
+  user renames it from the task's menu or by a double click on its title: Enter or leaving
+  the field keeps the name, Escape does not, and an empty name is refused. The task of a
+  feature is the feature, so renaming one renames the other. Titles written by the model
+  are not made: on a CPU they cost a request each (open question for the owner).
 
 Rejected: keeping separate screens for chat, tasks, board and review (the owner's main
 complaint); hiding steps behind a "Steps · N" summary (the owner wants to see everything).

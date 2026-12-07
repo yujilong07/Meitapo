@@ -261,6 +261,20 @@ def _id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+def title_of(text: str, limit: int = TITLE_LENGTH) -> str:
+    """A task's name from its request: the first line that says something, without the
+    marks of a heading or a list, cut where a word ends (one long word is cut anyway)."""
+    line = next((stripped for raw in text.splitlines() if (stripped := raw.strip().lstrip("#>*- ").strip())), "")
+    line = " ".join(line.split())
+    if len(line) > limit:
+        cut = line[: limit - 1]
+        space = cut.rfind(" ")
+        if space > limit // 2:
+            cut = cut[:space]
+        return cut.rstrip(" ,.;:—–-") + "…"
+    return line.rstrip(" ,.;:")
+
+
 class Stats(BaseModel):
     prompt_tokens: int = 0  # processed for this answer
     cached_tokens: int = 0  # reused from the prompt cache
@@ -717,6 +731,24 @@ class ChatService:
         self.bus.publish("chats", chats=self.list())
         return chat
 
+    def rename(self, chat_id: str, title: str) -> Chat:
+        """The user's own name for a task. The task of a feature is the feature: it is
+        renamed with it."""
+        chat = self.get(chat_id)
+        text = " ".join(title.split())[: _projects.TITLE_LENGTH]
+        if not text:
+            raise ChatError("a task needs a title", "chat.title_empty")
+        if chat.feature:
+            try:
+                self.update_feature(chat.feature, title=text)
+            except ProjectError:
+                pass  # the feature is gone; the chat keeps its own name
+        if chat.title != text:
+            chat.title = text
+            self._save(chat)
+            self.bus.publish("chats", chats=self.list())
+        return chat
+
     def delete(self, chat_id: str) -> None:
         self._deleted.add(chat_id)
         self.stop(chat_id)
@@ -747,7 +779,7 @@ class ChatService:
         chat = self.get(chat_id)
         task = self.tasks.add(chat_id, text, thinking)
         if not chat.title:
-            chat.title = text if len(text) <= TITLE_LENGTH else text[: TITLE_LENGTH - 1].rstrip() + "…"
+            chat.title = title_of(text)
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
         self._publish_tasks()
