@@ -257,9 +257,9 @@ INTERRUPTED_RUNNING = (
 # What the model reads when the user said no: the fact, and the move that is left (a small
 # model asked for the same again, or said in words that it would ask: Qwen3 1.7B).
 NOT_ALLOWED = (
-    "The user did not allow {what}. Asking again will not change that. Go on without it: do the "
-    "task another way that does not need it; if there is none, answer from what you know and the "
-    "steps above, and say what you could not do."
+    "The user did not allow {what}. Asking again, or getting the same by another tool, path or "
+    "command, will not change that. Go on without it: do the parts of the task that do not need "
+    "it, then answer from what you know and the steps above, and say what you could not do."
 )
 
 
@@ -2810,14 +2810,14 @@ _GEMMA_STRING = re.compile(r'<\|"\|>(.*?)<\|"\|>', re.DOTALL)
 _JSON_CALL_START = re.compile(r'\{\s*"name"\s*:')
 # A tag named after a tool, in any case, `-` or `_`: <list_dir>~/x</list_dir>, <List_dir>
 # /home/u </List_dir> or <List_dir> alone (Qwen3 1.7B, as its whole answer), <read_file
-# path="a.py"/>. Unclosed, it is a call only alone on its line (in prose it names a tool).
-# `answer` is left to _ANSWER_TAG (its text is the answer).
+# path="a.py"/>. Unclosed, it is a call only alone on its line, or as the step's only line
+# (cut before its closing tag); in prose it names a tool. `answer` is left to _ANSWER_TAG.
 _TAG_OPEN = re.compile(r"<([A-Za-z][\w-]*)((?:\s+[\w-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*(/?)>")
-# A tag shown as code is no call: fences, inline code of any number of backticks, an
-# indented block.
+# A tag shown as code is no call (unless it is the whole step): fences, inline code of any
+# number of backticks, an indented block after a blank line.
 _CODE = re.compile(
-    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|(`+)[^\n]*?(?<!`)\1(?!`)|^(?: {4}|\t)[^\n]*",
-    re.DOTALL | re.MULTILINE,
+    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|(`+)[^\n]*?(?<!`)\1(?!`)|(?:\A|\n[ \t]*\n)(?:(?: {4}|\t)[^\n]*(?:\n|\Z))+",
+    re.DOTALL,
 )
 _TAG_ATTRIBUTE = re.compile(r"([\w-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
 _PARAMETERS = {spec["function"]["name"]: spec["function"]["parameters"] for spec in STEP_SPECS}
@@ -2903,9 +2903,9 @@ def _tag_calls(text: str) -> list[tuple[int, int, str, dict]]:
     code = [m.span() for m in _CODE.finditer(text)]
     position = 0
     while (opening := _TAG_OPEN.search(text, position)) is not None:
-        position = opening.end()
+        start, position = opening.start(), opening.end()
         name = opening.group(1).lower().replace("-", "_")
-        if name == "answer" or name not in _KNOWN_TOOLS or any(a <= opening.start() < b for a, b in code):
+        if name == "answer" or name not in _KNOWN_TOOLS:
             continue
         arguments: dict = {m.group(1): m.group(2) if m.group(2) is not None else m.group(3) for m in _TAG_ATTRIBUTE.finditer(opening.group(2))}
         end, body = opening.end(), ""
@@ -2916,23 +2916,30 @@ def _tag_calls(text: str) -> list[tuple[int, int, str, dict]]:
             closing = re.compile(rf"</{spelled}\s*>", re.IGNORECASE).search(text, opening.end(), limit)
             if closing is not None:
                 body, end = text[opening.end() : closing.start()].strip(), closing.end()
-            elif not _alone_on_line(text, opening.start(), opening.end()):
-                continue
-        if body and (arguments := _tag_arguments(name, arguments, body)) is None:
+            else:  # unclosed: alone on its line, or the step's only line (its argument after it)
+                line_start = text.rfind("\n", 0, start) + 1
+                line_end = len(text) if (n := text.find("\n", end)) < 0 else n
+                if text[line_start:start].strip():
+                    continue  # in prose: it names a tool
+                if text[end:line_end].strip():
+                    if text[:line_start].strip() or text[line_end:].strip():
+                        continue
+                    body, end = text[end:line_end].strip(), line_end
+        whole = not text[:start].strip() and not text[end:].strip()
+        if any(a <= start < b for a, b in code) and not whole:
             continue
-        found.append((opening.start(), end, name, arguments))
+        if body and (fitted := _tag_arguments(name, arguments, body)) is None:
+            position = end  # left as text, with what is inside it
+            continue
+        found.append((start, end, name, fitted if body else arguments))
         position = end
     return found
 
 
-def _alone_on_line(text: str, start: int, end: int) -> bool:
-    line_start = text.rfind("\n", 0, start) + 1
-    line_end = text.find("\n", end)
-    return not text[line_start:start].strip() and not text[end : None if line_end < 0 else line_end].strip()
-
-
 def _tag_arguments(name: str, arguments: dict, body: str) -> dict | None:
-    """A tag's arguments with what is inside it, or None when that fits no argument."""
+    """A tag's arguments with what is inside it: a JSON object's, or the first required
+    argument still missing (every one given: the inside is extra). None when it fits no
+    argument."""
     try:
         value = json.loads(body)
     except ValueError:
@@ -2941,11 +2948,11 @@ def _tag_arguments(name: str, arguments: dict, body: str) -> dict | None:
         return arguments | (value["arguments"] if isinstance(value.get("arguments"), dict) else value)
     parameters = _PARAMETERS.get(name, {})
     missing = [key for key in parameters.get("required", []) if key not in arguments]
-    if len(missing) != 1:
-        return None
+    if not missing:
+        return arguments
     kind = parameters["properties"][missing[0]].get("type")
     if kind == "string":
-        return arguments | {missing[0]: body}
+        return arguments | {missing[0]: value if isinstance(value, str) else body}
     if kind == "array" and isinstance(value, list):
         return arguments | {missing[0]: value}
     return None

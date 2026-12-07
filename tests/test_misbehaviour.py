@@ -661,6 +661,13 @@ def test_a_tool_named_in_prose_is_no_call(home: Path, tmp_path: Path, prose: str
         ('<write_file path="a.py">print(1)</write_file>', [("write_file", {"path": "a.py", "content": "print(1)"})]),
         ("<list_dir>\n<list_dir>~/p</list_dir>", [("list_dir", {}), ("list_dir", {"path": "~/p"})]),
         ("я викликаю <list_dir>.\nОсь:\n<list_dir>~/p</list_dir>", [("list_dir", {"path": "~/p"})]),
+        ("<run_command>ls -la</run_command>", [("run_command", {"command": "ls -la"})]),
+        ("<List_dir> /home/u", [("list_dir", {"path": "/home/u"})]),  # cut before its closing tag
+        ('<read_file>"a.py"</read_file>', [("read_file", {"path": "a.py"})]),
+        ('<read_file path="a.py">show it</read_file>', [("read_file", {"path": "a.py"})]),
+        ("<update_plan>\n<read_file>a</read_file>\n</update_plan>", []),  # left as text, with its inside
+        ("    <list_dir>~/p</list_dir>", [("list_dir", {"path": "~/p"})]),  # the whole step
+        ("1. Спершу:\n    <list_dir>~/p</list_dir>", [("list_dir", {"path": "~/p"})]),  # in a list
     ],
 )
 def test_what_a_tool_tag_calls(text: str, made: list):

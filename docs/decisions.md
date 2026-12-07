@@ -1046,14 +1046,18 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Qwen3 1.7B answered a plain question with `<List_dir>` and nothing else; the app
   showed the tag as the answer. An HTML-like tag whose name is a Meitapo tool (case and
   `-`/`_` ignored; never `answer`), outside code (fences, inline, indented), now counts
-  as a written call (`_tag_calls`): its arguments come from attributes, then a JSON body
-  or the one required argument still missing (a body that fits none leaves the tag as
-  text, so nothing it says is lost). An unclosed tag counts only alone on its line; in
-  prose ("I can use <read_file>") it names a tool. It is made when it is the whole step,
-  and cut from words like any other written call.
+  as a written call (`_tag_calls`); shown as code it is a call only as the whole step.
+  Its arguments come from attributes, then a JSON body or the first required argument
+  still missing (a body that fits none, as text for an array, leaves the tag as text, so
+  nothing it says is lost). An unclosed tag counts only alone on its line or as the
+  step's only line (cut before its closing tag); in prose ("I can use <read_file>") it
+  names a tool. It is made when it is the whole step, and cut from words like any other
+  written call.
 - A call the user did not allow now returns one note (`NOT_ALLOWED`): the fact, that
-  asking again will not change it, and the next step (another way that does not need
-  it, else answer from what is known and say what could not be done). With only "the
+  neither asking again nor getting the same another way will change it, and the next
+  step (do what does not need it, then answer from what is known and say what could not
+  be done). An earlier wording, "do it another way", invited the same effect by another
+  command and asked the user again. With only "the
   user rejected this" the model, refused a `list_dir`, wrote English text about what it
   would do next instead of answering. Every kind of refusal (a change, a command, a
   folder, a search, an MCP call) gets this note.
