@@ -929,9 +929,15 @@ hybrid and settings mockups.
   feature is the feature, so renaming one renames the other. Once the chat's first request
   is done, the model names it (the owner's decision, 2026-12-07; `ChatService._name`):
   one short request with the last step's history and tools and a note after it, so the
-  prompt cache holds and only the note and the name are new tokens; thinking off, 32
-  tokens. A reply that is not a name (a sentence, markup) keeps the request's line
-  (`titles.named`). `Chat.named` says who named it; the user's name is never replaced,
+  prompt cache holds and only the note and the name are new tokens. Thinking is off for
+  it: with the common templates (Qwen3, Gemma, gpt-oss) the flag only changes the
+  generation prompt, while reasoning would cost hundreds of tokens per name; a template
+  that puts the flag in the system prompt misses the cache once per chat. A reply that
+  is not a name keeps the request's line (`titles.named`): a sentence, markup, a
+  question, the start of its own answer said again, reasoning, or a reply cut at the
+  limit (room for a title's length at a token per character). `Chat.named` says who
+  named it (a chat saved before has it worked out: a title that is not its request's
+  line is the user's); the user's name is never replaced,
   and a feature's chat keeps the feature's title. Only the app does it (`name_chats`),
   not eval runs or the tests that do not ask for it.
 
