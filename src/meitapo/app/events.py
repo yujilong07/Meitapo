@@ -7,9 +7,12 @@ worker threads); delivery happens on the web server's event loop.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 QUEUE_LIMIT = 1000  # a stalled client loses old events instead of growing memory
 
@@ -18,10 +21,16 @@ class EventBus:
     def __init__(self) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._queues: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._listeners: list[tuple[str, Callable[[dict[str, Any]], None]]] = []
         self._sequence = 0
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+
+    def listen(self, kind: str, listener: Callable[[dict[str, Any]], None]) -> None:
+        """Call `listener` with every event of this kind, on the server's event loop (a
+        service reacting to another one: the queue starts when the model is ready)."""
+        self._listeners.append((kind, listener))
 
     def publish(self, kind: str, **data: Any) -> None:
         event = {"type": kind, "ts": time.time(), **data}
@@ -44,6 +53,12 @@ class EventBus:
             if queue.full():
                 queue.get_nowait()
             queue.put_nowait(event)
+        for kind, listener in self._listeners:
+            if kind == event["type"]:
+                try:
+                    listener(event)
+                except Exception:  # one failing listener must not stop the events
+                    log.exception("listener for %s failed", kind)
 
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(QUEUE_LIMIT)

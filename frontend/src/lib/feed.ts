@@ -113,7 +113,8 @@ export function blocks(chat: Chat, queued: Task[], busy: boolean): Block[] {
   }
   summary(true);
   for (const task of queued) {
-    block({ kind: "user", key: `queued-text:${task.id}`, text: task.request });
+    // a task waiting to go on where it stopped has its request in the chat already
+    if (!task.message_id) block({ kind: "user", key: `queued-text:${task.id}`, text: task.request });
     block({ kind: "queued", key: `queued:${task.id}`, task });
   }
   return out;

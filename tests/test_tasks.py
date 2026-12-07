@@ -13,7 +13,7 @@ from scripted import Model, call, sse, words
 
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy, Workspace
-from meitapo.app.chat import ChatService
+from meitapo.app.chat import AUTO_RESUMES, Chat, ChatError, ChatService, Message
 from meitapo.app.events import EventBus
 from meitapo.app.tasks import Step, Task, TaskList, TaskStore
 
@@ -234,7 +234,7 @@ def test_tasks_left_running_by_a_closed_app_load_as_interrupted(tmp_path: Path):
     loaded = TaskStore(path).tasks
     assert [(t.stage, t.outcome) for t in loaded] == [
         ("stopped", "interrupted"), ("stopped", "interrupted"), ("done", "answered"),
-    ]  # never restarted behind the user's back
+    ]  # until ChatService decides that they go on (see the tests below)
     assert loaded[0].waiting_in is None and loaded[0].step is None
     path.write_text("{broken")
     assert TaskStore(path).tasks == []  # a damaged file does not stop the app
@@ -273,3 +273,178 @@ def test_stop_stops_a_running_command_and_its_card_says_so(tmp_path: Path):
     ran = [c for m in chat.messages for c in m.tool_calls][0]
     assert ran.command.status == "stopped" and ran.status == "rejected" and ran.command.output.split() == ["start", "late"]
     assert (task.stage, task.outcome) == ("stopped", "stopped") and took < 3
+
+
+def _contents(request: httpx.Request) -> list[tuple[str, str]]:
+    return [(m["role"], _asked(m["content"] or "")) for m in json.loads(request.content)["messages"]]
+
+
+def test_stop_stops_only_the_running_task_and_the_next_request_still_runs(tmp_path: Path):
+    """The user stopped one task, not the requests sent after it."""
+    sent: list[str] = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(_contents(request)[-1][1])
+            if len(sent) == 1:
+                return httpx.Response(200, content=_held(gate, "A"))
+            return httpx.Response(200, content=sse({"content": "B"}))
+
+        service = _service(tmp_path, handler)
+        chat = service.create()
+        first, second = service.send(chat.id, "перше"), service.send(chat.id, "друге")
+        await asyncio.sleep(0.05)
+        service.stop(chat.id)
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    assert (first.stage, first.outcome) == ("stopped", "stopped")
+    assert (second.stage, second.outcome) == ("done", "answered")
+    assert sent == ["перше", "друге"]
+
+
+def test_a_stopped_task_goes_on_where_it_stopped(tmp_path: Path):
+    """Resume: no new request, the chat keeps what was done, and the model sees it with a
+    note that the task was stopped; the prefix it had stays the same (the cache)."""
+    requests: list[list[tuple[str, str]]] = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(_contents(request))
+            if len(requests) == 1:
+                return httpx.Response(200, content=_held(gate, "Почала"))
+            return httpx.Response(200, content=sse({"content": "Готово."}))
+
+        service = _service(tmp_path, handler)
+        chat = service.create()
+        task = service.send(chat.id, "зроби")
+        await asyncio.sleep(0.05)
+        service.stop(chat.id)
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        stopped = (task.stage, task.outcome)
+        assert service.resume(task.id) is task
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return service, chat, task, stopped
+
+    service, chat, task, stopped = asyncio.run(scenario())
+    assert stopped == ("stopped", "stopped")
+    assert (task.stage, task.outcome, task.resumes) == ("done", "answered", 1)
+    assert [m.role for m in chat.messages] == ["user", "assistant", "note", "assistant"]
+    assert chat.messages[1].status == "stopped" and chat.messages[1].content == "Почала"
+    assert chat.messages[2].kind == "resumed" and chat.messages[2].detail == {"why": "stopped"}
+    assert task.message_id == chat.messages[0].id  # still the same request
+    again = requests[1]
+    assert again[: len(requests[0])] == requests[0]  # what it saw before, unchanged
+    assert again[len(requests[0])][0] == "assistant" and again[len(requests[0])][1] == "Почала"
+    assert again[-1][0] == "user"  # the note
+    assert [m.content for m in chat.messages if m.role == "user"] == ["зроби"]
+
+
+def test_only_the_last_request_of_a_chat_can_go_on(tmp_path: Path):
+    async def scenario():
+        gate = asyncio.Event()
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(200, content=_held(gate, "A"))
+            return httpx.Response(200, content=sse({"content": "B"}))
+
+        service = _service(tmp_path, handler)
+        chat = service.create()
+        first = service.send(chat.id, "перше")
+        await asyncio.sleep(0.05)
+        service.stop(chat.id)
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        later = service.send(chat.id, "друге")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return service, first, later
+
+    service, first, later = asyncio.run(scenario())
+    try:
+        service.resume(first.id)
+    except ChatError as exc:
+        assert exc.code == "task.not_resumable"
+    else:
+        raise AssertionError("a request with a later one after it went on")
+    try:
+        service.resume(later.id)  # answered: nothing to go on with
+    except ChatError as exc:
+        assert exc.code == "task.not_resumable"
+    else:
+        raise AssertionError("an answered request went on")
+
+
+def _closed_while_running(tmp_path: Path, resumes: int = 0, waiting: bool = True) -> tuple[Chat, list[Task]]:
+    """The files Meitapo leaves when it closes while a task runs and another one waits."""
+    question = Message(role="user", content="зроби")
+    chat = Chat(messages=[question, Message(role="assistant", content="Почала", status="streaming")])
+    (tmp_path / "chats").mkdir(parents=True)
+    (tmp_path / "chats" / f"{chat.id}.json").write_text(chat.model_dump_json())
+    tasks = [
+        Task(number=1, chat_id=chat.id, request="зроби", stage="running", started=1.0, message_id=question.id, resumes=resumes),
+        Task(number=2, chat_id=chat.id, request="потім"),
+    ][: 2 if waiting else 1]
+    (tmp_path / "tasks.json").write_text(TaskList(tasks=tasks).model_dump_json())
+    return chat, tasks
+
+
+def test_tasks_that_ran_when_meitapo_closed_go_on_once_the_model_is_ready(tmp_path: Path):
+    chat, _ = _closed_while_running(tmp_path)
+    requests: list[list[tuple[str, str]]] = []
+    ready: list[str | None] = [None]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(_contents(request))
+        return httpx.Response(200, content=sse({"content": f"відповідь {len(requests)}"}))
+
+    async def scenario():
+        service = ChatService(
+            EventBus(), lambda: ready[0], root=tmp_path / "chats",
+            client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )  # fmt: skip
+        stages = [t.stage for t in service.tasks.tasks]
+        service.model_ready()  # a phase event while the model is not up: nothing starts
+        await asyncio.sleep(0.05)
+        assert requests == []
+        ready[0] = "http://model"
+        service.model_ready()
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return service, stages
+
+    service, stages = asyncio.run(scenario())
+    assert stages == ["queued", "queued"]  # both wait for the model
+    first, second = service.tasks.tasks
+    assert (first.outcome, first.resumes, second.outcome) == ("answered", 1, "answered")
+    loaded = service.get(chat.id)
+    assert [(m.role, m.kind) for m in loaded.messages] == [
+        ("user", ""), ("assistant", ""), ("note", "resumed"), ("assistant", ""), ("user", ""), ("assistant", ""),
+    ]
+    assert loaded.messages[1].status == "stopped" and loaded.messages[2].detail == {"why": "interrupted"}
+    assert [r[-1][1] for r in requests][1] == "потім"  # the waiting request kept its turn, after it
+
+
+def test_a_task_interrupted_too_often_stays_stopped_until_the_user_resumes_it(tmp_path: Path):
+    """A task that makes Meitapo close (memory) must not start again and again."""
+    chat, _ = _closed_while_running(tmp_path, resumes=AUTO_RESUMES, waiting=False)
+
+    async def scenario():
+        service = _service(tmp_path, lambda r: httpx.Response(200, content=sse({"content": "ок"})))
+        (task,) = service.tasks.tasks
+        service.model_ready()
+        await asyncio.sleep(0.05)
+        stage = (task.stage, task.outcome)
+        service.resume(task.id)  # the user's own choice: it goes on
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return stage, task
+
+    stage, task = asyncio.run(scenario())
+    assert stage == ("stopped", "interrupted")
+    assert (task.outcome, task.resumes) == ("answered", AUTO_RESUMES + 1)

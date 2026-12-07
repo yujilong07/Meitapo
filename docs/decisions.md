@@ -300,7 +300,7 @@ the other's prompt cache (minutes on a CPU). A request sent while another runs w
 its history (the same chat may queue follow-ups; it no longer refuses them).
 A task waiting for an approval holds the queue: running the next one meanwhile would
 evict the waiting task's cache. Queued or running tasks of an app that closed load as
-`interrupted`, never restarted behind the user's back. Code review (`review/`) still
+`interrupted`; since decision 50 they go on by themselves when the model is ready. Code review (`review/`) still
 runs on its own; it joins the queue when reviews become tasks on the board.
 
 ## 23. One settings screen; appearance stays in the window (2026-12-03)
@@ -908,8 +908,6 @@ hybrid and settings mockups.
   command ran, and sends a running command's output as it comes (every 0.25 s; not saved
   until it ends). `run_command` still ends when the output closes, as `communicate` did,
   so a server a command leaves running with the output open is stopped at the timeout.
-  Not yet: an interrupted task cannot resume in place: "ask to continue" sends a request in
-  the same chat.
 - **Settings, first run and review in the same look** (`Settings.svelte`, `SetupScreen.svelte`,
   `ReviewView.svelte`): the settings are a sidebar of sections (each with its coloured icon
   and a highlight that slides to it) and the open section as rounded groups of rows; the
@@ -964,3 +962,27 @@ bugs/security findings from all findings, category filters narrow the list, a fi
 jumps through the review, and selecting a finding's line opens and highlights that line
 in the diff. Suggested changes still require explicit approval and can be undone. This
 keeps triage quick while the user remains in control of edits.
+
+## 50. A stopped task goes on where it stopped; Stop leaves the queue alone (2026-12-07)
+
+Stop used to end the running task and drop the requests the chat had waiting after it;
+an interrupted task could only be followed by a new request ("ask to continue"), which
+made it a finished task in the history (compacted to a few lines: the model lost the
+steps it had made). The owner decided otherwise:
+
+- **Stop stops one task.** Requests that wait their turn keep it; each still has its own
+  "remove from the queue".
+- **Resume in place** (`ChatService.resume`, `POST /api/tasks/{id}/resume`): the task is
+  queued again with the same request message; when it starts, a `resumed` note (what
+  stopped it, facts only) and a new answer join the chat, and the turn goes straight to
+  the model's steps. The history keeps its prefix, so the prompt cache still holds. The
+  files the task changed before the stop are collected again (`_earlier_work`), so they
+  are checked and reviewed at the end as if this run had changed them. Only the chat's
+  last request can go on: after a later one, the model would answer two things at once.
+- **Closing Meitapo interrupts, it does not cancel.** Tasks that waited or ran when it
+  closed are queued again on the next start and begin when the model is ready (the queue
+  now waits for a ready model; the runtime's `ready` event starts it, via
+  `EventBus.listen`). At most `AUTO_RESUMES` (2) times per task: a task that makes the app
+  close must not start forever; after that it waits for the user's "continue".
+- Rejected: resuming a user-stopped task by itself on the next start (the user stopped
+  it on purpose); keeping "ask to continue" as a new request (it loses the steps).

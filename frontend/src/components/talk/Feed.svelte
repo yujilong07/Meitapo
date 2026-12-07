@@ -13,7 +13,7 @@
   import { placeProject, startTask } from "../../lib/nav.svelte";
   import { speed, tokens } from "../../lib/format";
   import { t, tf, tn } from "../../lib/i18n";
-  import { app, cancelTask, notify, placeOf, send, startFeature, undoChange } from "../../lib/store.svelte";
+  import { app, cancelTask, notify, placeOf, resumeTask, send, startFeature, undoChange } from "../../lib/store.svelte";
   import type { Message } from "../../lib/types";
   import Composer from "../Composer.svelte";
   import CallRow from "./CallRow.svelte";
@@ -33,8 +33,11 @@
   const line = $derived(app.tasks.filter((t) => t.stage === "queued").sort((a, b) => a.number - b.number).map((t) => t.id));
   const busy = $derived(mine.some((t) => t.stage !== "done" && t.stage !== "stopped" && t.stage !== "queued"));
   const feed = $derived(chat ? blocks(chat, queued, busy) : []);
-  const latest = $derived(mine.filter((t) => t.stage !== "queued").at(-1));
-  const interrupted = $derived(!busy && !queued.length && latest?.outcome === "interrupted");
+  // The chat's last request that started: stopped or interrupted, it can go on where it stopped.
+  const latest = $derived(mine.filter((t) => t.stage !== "queued" && t.started != null).at(-1));
+  const halted = $derived(
+    !busy && !queued.length && (latest?.outcome === "interrupted" || latest?.outcome === "stopped") ? latest : null,
+  );
 
   const ready = $derived(app.runtime?.phase === "ready");
   const suggestions = [t("chat.suggest.1"), t("chat.suggest.2"), t("chat.suggest.3")];
@@ -157,20 +160,22 @@
             <div class="card quiet">
               <div class="h">
                 <span class="ic"><Layers size={16} /></span>
-                <span class="tt"><b>{tf("talk.queued", { n: String(line.indexOf(task.id) + 1) })}</b><span>{t("talk.queued.sub")}</span></span>
+                <span class="tt"><b>{tf("talk.queued", { n: String(line.indexOf(task.id) + 1) })}</b><span>{t(task.message_id ? "talk.queued.resume.sub" : "talk.queued.sub")}</span></span>
               </div>
               <div class="acts"><button class="btn" onclick={() => act(() => cancelTask(task.id))}>{t("task.cancel")}</button></div>
             </div>
           {/if}
         {/each}
-        {#if interrupted}
+        {#if halted}
+          {@const task = halted}
+          {@const why = task.outcome === "interrupted" ? "interrupted" : "stopped"}
           <div class="card">
             <div class="h">
               <span class="ic bad"><OctagonX size={16} /></span>
-              <span class="tt"><b>{t("talk.interrupted")}</b><span>{t("talk.interrupted.sub")}</span></span>
+              <span class="tt"><b>{t(`talk.${why}`)}</b><span>{t(`talk.${why}.sub`)}</span></span>
             </div>
             <div class="acts">
-              <button class="btn primary" disabled={!ready} onclick={() => act(() => send(t("talk.interrupted.ask")))}><Play size={13} />{t("talk.interrupted.go")}</button>
+              <button class="btn primary" disabled={!ready} onclick={() => act(() => resumeTask(task.id))}><Play size={13} />{t("talk.resume")}</button>
             </div>
           </div>
         {/if}

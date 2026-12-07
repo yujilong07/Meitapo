@@ -4,6 +4,7 @@
 <script lang="ts">
   import Lightbulb from "@lucide/svelte/icons/lightbulb";
   import OctagonX from "@lucide/svelte/icons/octagon-x";
+  import Play from "@lucide/svelte/icons/play";
   import Repeat2 from "@lucide/svelte/icons/repeat-2";
   import Scissors from "@lucide/svelte/icons/scissors";
   import Shrink from "@lucide/svelte/icons/shrink";
@@ -85,6 +86,8 @@
   <Row tone="app" icon={Shrink} verb={t("act.meitapo")}><div class="atext">{t("message.checkpoint")}</div></Row>
 {:else if m.kind === "import_fix"}
   <Row tone="app" icon={Wrench} verb={t("act.meitapo")}><div class="atext">{tf("message.import_fix", d)}</div></Row>
+{:else if m.kind === "resumed"}
+  <Row tone="app" icon={Play} verb={t("act.meitapo")}><div class="atext">{tx(`message.resumed.${d.why}`)}</div></Row>
 {:else if m.kind === "push"}
   <Row tone="app" icon={Sparkles} verb={t("act.meitapo")}><div class="atext">{tx(`message.push.${d.reason}`)}</div></Row>
 {:else}

@@ -478,6 +478,14 @@ def create_app(ctx: AppContext) -> FastAPI:
             raise HTTPException(404, str(exc)) from exc
         return {"ok": True}
 
+    @app.post("/api/tasks/{task_id}/resume")
+    async def resume_task(task_id: str) -> dict:
+        try:
+            task = ctx.chats.resume(task_id)
+        except ChatError as exc:
+            raise HTTPException(404 if exc.code == "task.missing" else 409, str(exc)) from exc
+        return task.view()
+
     @app.post("/api/chats/{chat_id}/stop")
     async def stop(chat_id: str) -> dict:
         ctx.chats.stop(chat_id)

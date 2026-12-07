@@ -223,6 +223,11 @@ export async function cancelTask(id: string): Promise<void> {
   await post(`/tasks/${id}/cancel`);
 }
 
+/** A stopped or interrupted task goes on where it stopped (the chat's last request only). */
+export async function resumeTask(id: string): Promise<void> {
+  await post(`/tasks/${id}/resume`);
+}
+
 export async function stop(): Promise<void> {
   if (app.current) await post(`/chats/${app.current.id}/stop`);
 }

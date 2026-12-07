@@ -252,6 +252,15 @@ INTERRUPTED_RUNNING = (
     "Interrupted while it ran: Meitapo was closed. Its effects may be partial; check the state before going on."
 )
 STOP_WAIT = 2.0  # seconds a stopped command gets to hand over its last output
+# A task goes on where it stopped (ChatService.resume): the note before its next step says
+# what happened, by what stopped it. Facts only: the calls above say what was done.
+RESUMED = {
+    "stopped": "The user stopped this task here and now asked to go on with it. Continue the task from where it stopped.",
+    "interrupted": "Meitapo was closed while this task ran and is open again. Continue the task from where it stopped.",
+}
+# Times a task that Meitapo's closing interrupted goes on by itself when Meitapo opens again.
+# Bounded: a task that makes the app close (it runs out of memory) must not start forever.
+AUTO_RESUMES = 2
 
 
 def _now() -> float:
@@ -666,7 +675,10 @@ class ChatService:
         self._running: Task | None = None
         # Projects and their features group chats (app/projects.py).
         self.projects = projects or ProjectStore(self.root.parent / "projects.json")
+        self._resumed: dict[str, str] = {}  # task id -> what stopped it, until it goes on
         self._load()
+        self._restore()
+        bus.listen("runtime", lambda event: event.get("state", {}).get("phase") == "ready" and self.model_ready())
 
     # -- storage --------------------------------------------------------------
 
@@ -688,6 +700,20 @@ class ChatService:
                     elif call.status in ("running", "awaiting"):
                         call.status, call.output = "rejected", "Interrupted before it ran."
             self._chats[chat.id] = chat
+
+    def _restore(self) -> None:
+        """Tasks that waited or ran when Meitapo closed go on once the model is ready: a
+        waiting one keeps its turn, a running one continues where it stopped. Up to
+        AUTO_RESUMES times each; after that it stays interrupted (the user may resume it)."""
+        for task in self.tasks.interrupted:
+            if task.resumes < AUTO_RESUMES and self._resumable(task):
+                self._requeue(task, "interrupted")
+        self.tasks.interrupted = []
+        self.tasks.save()
+
+    def model_ready(self) -> None:
+        """The model is ready (again): waiting tasks may start."""
+        self._pump()
 
     def _save(self, chat: Chat) -> None:
         if chat.id in self._deleted:
@@ -788,13 +814,43 @@ class ChatService:
                 await asyncio.sleep(0.02)
 
     def stop(self, chat_id: str) -> None:
-        """Stop the chat's running task and drop its waiting ones."""
-        for task in self.tasks.of_chat(chat_id):
-            if task.stage == "queued":
-                self._end(task, "stopped")
+        """Stop the chat's running task. Requests that wait their turn stay in the queue:
+        the user stopped one task, not the ones sent after it (each has its own cancel)."""
         running = self._tasks.get(chat_id)
         if running and not running.done():
             running.cancel()
+
+    def resume(self, task_id: str) -> Task:
+        """A stopped or interrupted task goes on where it stopped: its chat keeps what it
+        did, a note says it was stopped, and the model continues from there. Only the chat's
+        last request can go on (a later one would be answered in between)."""
+        task = self.tasks.get(task_id)
+        if task is None:
+            raise ChatError(f"no task {task_id}", "task.missing")
+        if task.active:
+            return task  # it waits or runs already
+        if task.outcome not in ("stopped", "interrupted") or not self._resumable(task):
+            raise ChatError("only the last request of a chat, stopped, can go on", "task.not_resumable")
+        self._requeue(task, task.outcome)
+        self.tasks.save()
+        self._publish_tasks()
+        self._pump()
+        return task
+
+    def _resumable(self, task: Task) -> bool:
+        chat = self._chats.get(task.chat_id)
+        if chat is None:
+            return False
+        if not task.message_id:
+            return True  # it never started: it only takes its turn again
+        last = next((m for m in reversed(chat.messages) if m.role == "user"), None)
+        return last is not None and last.id == task.message_id
+
+    def _requeue(self, task: Task, why: str) -> None:
+        task.stage, task.outcome, task.finished, task.step, task.waiting_in = "queued", "", None, None, None
+        if task.message_id:
+            task.resumes += 1
+            self._resumed[task.id] = why
 
     def cancel(self, task_id: str) -> None:
         """Take a waiting task out of the queue, or stop it if it runs."""
@@ -811,30 +867,38 @@ class ChatService:
     # -- the queue --------------------------------------------------------------
 
     def _pump(self) -> None:
-        """Start the next waiting task when nothing runs."""
-        if self._running is not None:
+        """Start the next waiting task when nothing runs and the model is ready."""
+        if self._running is not None or self._base_url() is None:
             return
         for task in self.tasks.queued():
             chat = self._chats.get(task.chat_id)
             if chat is None:
                 self._end(task, "interrupted")  # its chat was deleted
                 continue
-            question = Message(role="user", content=task.request)
             answer = Message(role="assistant", status="streaming")
-            chat.messages += [question, answer]
-            task.stage, task.started, task.message_id = "running", _now(), question.id
+            resumed = bool(task.message_id)
+            if resumed:
+                # It ran before: it goes on where it stopped, after a note that says so.
+                why = self._resumed.pop(task.id, "interrupted")
+                note = Message(role="note", kind="resumed", detail={"why": why}, content=RESUMED[why])
+                chat.messages += [note, answer]
+                task.stage = "running"
+            else:
+                question = Message(role="user", content=task.request)
+                chat.messages += [question, answer]
+                task.stage, task.started, task.message_id = "running", _now(), question.id
             self._running = task
             self.tasks.save()
             self._touch(chat)
             self.bus.publish("chats", chats=self.list())
             self._publish_tasks()
-            self._tasks[chat.id] = asyncio.get_running_loop().create_task(self._run(task, chat, answer))
+            self._tasks[chat.id] = asyncio.get_running_loop().create_task(self._run(task, chat, answer, resumed))
             return
 
-    async def _run(self, task: Task, chat: Chat, answer: Message) -> None:
+    async def _run(self, task: Task, chat: Chat, answer: Message, resumed: bool = False) -> None:
         outcome = ""
         try:
-            await self._turn(chat, answer, task.thinking)
+            await self._turn(chat, answer, task.thinking, resumed=resumed)
         except asyncio.CancelledError:
             outcome = "stopped"
             raise
@@ -1030,14 +1094,18 @@ class ChatService:
 
     # -- the agent loop -----------------------------------------------------------
 
-    async def _turn(self, chat: Chat, answer: Message, thinking: bool) -> None:
+    async def _turn(self, chat: Chat, answer: Message, thinking: bool, *, resumed: bool = False) -> None:
         """One task, app-led. Each step the model must make one tool call (grammar-enforced):
         a tool, or a control action (answer, ask_user, build_project; see agent/tools.py).
         The app watches for no progress (the same call again, failures in a row, the step
         limit); then the model may only answer or ask the user. Before the final words, a
         project whose code changed is checked like a built one (install, static check,
         trial run, debug loop). So every request ends in a result, an honest report, or a
-        precise question: never a silent stop."""
+        precise question: never a silent stop.
+
+        A resumed task (it was stopped, or Meitapo closed) goes straight to the model's steps:
+        what it did before stays in the chat, and the files it changed are checked and
+        reviewed at the end as if this run had changed them."""
         nudged = False  # reminded once about a repeated answer
         request = next((m.content for m in reversed(chat.messages) if m.role == "user"), "")
         request = self._placed(chat, request)
@@ -1047,7 +1115,8 @@ class ChatService:
         self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
         self._rules[chat.id] = self._read_rules(chat)
         self._mcp[chat.id] = {}  # filled in the `try`: a stop while servers start ends the task as stopped
-        self._carry_plan(chat)
+        if not resumed:
+            self._carry_plan(chat)  # carried when it first started
         done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
         failures = 0
         repeats = 0
@@ -1065,9 +1134,13 @@ class ChatService:
         reviews = 0  # review rounds so far
         plan_updates = 0  # update_plan calls in a row, with no other step between
         plan_armed = True  # a plan_open push may come: none yet, or work was done since the last
+        if resumed:
+            acted, worked = self._earlier_work(chat, changed, touched)
         try:
             self._mcp[chat.id] = await self._mcp_tools()
-            if self._policy is not None and self._wants_build(chat, request):
+            if resumed:
+                pass  # the steps that open a task ran when it started
+            elif self._policy is not None and self._wants_build(chat, request):
                 try:
                     result = await self._guided(chat, answer, request)
                 except guided.GuidedError:
@@ -1324,19 +1397,7 @@ class ChatService:
                         done = {key: done[key]}
                         if Path(call.change.path).name in instructions.FILES and chat.project:
                             self._publish_projects()  # the project view shows the file it has now
-                        # The file really written: an edit whose text was in another file
-                        # changed that one (Toolbox.owner_of), not the path the call named.
-                        record: Change | None
-                        try:
-                            record = self.changes.get(call.change.id)
-                            written = Path(record.path)
-                        except ChangeError:  # the record is gone: the path as shown on the call
-                            record, written = None, self._located(chat, call.change.path)
-                        if written is not None:
-                            changed.append(written)
-                            if written.suffix in facts.CODE_SUFFIXES and written not in touched:
-                                # Without the text before, the file is reviewed whole, as a new one.
-                                touched[written] = record.before if record is not None else None
+                        self._record_change(chat, call, changed, touched)
                 if failures >= MAX_FAILURES:
                     stuck = stuck or "failures"
                 if stuck or step == MAX_STEPS - 2:
@@ -1352,6 +1413,43 @@ class ChatService:
             chat.updated = _now()
             self._save(chat)
             self.bus.publish("chats", chats=self.list())
+
+    def _record_change(
+        self, chat: Chat, call: ToolCall, changed: list[Path], touched: dict[Path, str | None]
+    ) -> None:
+        """An applied change: the file to check, and its text before the task (to review)."""
+        assert call.change is not None
+        # The file really written: an edit whose text was in another file changed that one
+        # (Toolbox.owner_of), not the path the call named.
+        record: Change | None
+        try:
+            record = self.changes.get(call.change.id)
+            written: Path | None = Path(record.path)
+        except ChangeError:  # the record is gone: the path as shown on the call
+            record, written = None, self._located(chat, call.change.path)
+        if written is not None:
+            changed.append(written)
+            if written.suffix in facts.CODE_SUFFIXES and written not in touched:
+                # Without the text before, the file is reviewed whole, as a new one.
+                touched[written] = record.before if record is not None else None
+
+    def _earlier_work(self, chat: Chat, changed: list[Path], touched: dict[Path, str | None]) -> tuple[bool, bool]:
+        """What a resumed task did before it stopped: the files it changed (still to check
+        and review), whether it made a call of its own, and whether it did work."""
+        acted = worked = False
+        for message in self._current(chat):
+            for call in message.tool_calls:
+                if call.name in CONTROL_TOOLS or call.name == taskplan.TOOL:
+                    continue
+                acted = True
+                worked = worked or (
+                    (call.command is not None and call.command.status == "done")
+                    or (call.change is not None and call.change.status == "applied")
+                    or (call.mcp is not None and call.mcp.status == "done")
+                )
+                if call.change is not None and call.change.status == "applied":
+                    self._record_change(chat, call, changed, touched)
+        return acted, worked
 
     @staticmethod
     def _current(chat: Chat) -> list[Message]:

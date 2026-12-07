@@ -10,8 +10,9 @@ through stages the board shows as columns:
 `outcome` says how a finished task ended: an answer, a question to the user, an honest
 report that a check still fails, or that the supervisor still finds problems after its
 rounds (rejected), stopped by the user, an error, or interrupted (the app
-closed while it was queued or running). The tasks are kept in one JSON file, newest
-last, capped at MAX_KEPT.
+closed while it was queued or running). A stopped or interrupted task can go on where it
+stopped (`resumes` counts how often). The tasks are kept in one JSON file, newest last,
+capped at MAX_KEPT.
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ class Task(BaseModel):
     steps: int = 0  # tool calls made so far
     plan_done: int = 0  # steps of the model's plan marked done (agent/plan.py); 0 of 0: no plan
     plan_total: int = 0
+    resumes: int = 0  # times it went on after a stop or after Meitapo closed
     outcome: Outcome = ""
     created: float = Field(default_factory=_now)
     started: float | None = None
@@ -100,6 +102,7 @@ class TaskStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.tasks: list[Task] = []
+        self.interrupted: list[Task] = []  # waiting or running when Meitapo closed (see ChatService)
         self._load()
 
     def _load(self) -> None:
@@ -113,9 +116,10 @@ class TaskStore:
             return  # a damaged file must not stop the app
         for task in data.tasks:
             if task.active:
-                # The app closed while it waited or ran: never restarted behind the user's back.
+                # The app closed while it waited or ran. ChatService decides whether it goes on.
                 task.stage, task.outcome, task.waiting_in, task.step = "stopped", "interrupted", None, None
                 task.finished = task.finished or _now()
+                self.interrupted.append(task)
         self.tasks = data.tasks
 
     def save(self) -> None:
