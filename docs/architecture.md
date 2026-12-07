@@ -74,7 +74,9 @@ can tell when a restart is due (`POST /api/runtime/restart`, refused while a tas
    wait as `queued` and join their chat only when they start. A running task's stage
    is `running`, `checking` (the app runs and debugs the work) or `waiting` (a request
    waits for the user; the queue waits too); it ends `done` (answered, asked, reported)
-   or `stopped`. The UI gets every change as a `tasks` event. A task also says which
+   or `stopped`. A stopped task, or one Meitapo's closing interrupted, can go on where
+   it stopped (`ChatService.resume`, decision 50); the queue starts only while the model
+   is ready (the runtime's `ready` event). The UI gets every change as a `tasks` event. A task also says which
    tool call runs now (`step`), how many it made, the stage it waits in (`waiting_in`)
    and whether the app checked the work (`checked`). The window (decision 46) lists a
    chat by its latest task (`frontend/src/lib/nav.svelte.ts`): waiting for the user,
