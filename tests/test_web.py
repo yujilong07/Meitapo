@@ -215,7 +215,7 @@ def test_the_model_searches_with_the_users_approval(home: Path, tmp_path: Path):
 
     chat, _ = run_task(home, tmp_path, "як працює asyncio.gather?", steps, internet=internet, decide="reject")
     refused = chat.messages[1].tool_calls[0]
-    assert (refused.status, refused.output) == ("rejected", "The user did not allow this search.")
+    assert refused.status == "rejected" and refused.output.startswith("The user did not allow this search.")
     assert len(sent) == 1  # nothing went out without approval
 
 

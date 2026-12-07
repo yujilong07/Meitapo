@@ -13,9 +13,13 @@ questions are answered in words, as the model would answer them on its own.
   (`agent/tools.py` `CONTROL_TOOLS`); a call to `answer` (no longer offered, still made
   by models) ends the task, its text being the answer.
 - **A tool call written as text** (Hermes `<tool_call>`, Gemma 4 `<|tool_call>call:…`,
-  bare JSON with a Meitapo tool's name; `_written_calls`) is made when it is the whole
+  bare JSON with a Meitapo tool's name, an HTML-like tag named after a Meitapo tool such
+  as `<List_dir>` outside code; `_written_calls`) is made when it is the whole
   step; in words it is cut, keeping the text an answer or question carried, and so is a
   tool result the model imagines after it.
+- **A call the user did not allow** returns `NOT_ALLOWED`: the fact, that asking again
+  will not change it, and the next step (answer from what is known, say what could not
+  be done). Without the next step a small model rambled instead of answering.
 - **No progress is detected by the app**: a repeated call (it only counts while no file
   changed) or `MAX_FAILURES` failures in a row. Then the model may
   only answer or ask (`STUCK`, `STUCK_REASONS`). The note repeats the last failure, so

@@ -57,6 +57,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes an empty `answer` call as its reply     asked once more in words
     writes a real tool call as text the server     the app makes the call
     did not parse
+    answers a plain question with a tag named      the tag is a call (its text the tool's one
+    after a tool ("<List_dir> /home/meilong        argument): made; in the last words cut, and
+    </List_dir>"; Qwen3 1.7B)                      asked once more in words; a tag shown as
+                                                   code stays
     writes hundreds of calls in one step (Qwen3    the stream stops past MAX_STEP_CALLS; the
     1.7B: read_file at line 1, 2, 3, ...)          calls before it run, the task goes on
     "fixes" a failing assert by changing the       refused (in the app's repair and in its own
@@ -603,6 +607,33 @@ def test_writes_a_real_tool_call_as_text(home: Path, tmp_path: Path):
     made = chat.messages[1].tool_calls[0]
     assert (made.name, made.status) == ("read_file", "done") and "buy milk" in made.output
     assert chat.messages[1].content == "" and chat.messages[-1].content == "Молоко."
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["<List_dir> ~/project </List_dir>", "<list_dir>{\"path\": \"~/project\"}</list_dir>", '<LIST-DIR path="~/project"/>'],
+)
+def test_answers_with_a_tag_named_after_a_tool(home: Path, tmp_path: Path, written: str):
+    """Seen with Qwen3 1.7B on "explain list vs tuple": its whole answer was
+    "<List_dir> /home/meilong </List_dir>", and it was shown as the answer."""
+    chat, _ = run_task(home, tmp_path, "Поясни, чим список відрізняється від кортежу.", [words(written), words("Список змінний.")])
+    made = chat.messages[1].tool_calls[0]
+    assert (made.name, made.status, json.loads(made.arguments)) == ("list_dir", "done", {"path": "~/project"})
+    assert chat.messages[1].content == "" and chat.messages[-1].content == "Список змінний."
+
+
+def test_ends_with_a_tag_named_after_a_tool(home: Path, tmp_path: Path):
+    """Only words were allowed: the tag is cut, and it is asked once more, in words."""
+    steps = [sse(call("answer", {})), words("<List_dir>"), words("Список змінний, кортеж ні.")]
+    chat, _ = run_task(home, tmp_path, "Поясни, чим список відрізняється від кортежу.", steps)
+    assert kinds(chat, "push") == ["words_only"]
+    assert chat.messages[-1].content == "Список змінний, кортеж ні."
+
+
+def test_a_tool_tag_shown_as_code_is_the_answer(home: Path, tmp_path: Path):
+    shown = "Інструмент `<list_dir>` показує вміст теки:\n```\n<list_dir>~/project</list_dir>\n```"
+    chat, _ = run_task(home, tmp_path, "як Meitapo дивиться в теки?", [words(shown)])
+    assert chat.messages[-1].content == shown and not chat.messages[-1].tool_calls
 
 
 def test_a_users_json_is_not_taken_for_a_call(home: Path, tmp_path: Path):

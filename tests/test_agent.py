@@ -406,7 +406,7 @@ def test_folder_access_once_or_always(home: Path, tmp_path: Path):
 
 def test_denied_access_tells_the_model(home: Path, tmp_path: Path):
     _, server, _ = run_agent(home, tmp_path, call("list_dir", {"path": "~/Documents"}), ["reject"])
-    assert server.requests[1]["messages"][-1]["content"] == "The user did not allow access to ~/Documents."
+    assert server.requests[1]["messages"][-1]["content"].startswith("The user did not allow access to ~/Documents.")
 
 
 def test_approved_commands_run_and_report(home: Path, tmp_path: Path):

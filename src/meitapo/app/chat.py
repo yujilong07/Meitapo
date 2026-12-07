@@ -254,6 +254,18 @@ NUDGE = (
 INTERRUPTED_RUNNING = (
     "Interrupted while it ran: Meitapo was closed. Its effects may be partial; check the state before going on."
 )
+# What the model reads when the user said no: the fact, and the move that is left (a small
+# model asked for the same again, or said in words that it would ask: Qwen3 1.7B).
+NOT_ALLOWED = (
+    "The user did not allow {what}. Asking again will not change that. Go on without it: answer "
+    "the request from what you know and the steps above, and say what you could not do."
+)
+
+
+def _not_allowed(what: str) -> str:
+    return NOT_ALLOWED.format(what=what)
+
+
 STOP_WAIT = 2.0  # seconds a stopped command gets to hand over its last output
 # A task goes on where it stopped (ChatService.resume): the note before its next step says
 # what happened, by what stopped it. Facts only: the calls above say what was done.
@@ -2440,7 +2452,7 @@ class ChatService:
         try:
             if await self._ask(chat, answer, call) == "reject":
                 call.command = call.command.model_copy(update={"status": "rejected"})
-                self._finish(chat, answer, call, "rejected", "The user did not allow the trial run.")
+                self._finish(chat, answer, call, "rejected", _not_allowed("the trial run"))
                 return None
             call.status = "running"
             call.command = call.command.model_copy(update={"status": "running"})
@@ -2558,7 +2570,7 @@ class ChatService:
             decision = await self._ask(chat, answer, call)
             if decision == "reject":
                 call.mcp = call.mcp.model_copy(update={"status": "rejected"})
-                return self._finish(chat, answer, call, "rejected", "The user did not allow this call.")
+                return self._finish(chat, answer, call, "rejected", _not_allowed("this call"))
             if decision == "rule":
                 self._keep_mcp_tool(tool.server, tool.name)
                 call.mcp = call.mcp.model_copy(update={"allowed": True})
@@ -2596,7 +2608,7 @@ class ChatService:
             decision = await self._ask(chat, answer, call)
             if decision == "reject":
                 call.access = call.access.model_copy(update={"status": "denied"})
-                return self._finish(chat, answer, call, "rejected", f"The user did not allow access to {call.access.folder}.")
+                return self._finish(chat, answer, call, "rejected", _not_allowed(f"access to {call.access.folder}"))
             self._granted.setdefault(chat.id, set()).add(folder)  # "always" covers this chat too
             if decision == "always" and result.access.allow_always:
                 self._trust(folder)
@@ -2664,7 +2676,7 @@ class ChatService:
                 decision = await self._ask(chat, answer, call)
                 if decision == "reject":
                     call.command = call.command.model_copy(update={"status": "rejected", "suggest": [], "scopes": []})
-                    return self._finish(chat, answer, call, "rejected", "The user did not allow this command.")
+                    return self._finish(chat, answer, call, "rejected", _not_allowed("this command"))
                 if decision == "rule" and offers:
                     self._keep_rules(offers)
                     call.command = call.command.model_copy(update={"rules": [rule.pattern for rule in offers]})
@@ -2710,7 +2722,7 @@ class ChatService:
             if await self._ask(chat, answer, call) == "reject":
                 call.web = call.web.model_copy(update={"status": "rejected"})
                 what = "search" if request.kind == "search" else "page"
-                return self._finish(chat, answer, call, "rejected", f"The user did not allow this {what}.")
+                return self._finish(chat, answer, call, "rejected", _not_allowed(f"this {what}"))
             call.status = "running"
             call.web = call.web.model_copy(update={"status": "running"})
             self._publish_message(chat, answer)
@@ -2795,6 +2807,18 @@ _TOOL_TEXT = re.compile(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|\Z)", re.DOTALL)
 _GEMMA_CALL = re.compile(r"<\|tool_call>\s*call:([\w-]+)\s*(.*?)\s*(?:<tool_call\|>|\Z)", re.DOTALL)
 _GEMMA_STRING = re.compile(r'<\|"\|>(.*?)<\|"\|>', re.DOTALL)
 _JSON_CALL_START = re.compile(r'\{\s*"name"\s*:')
+# A tag named after a tool, in any case: <list_dir>~/x</list_dir>, <List_dir> /home/u
+# </List_dir> (Qwen3 1.7B, as its whole answer), <read_file path="a.py"/>. Unclosed, it
+# takes the rest of its line. `answer` is left to _ANSWER_TAG (its text is the answer).
+_TAG_OPEN = re.compile(r"<([A-Za-z][\w-]*)((?:\s+[\w-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*(/?)>")
+_CODE = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`", re.DOTALL)  # a tag shown as code is no call
+_TAG_ATTRIBUTE = re.compile(r"([\w-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+# A tool's one required argument: the text inside its tag, when that is all there is.
+_LONE_ARGUMENT = {
+    spec["function"]["name"]: spec["function"]["parameters"]["required"][0]
+    for spec in STEP_SPECS
+    if len(spec["function"]["parameters"].get("required", [])) == 1
+}
 # Keys whose text is what a call written as text meant to say to the user.
 _SPOKEN_KEYS = ("text", "answer", "message", "content", "_content", "question")
 # The app's turn, written by the model as if it were the app (a tool result it imagines):
@@ -2849,6 +2873,10 @@ def _written_calls(text: str) -> list[tuple[int, int, str, dict]]:
     for match in _GEMMA_CALL.finditer(text):
         found.append((match.start(), match.end(), match.group(1), _gemma_arguments(match.group(2))))
     taken = [(a, b) for a, b, _, _ in found]
+    for start, end, name, arguments in _tag_calls(text):
+        if not any(a <= start < b for a, b in taken):
+            found.append((start, end, name, arguments))
+            taken.append((start, end))
     decoder = json.JSONDecoder()
     for match in _JSON_CALL_START.finditer(text):
         if any(a <= match.start() < b for a, b in taken):
@@ -2862,6 +2890,39 @@ def _written_calls(text: str) -> list[tuple[int, int, str, dict]]:
             found.append((match.start(), end, *call))
             taken.append((match.start(), end))
     return sorted(found)
+
+
+def _tag_calls(text: str) -> list[tuple[int, int, str, dict]]:
+    """Tool calls written as tags named after a tool (_TAG_OPEN): (start, end, name,
+    arguments). The arguments: the tag's attributes, a JSON object inside it, or the
+    text inside it as the tool's one required argument."""
+    found: list[tuple[int, int, str, dict]] = []
+    code = [m.span() for m in _CODE.finditer(text)]
+    position = 0
+    while (opening := _TAG_OPEN.search(text, position)) is not None:
+        position = opening.end()
+        name = opening.group(1).lower().replace("-", "_")
+        if name == "answer" or name not in _KNOWN_TOOLS or any(a <= opening.start() < b for a, b in code):
+            continue
+        arguments: dict = {m.group(1): m.group(2) if m.group(2) is not None else m.group(3) for m in _TAG_ATTRIBUTE.finditer(opening.group(2))}
+        end, body = opening.end(), ""
+        if not opening.group(3):  # not <name/>: what is inside, up to </name> or the line's end
+            closing = re.compile(rf"</{re.escape(opening.group(1))}\s*>", re.IGNORECASE).search(text, opening.end())
+            line_end = text.find("\n", opening.end())
+            stop = closing.start() if closing else (len(text) if line_end < 0 else line_end)
+            body, end = text[opening.end() : stop].strip(), closing.end() if closing else stop
+        if body:
+            try:
+                value = json.loads(body)
+            except ValueError:
+                value = None
+            if isinstance(value, dict):
+                arguments |= value.get("arguments", value) if isinstance(value.get("arguments"), dict) else value
+            elif name in _LONE_ARGUMENT:
+                arguments.setdefault(_LONE_ARGUMENT[name], body)
+        found.append((opening.start(), end, name, arguments))
+        position = end
+    return found
 
 
 def _json_call(value: str | object) -> tuple[str, dict] | None:

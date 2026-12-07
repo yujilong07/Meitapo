@@ -1041,3 +1041,17 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: a free percentage (four steps say the same and stay readable); lowering the
   priority for everyone (not asked for; costs some speed under load).
 
+
+## 52. A tag named after a tool is a call; a refusal says what to do next (2026-12-07)
+- Qwen3 1.7B answered a plain question with `<List_dir>` and nothing else; the app
+  showed the tag as the answer. An HTML-like tag whose name is a Meitapo tool (case and
+  `-`/`_` ignored; never `answer`), outside code spans and fences, now counts as a
+  written call (`_tag_calls`): its arguments come from a JSON body, from attributes, or,
+  for a tool with one required argument, from the body text. It is made when it is the
+  whole step, and cut from words like any other written call.
+- A call the user did not allow now returns one note (`NOT_ALLOWED`): the fact, that
+  asking again will not change it, and the next step (answer from what is known and say
+  what could not be done). With only "the user rejected this" the model, refused a
+  `list_dir`, wrote English text about what it would do next instead of answering.
+- Rejected: any unknown tag as a call (`<br>`, `<div>` in real answers); stripping the
+  tag only (the question stays unanswered and the user sees an empty reply).
