@@ -1527,7 +1527,8 @@ class ChatService:
                     self._mark_question(chat, answer, reply)
                     return
                 cut_off, cut_note = False, CUT_CALL
-                for call in answer.tool_calls:
+                # A copy: the app may add a step of its own among them (the task contract).
+                for call in list(answer.tool_calls):
                     if answer.kind == "cut" and answer.detail.get("reason") == "loop" and not _parses(call.arguments):
                         self._finish(chat, answer, call, "error", LOOP_CALL)
                         failures, last_failed, last_error = failures + 1, True, LOOP_CALL

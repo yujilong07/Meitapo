@@ -209,6 +209,8 @@ def test_the_review_judges_the_contract_items_and_adds_none(home: Path, tmp_path
     assert len(shown) == 1 and item in shown[0].output  # the user sees it, before the write
     calls = next(m for m in chat.messages if m.tool_calls).tool_calls
     assert [c.name for c in calls] == ["task_contract", "write_file"]
+    # Written once and said so: the step the app added does not make the write a repeat.
+    assert calls[1].status == "done" and calls[1].output.startswith("Created")
     review = next(r for r in model.requests if not r.get("stream") and "contract" in r["messages"][0]["content"])
     assert f"1. {item}" in review["messages"][1]["content"]
     assert "item" in review["response_format"]["json_schema"]["schema"]["properties"]["requirements"]["items"]["properties"]
