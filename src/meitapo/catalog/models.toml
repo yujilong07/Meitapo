@@ -17,10 +17,13 @@
 # is offered only when it is already installed.
 
 # --- Qwen3.5 (Apache-2.0): hybrid attention, one layer in four keeps a KV cache
+# Sampling: the authors publish it only in the model card (no generation_config.json);
+# its settings "for precise coding" are the ones agent work needs.
 [[models]]
 id = "qwen3.5-0.8b"
 name = "Qwen3.5 0.8B"
 gguf_repo = "unsloth/Qwen3.5-0.8B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["guard"]
 params_b = 0.8
@@ -36,6 +39,7 @@ file_size_gb = { Q4_K_M = 0.53, Q6_K = 0.64, Q8_0 = 0.81 }
 id = "qwen3.5-2b"
 name = "Qwen3.5 2B"
 gguf_repo = "unsloth/Qwen3.5-2B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["main", "guard"]
 params_b = 1.9
@@ -51,6 +55,7 @@ file_size_gb = { Q4_K_M = 1.28, Q6_K = 1.57, Q8_0 = 2.01 }
 id = "qwen3.5-4b"
 name = "Qwen3.5 4B"
 gguf_repo = "unsloth/Qwen3.5-4B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["main", "reviewer"]
 params_b = 4.2
@@ -66,6 +71,7 @@ file_size_gb = { Q4_K_M = 2.74, Q6_K = 3.53, Q8_0 = 4.48 }
 id = "qwen3.5-9b"
 name = "Qwen3.5 9B"
 gguf_repo = "unsloth/Qwen3.5-9B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["main", "reviewer"]
 params_b = 9.0
@@ -81,6 +87,7 @@ file_size_gb = { Q4_K_M = 5.68, Q6_K = 7.46, Q8_0 = 9.53 }
 id = "qwen3.5-27b"
 name = "Qwen3.5 27B"
 gguf_repo = "unsloth/Qwen3.5-27B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["main", "reviewer"]
 params_b = 26.9
@@ -96,6 +103,7 @@ file_size_gb = { Q4_K_M = 16.74, Q6_K = 22.45, Q8_0 = 28.6 }
 id = "qwen3.5-35b-a3b"
 name = "Qwen3.5 35B-A3B (MoE)"
 gguf_repo = "unsloth/Qwen3.5-35B-A3B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["main", "reviewer"]
 params_b = 34.7
@@ -112,6 +120,7 @@ file_size_gb = { Q4_K_M = 22.02, Q6_K = 28.85, Q8_0 = 36.9 }
 id = "qwen3.5-122b-a10b"
 name = "Qwen3.5 122B-A10B (MoE)"
 gguf_repo = "unsloth/Qwen3.5-122B-A10B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["main", "reviewer"]
 params_b = 122.1
@@ -128,6 +137,7 @@ file_size_gb = { Q4_K_M = 76.54, Q6_K = 101.01, Q8_0 = 129.87 }
 id = "qwen3.5-397b-a17b"
 name = "Qwen3.5 397B-A17B (MoE)"
 gguf_repo = "unsloth/Qwen3.5-397B-A17B-GGUF"
+sampling = { temperature = 0.6, top_p = 0.95, top_k = 20, min_p = 0.0 }
 family = "qwen"
 roles = ["main"]
 params_b = 396.3
