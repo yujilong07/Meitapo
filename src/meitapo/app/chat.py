@@ -247,6 +247,7 @@ NO_CHANGE_ASKED = (
     "decides."
 )
 WRITES = ("write_file", "edit_file")
+GUIDANCE_NOTE = "(Meitapo's working note, not part of the request; do not repeat it: {notes})"
 # A plan left with open steps by an earlier task: shown when the next request starts, so a
 # "continue" goes on from it instead of deciding the work again (DeskFlow went in circles).
 PLAN_CARRIED = (
@@ -543,7 +544,10 @@ def _user_entry(m: Message, language: str | None) -> dict:
     notes = [workflows.guidance(m.content)]
     if reminder:
         notes.append(reminder)
-    return {"role": "user", "content": f"{m.content}\n\n{' '.join(notes)}"}
+    # Marked as the app's: sent bare after the request, it read as the user's words, and
+    # models said it back as their answer ("I will work in change mode, following your
+    # algorithm": Gemma 4 12B and Qwen3 1.7B on ask-vague).
+    return {"role": "user", "content": f"{m.content}\n\n{GUIDANCE_NOTE.format(notes=' '.join(notes))}"}
 
 
 def _compact(
