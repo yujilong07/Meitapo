@@ -11,7 +11,7 @@ import re
 
 
 _WORDS = {
-    "review": re.compile(r"\b(review|reviewing|audit|critique)\b|рев(ью|із|ізія)|аудит|переглянь код", re.I),
+    "review": re.compile(r"\b(review|reviewing|audit|critique)\b|рев(['’ʼ]?ю|ью|із|ізія)|аудит|переглянь код", re.I),
     "debug": re.compile(
         r"\b(fix|debug|repair|bug|error|failing|failure|broken|doesn't work|does not work)\b"
         r"|виправ|налагод|помил|збій|не працює|зламал",
@@ -63,12 +63,15 @@ _GUIDANCE = {
 }
 
 
+def mode(request: str) -> str:
+    """The request's kind by its words, the most specific first: review, debug, change,
+    analyze, or answer."""
+    return next((m for m in ("review", "debug", "change", "analyze") if _WORDS[m].search(request)), "answer")
+
+
 def guidance(request: str) -> str:
     """Return one concise workflow note, prioritizing the most specific task intent."""
-    for mode in ("review", "debug", "change", "analyze"):
-        if _WORDS[mode].search(request):
-            return _localized(mode, request)
-    return _localized("answer", request)
+    return _localized(mode(request), request)
 
 
 def _localized(mode: str, request: str) -> str:

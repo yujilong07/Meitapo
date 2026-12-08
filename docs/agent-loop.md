@@ -138,6 +138,14 @@ the latest), the project's instructions, the changed files (whole when new, a di
 they existed, with what `codecheck` finds), the project's file list and the model's last
 words. Not the chat: nothing of the work's reasoning reaches the judgement.
 
+- **The contract decides what is required** (`agent/contract.py`, decision 57): when the
+  task's work starts (its first write; for app-made changes, before the review) one short
+  request reads from the request alone 1-6 conditions for done and whether any change is
+  asked. It shows as a step of the app's (`task_contract`). The review judges its items by
+  number and adds none; an item the requests do not ask is marked `not_asked` and does not
+  block. A write when both the request's words and its contract say it is a question is
+  refused with that fact (`NO_CHANGE_ASKED`). No usable contract: the review reads the
+  requirements from the requests, as before.
 - **The form, not a verdict**: requirements (done, partial, missing, wrong), each claim
   of the last words (confirmed, wrong, unconfirmed) and findings P0-P3 with file, line
   and fix. The app decides: an unmet requirement, a wrong claim or a P0-P2 finding blocks.

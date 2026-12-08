@@ -1195,3 +1195,28 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: a hand-written quality score per model (no measurement behind it); removing
   Qwen3 (users have it installed, and plans keep it).
 
+## 57. A task contract, read from the request before the work (2026-12-08)
+- The owner's pipeline (task → contract → research → plan → branch → work → self-review →
+  second reviewer → tests → human review) had a step Meitapo lacked: the contract. Without
+  it the reviewer read the requirements from the request after the work, next to the
+  model's last words. Qwen3.5 2B, asked what `greet("Оля")` returns, removed the "!" from
+  the function; its own review then required what its words claimed ("returns `;`"), and
+  the model broke the code to match.
+- The contract (`agent/contract.py`): one narrow request, from the request alone: whether
+  it asks for any change, and 1-6 conditions true when it is done. Made when the work
+  starts (the task's first write), not for every request: a plain answer costs nothing
+  more, which matters on a CPU where one request takes seconds. For changes the app made
+  (a build, a repair's fixes), it is made before the review. It shows as a step of the
+  app's, item by item.
+- The review judges its items by number (its schema has no free-text requirement), so a
+  requirement cannot come from the model's words. A small model's contract can be wrong
+  ("the code is not changed" for a repair): the reviewer marks such an item `not_asked`,
+  shown, not blocking.
+- A write is refused when the request is a question by both its words (`workflows.mode`)
+  and its contract: either alone is a small model's or a regex's reading, and a change the
+  user asked for must never be refused on one of them.
+- Not yet: the user editing the contract before the work (the pipeline's agreement step);
+  the board's feature carrying it.
+- Rejected: a contract for every request (seconds per plain answer on a CPU); the
+  supervisor's old free-text requirements next to the contract (the same invented ones).
+

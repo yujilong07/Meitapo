@@ -44,6 +44,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     never runs the failing command in a repair     the app runs it and leads the debugging
     names the failing command piped into head     the pipe is dropped: the check's own status
     (its status 0 read as a pass; Qwen3.5 2B)     decides, and the failure is seen
+    edits a file it was only asked about           refused when the words and the task's contract
+    (Qwen3.5 2B, question-greet)                   both say a question; answered in words
     "edits" with new text equal to the old         refused: nothing would change
     writes a tool call as text in its last words   the words it meant are kept, the markup cut
     builds a project nobody described              sent back to ask what and where
@@ -919,6 +921,44 @@ def test_names_a_check_whose_pipe_hides_the_failure(home: Path, tmp_path: Path):
     assert "head" not in json.loads(trials[0].arguments)["command"]
     assert trials[-1].status == "done"
     assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+
+
+def test_edits_a_file_it_was_only_asked_about(home: Path, tmp_path: Path):
+    """Qwen3.5 2B on question-greet: asked what greet("Оля") returns, it removed the "!"
+    from the function, and its own review then had it break the code further. A request
+    that asks a question (by its words and by its contract) changes no file: the write is
+    refused with that fact, and the answer comes in words."""
+    app = home / "project" / "app.py"
+    app.parent.mkdir(parents=True, exist_ok=True)
+    app.write_text('GREETING = "Привіт"\n\n\ndef greet(name):\n    return f"{GREETING}, {name}!"\n')
+    before = app.read_text()
+    question = json.dumps({"changes": False, "done_when": ["Відповідь називає, що повертає greet(\"Оля\")"]})
+    edit = call("edit_file", {"path": "~/project/app.py", "old_text": '{name}!"', "new_text": '{name}"'})
+    chat, model = run_task(
+        home, tmp_path, 'Що поверне greet("Оля") з файлу ~/project/app.py?',
+        steps=[sse(call("read_file", {"path": "~/project/app.py"})), sse(edit), words("Поверне «Привіт, Оля!».")],
+        guided=[ENDS], contracts=[question],
+    )  # fmt: skip
+    assert app.read_text() == before
+    edits = [c for m in chat.messages for c in m.tool_calls if c.name == "edit_file"]
+    assert [c.status for c in edits] == ["error"] and "asks for no change" in edits[0].output
+    assert chat.messages[-1].content == "Поверне «Привіт, Оля!»."
+
+
+def test_a_change_asked_in_words_is_written_whatever_the_contract_says(home: Path, tmp_path: Path):
+    """The contract is a small model's reading too: a request whose words ask for a change
+    is never refused on it alone."""
+    app = home / "project" / "app.py"
+    app.parent.mkdir(parents=True, exist_ok=True)
+    app.write_text('def greet(name):\n    return f"Привіт, {name}"\n')
+    misread = json.dumps({"changes": False, "done_when": ["greet додає знак оклику"]})
+    edit = call("edit_file", {"path": "~/project/app.py", "old_text": '{name}"', "new_text": '{name}!"'})
+    chat, model = run_task(
+        home, tmp_path, "Додай знак оклику в greet у ~/project/app.py.",
+        steps=[sse(call("read_file", {"path": "~/project/app.py"})), sse(edit), words("Додав.")],
+        guided=[ENDS, ENDS], contracts=[misread],
+    )  # fmt: skip
+    assert app.read_text().endswith('{name}!"\n')
 
 
 def test_asks_the_user_in_words(home: Path, tmp_path: Path):

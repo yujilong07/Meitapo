@@ -187,3 +187,34 @@ def test_a_finding_that_quotes_a_line_not_in_the_file_is_dismissed(
     )  # fmt: skip
     form = json.loads(next(m for m in chat.messages if m.kind == "supervisor").detail["review"])
     assert form["blocking"] is blocks and len(form["dismissed"]) == (0 if blocks else 1)
+
+
+def test_the_review_judges_the_contract_items_and_adds_none(home: Path, tmp_path: Path):
+    """Qwen3.5 2B reviewed its own model's work with a requirement taken from the model's
+    words ("the function returns `;`"), and the model broke the code to meet it. With a
+    contract the requirements are its items, by number: one past them is dropped."""
+    item = "admin.py рахує зайнятість із заброньованих і відкритих хвилин"
+    wrong = "код не змінюється"  # a small model's contract, for a request to write code
+    contract = json.dumps({"changes": True, "done_when": [item, wrong]}, ensure_ascii=False)
+    form = json.dumps({"requirements": [{"item": 1, "status": "done", "where": "admin.py:2"},
+                                        {"item": 2, "status": "not_asked", "where": ""},
+                                        {"item": 3, "status": "missing", "where": ""},
+                                        {"item": 1, "status": "wrong", "where": ""}],
+                       "claims": [], "findings": []})  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "Напиши admin.py зі статистикою зайнятості.", [write(REAL), words("Готово."), words("Готово.")],
+        guided=[NO_PLAN, ENDS, LIBRARY, ENDS, form], supervise=True, contracts=[contract],
+    )  # fmt: skip
+    shown = [c for m in chat.messages for c in m.tool_calls if c.name == "task_contract"]
+    assert len(shown) == 1 and item in shown[0].output  # the user sees it, before the write
+    calls = next(m for m in chat.messages if m.tool_calls).tool_calls
+    assert [c.name for c in calls] == ["task_contract", "write_file"]
+    review = next(r for r in model.requests if not r.get("stream") and "contract" in r["messages"][0]["content"])
+    assert f"1. {item}" in review["messages"][1]["content"]
+    assert "item" in review["response_format"]["json_schema"]["schema"]["properties"]["requirements"]["items"]["properties"]
+    verdict = json.loads(next(m for m in chat.messages if m.kind == "supervisor").detail["review"])
+    assert verdict["blocking"] is False
+    assert verdict["requirements"] == [  # the first verdict on an item counts; the third item does not exist
+        {"requirement": item, "status": "done", "where": "admin.py:2"},
+        {"requirement": wrong, "status": "not_asked", "where": ""},
+    ]

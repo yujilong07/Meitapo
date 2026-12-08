@@ -10,7 +10,7 @@
 
   let { message }: { message: Message } = $props();
 
-  type Requirement = { requirement: string; status: "done" | "partial" | "missing" | "wrong"; where: string };
+  type Requirement = { requirement: string; status: "done" | "partial" | "missing" | "wrong" | "not_asked"; where: string };
   type Claim = { claim: string; label: "confirmed" | "wrong" | "unconfirmed"; evidence: string };
   type Finding = { severity: "P0" | "P1" | "P2" | "P3"; file: string; line: number; problem: string; fix: string };
   type Form = { requirements: Requirement[]; claims: Claim[]; findings: Finding[]; unseen: string[]; blocking: boolean; by?: string };
@@ -27,10 +27,10 @@
   const by = $derived(message.detail?.reviewer || form?.by || "");
   const fellBack = $derived(message.detail?.reviewer_failed ?? "");
   const met = $derived(form?.requirements.filter((r) => r.status === "done").length ?? 0);
-  const tone = { done: "ok", partial: "part", missing: "no", wrong: "no", confirmed: "ok", unconfirmed: "", P0: "no", P1: "no", P2: "part", P3: "" } as const;
+  const tone = { done: "ok", partial: "part", missing: "no", wrong: "no", not_asked: "", confirmed: "ok", unconfirmed: "", P0: "no", P1: "no", P2: "part", P3: "" } as const;
   let open = $state(false);
   // a verdict that sends the work back shows everything that is wrong at once
-  const shownReqs = $derived(open ? (form?.requirements ?? []) : (form?.requirements.filter((r) => form?.blocking && r.status !== "done") ?? []));
+  const shownReqs = $derived(open ? (form?.requirements ?? []) : (form?.requirements.filter((r) => form?.blocking && r.status !== "done" && r.status !== "not_asked") ?? []));
   const shownClaims = $derived(open ? (form?.claims ?? []) : (form?.claims.filter((c) => form?.blocking && c.label === "wrong") ?? []));
   const shownFindings = $derived(open ? (form?.findings ?? []) : (form?.findings.filter((f) => form?.blocking && f.severity !== "P3") ?? []));
 </script>

@@ -25,6 +25,13 @@ refused. The app states what it read (each Python file parses, or where it does 
 a finding of kind "syntax" in a file the app parsed is dismissed: kept in the form, never
 sent to the model.
 
+With a task contract (agent/contract.py) the requirements are its items, written from the
+request before the work: the reviewer gives each item's number and status and adds none.
+An item the requests do not ask for ("the code is not changed" for a repair, from a small
+model's contract) is marked not_asked and does not block.
+Qwen3.5 2B, reviewing its own model's work, took a requirement from the model's words
+("the function returns `;`") and the model broke the code to meet it.
+
 So is a finding whose quoted line is not in the file. Qwen3 1.7B, reviewing a fix that
 had passed its check, reported the old line `sum(numbers) / (len(numbers) - 1)` as still
 there; the model "fixed" the working code after it and broke it. Each finding copies its
@@ -98,6 +105,33 @@ SCHEMA = {
     },
     "required": ["requirements", "claims", "findings"],
 }
+
+# With a contract: each requirement is one of its items, by number (the app keeps the text).
+CONTRACT_SCHEMA = {
+    **SCHEMA,
+    "properties": {
+        **SCHEMA["properties"],
+        "requirements": {
+            "type": "array",
+            "maxItems": 24,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "integer", "minimum": 1},
+                    "status": {"type": "string", "enum": ["done", "partial", "missing", "wrong", "not_asked"]},
+                    "where": {"type": "string"},
+                },
+                "required": ["item", "status", "where"],
+            },
+        },
+    },
+}
+CONTRACT_RULE = (
+    "\nThe task has a contract: numbered items, written from the request before the work. requirements: "
+    "one entry per contract item, in order: item is its number; add no requirement of your own, and take "
+    "none from the assistant's words. status not_asked: the item is not what the requests ask (the contract "
+    "got it wrong); it is then not checked."
+)
 
 SYSTEM = (
     "You review another assistant's work on a software task. You see the user's requests, the project's "
@@ -198,13 +232,17 @@ def budget(context: int) -> int:
 
 def prompt(
     requests: list[str], rules: str, changed: list[Changed], listing: list[str], words: str, top: Path, limit: int,
-    plan: str = "",
+    plan: str = "", contract: tuple[str, ...] = (),
 ) -> tuple[str, list[str]]:
     """The reviewer's user message, within `limit` characters, and the changed files that
     did not fit (named, never silently left out). `plan`: the assistant's checklist as it
     left it (agent/plan.py): each step it marked done is one more claim to check."""
     head = ["Requests, oldest first:"]
     head += [f"--- request {n}\n{text.strip()}" for n, text in enumerate(requests, 1)]
+    if contract:
+        head.append("The task's contract (what must be true when it is done):\n" + "\n".join(
+            f"{n}. {item}" for n, item in enumerate(contract, 1)
+        ))  # fmt: skip
     if rules:
         head.append(f"Project instructions:\n{rules}")
     if listing:
@@ -256,15 +294,17 @@ def parses(path: Path) -> bool:
 
 async def review(
     client: httpx.AsyncClient, base_url: str, message: str, unseen: list[str], language: str | None,
-    parsed: frozenset[str] = frozenset(), texts: dict[str, str] | None = None,
+    parsed: frozenset[str] = frozenset(), texts: dict[str, str] | None = None, contract: tuple[str, ...] = (),
 ) -> Review:
     """One review. Raises structured.StructuredError when no usable form came back.
     `parsed`: changed files (as shown) the app parsed without a syntax error; `texts`:
-    the changed files as they are now (as shown -> content), for the quoted lines."""
-    system = SYSTEM + (f"\nWrite requirement, evidence, problem and fix in {language}." if language else "")
+    the changed files as they are now (as shown -> content), for the quoted lines;
+    `contract`: the task's contract items, the only requirements there are."""
+    system = SYSTEM + (CONTRACT_RULE if contract else "")
+    system += f"\nWrite requirement, evidence, problem and fix in {language}." if language else ""
     text = await structured.ask_json(
         client, base_url, [{"role": "system", "content": system}, {"role": "user", "content": message}],
-        ANSWER_TOKENS, SCHEMA, temperature=0.1,
+        ANSWER_TOKENS, CONTRACT_SCHEMA if contract else SCHEMA, temperature=0.1,
     )  # fmt: skip
     try:
         data = json.loads(text)
@@ -273,7 +313,10 @@ async def review(
     if not isinstance(data, dict):
         raise structured.StructuredError("the review was not a form")
     found = Review(
-        requirements=_items(data.get("requirements"), ("requirement", "status", "where")),
+        requirements=(
+            _contract_items(data.get("requirements"), contract) if contract
+            else _items(data.get("requirements"), ("requirement", "status", "where"))
+        ),
         claims=_items(data.get("claims"), ("claim", "label", "evidence")),
         findings=_items(data.get("findings"), ("severity", "file", "line", "problem", "fix", "kind", "code")),
         unseen=unseen,
@@ -284,6 +327,20 @@ async def review(
     ]  # fmt: skip
     found.findings = [f for f in found.findings if f not in found.dismissed]
     return found
+
+
+def _contract_items(value: object, contract: tuple[str, ...]) -> list[dict]:
+    """The reviewer's verdict on each contract item, with the item's own text. An item it
+    gave no verdict on is not judged (not blocking); a number past the contract is dropped."""
+    judged: dict[int, dict] = {}
+    for entry in _items(value, ("item", "status", "where")):
+        try:
+            n = int(entry.get("item"))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= n <= len(contract) and n not in judged:
+            judged[n] = {"requirement": contract[n - 1], "status": entry.get("status"), "where": entry.get("where", "")}
+    return [judged[n] for n in sorted(judged)]
 
 
 def _misquoted(finding: dict, texts: dict[str, str]) -> bool:

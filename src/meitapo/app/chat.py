@@ -42,6 +42,7 @@ from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, mcp, permissions
+from meitapo.agent import contract as taskcontract
 from meitapo.agent import plan as taskplan
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
@@ -238,6 +239,14 @@ UNREAD = (
     "is needed (edit_file for a part), keeping the names other files use."
 )
 OUTLINE_CHARS = 4000  # of the project's map shown at a task's start
+# A write when the request only asks a question: both its words and its contract say no
+# change was asked (Qwen3.5 2B, asked what greet("Оля") returns, edited the function).
+NO_CHANGE_ASKED = (
+    "Not written: the request asks a question and asks for no change to {path} (the task's contract above). "
+    "Answer it in words from what the files show. If a change would help, say which and offer it; the user "
+    "decides."
+)
+WRITES = ("write_file", "edit_file")
 # A plan left with open steps by an earlier task: shown when the next request starts, so a
 # "continue" goes on from it instead of deciding the work again (DeskFlow went in circles).
 PLAN_CARRIED = (
@@ -727,6 +736,8 @@ class ChatService:
         # or written in this task, since its last checkpoint (see UNREAD).
         self._seen: dict[str, dict[Path, str]] = {}
         self._starts: dict[str, Path] = {}  # chat id -> where its task's relative paths start (Policy.start)
+        # chat id -> its task's contract (agent/contract.py); None: asked, and none came back
+        self._contracts: dict[str, taskcontract.Contract | None] = {}
         self._supervise_on = supervise  # review the work of tasks that change code (agent/supervisor.py)
         # A stronger model for that review, started for it (app/reviewer.py); None or a
         # session that gives None: the main model reviews with a fresh context.
@@ -1262,6 +1273,7 @@ class ChatService:
             self._starts[chat.id] = folder  # relative paths start in the folder the request is about
         if not resumed:
             self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
+            self._contracts.pop(chat.id, None)  # a new request: a new contract when its work starts
         # A resumed one keeps what it read before the stop in this session (each is checked
         # against the file as it is now); after Meitapo closed it reads again.
         self._seen.setdefault(chat.id, {})
@@ -1552,6 +1564,13 @@ class ChatService:
                         self._finish(chat, answer, call, "error", CHECK_EDIT.format(line=line))
                         failures, last_failed, last_error = failures + 1, True, CHECK_EDIT.format(line=line)
                         continue
+                    if call.name in WRITES:
+                        terms = await self._contract(chat, answer, request, before=call)
+                        if terms is not None and not terms.changes and workflows.mode(request) in ("answer", "analyze", "review"):
+                            said = NO_CHANGE_ASKED.format(path=self._shown_path(chat, call))
+                            self._finish(chat, answer, call, "error", said)
+                            failures, last_failed, last_error = failures + 1, True, said
+                            continue
                     unread = self._unread(chat, call)
                     if unread is not None:
                         self._finish(chat, answer, call, "error", unread)
@@ -1826,6 +1845,56 @@ class ChatService:
         self._finish(chat, answer, call, "done", _clip(text, OUTLINE_CHARS))
         return True
 
+    async def _contract(
+        self, chat: Chat, answer: Message, request: str, before: ToolCall | None = None, show: bool = True
+    ) -> taskcontract.Contract | None:
+        """The task's contract, made once when its work starts (agent/contract.py) and shown
+        as a step of the app's, before `before` (the call that starts the work). Made for the
+        review when the app made the changes (`show` False: the review shows it, item by
+        item). None when the model gave no usable one: the work goes on as before."""
+        if chat.id in self._contracts:
+            return self._contracts[chat.id]
+        earlier = self._contract_shown(chat)
+        if earlier is not None:  # a resumed task made it before the stop
+            self._contracts[chat.id] = earlier
+            return earlier
+        base_url = self._base_url()
+        if base_url is None:
+            return None
+        async with self._client_factory() as client:
+            try:
+                terms: taskcontract.Contract | None = await taskcontract.derive(client, base_url, request)
+            except (structured.StructuredError, httpx.HTTPError):
+                terms = None
+        self._contracts[chat.id] = terms
+        if terms is not None and show:
+            call = ToolCall(id=_id(), name=taskcontract.TOOL, arguments="{}", app=True, detail=terms.detail())
+            at = answer.tool_calls.index(before) if before in answer.tool_calls else len(answer.tool_calls)
+            answer.tool_calls.insert(at, call)
+            self._finish(chat, answer, call, "done", terms.text())
+        return terms
+
+    @staticmethod
+    def _contract_shown(chat: Chat) -> taskcontract.Contract | None:
+        """The contract the current task showed (since its request), if any."""
+        for message in reversed(chat.messages):
+            if message.role == "user":
+                return None
+            for call in message.tool_calls:
+                if call.name == taskcontract.TOOL and call.status == "done":
+                    return taskcontract.Contract.from_detail(call.detail)
+        return None
+
+    def _shown_path(self, chat: Chat, call: ToolCall) -> str:
+        """The path a call names, as the user sees it."""
+        try:
+            named = str(json.loads(call.arguments or "{}").get("path") or "")
+        except (ValueError, AttributeError):
+            return "the file"
+        located = self._located(chat, named)
+        policy = self._policy_for(chat.id)
+        return policy.show(located) if located is not None and policy is not None else (named or "the file")
+
     def _unread(self, chat: Chat, call: ToolCall) -> str | None:
         """Why a write of the model's may not overwrite a file (see UNREAD), or None."""
         policy = self._policy_for(chat.id)
@@ -1980,9 +2049,11 @@ class ChatService:
         asked = [m.content for m in chat.messages if m.role == "user" and m.content.strip()]
         requests = asked[:1] + asked[1:][-(REVIEW_REQUESTS - 1) :] if len(asked) > REVIEW_REQUESTS else asked
         plan = taskplan.latest(self._current(chat))
+        terms = await self._contract(chat, answer, asked[-1] if asked else "", show=False)
+        items = terms.done_when if terms is not None else ()
         message, unseen = supervisor.prompt(
             requests, self._rules.get(chat.id, ""), changed, _listing(root) if root else [], answer.content, top,
-            supervisor.budget(self._context()), plan=taskplan.render(plan) if plan else "",
+            supervisor.budget(self._context()), plan=taskplan.render(plan) if plan else "", contract=items,
         )  # fmt: skip
         before = self._stage(chat, "reviewing")
         by: dict[str, str] = {}  # who reviewed, for the note: a stronger model, or none said
@@ -2000,13 +2071,15 @@ class ChatService:
                         message, unseen = supervisor.prompt(
                             requests, self._rules.get(chat.id, ""), changed, _listing(root) if root else [],
                             answer.content, top, supervisor.budget(helper.context),
-                            plan=taskplan.render(plan) if plan else "",
+                            plan=taskplan.render(plan) if plan else "", contract=items,
                         )  # fmt: skip
                 url = helper.base_url if helper is not None else base_url
                 async with self._client_factory() as client:
                     parsed = frozenset(c.shown for c in changed if supervisor.parses(c.path))
                     texts = {c.shown: text for c in changed if (text := _read_text(c.path)) is not None}
-                    found = await supervisor.review(client, url, message, unseen, self._language, parsed, texts)
+                    found = await supervisor.review(
+                        client, url, message, unseen, self._language, parsed, texts, contract=items
+                    )
             finally:
                 await asyncio.to_thread(session.__exit__, None, None, None)
             task = self._running

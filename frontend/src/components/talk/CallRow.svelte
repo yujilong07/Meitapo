@@ -3,6 +3,7 @@
      with the change or the command in full and the buttons; afterwards it is the record. -->
 <script lang="ts">
   import Check from "@lucide/svelte/icons/check";
+  import ClipboardCheck from "@lucide/svelte/icons/clipboard-check";
   import FilePen from "@lucide/svelte/icons/file-pen";
   import FilePlus from "@lucide/svelte/icons/file-plus";
   import FileSearch from "@lucide/svelte/icons/file-search";
@@ -43,6 +44,7 @@
     web_search: Globe,
     read_page: Link,
     update_plan: ListChecks,
+    task_contract: ClipboardCheck,
   };
 
   // A tool of an MCP server the user added (agent/mcp.py): mcp__SERVER__TOOL.
@@ -100,6 +102,17 @@
     s == null ? "" : tf("act.seconds", { s: s.toLocaleString(lang, { maximumFractionDigits: 1 }) });
 
   const counts = $derived(call.counts ?? {});
+
+  // The task's contract (agent/contract.py): its items, and whether a change was asked.
+  const contract = $derived.by((): string[] | null => {
+    if (call.name !== "task_contract" || call.status !== "done") return null;
+    try {
+      const items = JSON.parse(call.detail?.done_when ?? "[]");
+      return Array.isArray(items) ? items.map(String) : [];
+    } catch {
+      return [];
+    }
+  });
   const result = $derived.by((): string => {
     if (asksAccess) return "";
     if (denied) return t("act.no.you");
@@ -123,6 +136,7 @@
     if (call.name === "search_files" && counts.found != null)
       return counts.found ? `${tn("act.matches", counts.found)}${counts.more ? "+" : ""} ${tn("act.in_files", counts.files ?? 1)}` : t("act.nothing");
     if (mcp) return t("act.mcp.result");
+    if (contract) return call.detail?.changes === "no" ? t("act.contract.question") : tn("act.contract.items", contract.length);
     return "";
   });
 
@@ -147,13 +161,13 @@
     if (call.name === "read_file") return { text: lines.slice(1).filter((l) => !l.startsWith("[more: ")).join("\n") };
     if (call.name === "list_dir") return { text: lines.slice(1).join("\n") };
     if ((call.name === "find_files" || call.name === "search_files") && !counts.found) return null;
-    if (call.name === "update_plan") return null;
+    if (call.name === "update_plan" || contract) return null;
     return { text: call.output };
   });
 
   // Anything under the line: output, arguments, or who allowed it (the brief view folds it).
   const more = $derived(
-    awaiting || !!output || !!call.command || !!call.access || !!call.approved || !!call.mcp?.allowed || (mcp && Object.keys(args).length > 0),
+    awaiting || !!output || !!contract?.length || !!call.command || !!call.access || !!call.approved || !!call.mcp?.allowed || (mcp && Object.keys(args).length > 0),
   );
   const mcpArgs = $derived(mcp && Object.keys(args).length ? JSON.stringify(args, null, 2) : "");
   const suggest = $derived(call.command?.suggest ?? []);
@@ -209,6 +223,9 @@
     <div class="atext">{t("act.access.why")}</div>
   {:else if awaiting && call.command}
     <pre class="cmd"><span>{call.command.cwd} $</span> {call.command.command}</pre>
+  {/if}
+  {#if contract?.length}
+    <ol class="contract">{#each contract as item, i (`${i}`)}<li>{item}</li>{/each}</ol>
   {/if}
   {#if mcpArgs}<Out text={mcpArgs} open={awaiting} />{/if}
   {#if output}<Out text={output.text} kind={output.kind} end={output.end} open={awaiting} />{/if}
@@ -302,6 +319,17 @@
     border-radius: 4px;
     background: var(--fill);
     font: 12px var(--mono);
+    color: var(--label);
+  }
+
+  .contract {
+    margin: 6px 0 0;
+    padding: 8px 11px 8px 30px;
+    border-radius: 8px;
+    background: var(--card);
+    border: 1px solid var(--separator);
+    font-size: 13px;
+    line-height: 1.55;
     color: var(--label);
   }
 

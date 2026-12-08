@@ -337,7 +337,10 @@ class Scripted:
         self.requests: list[dict] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(json.loads(request.content))
+        body = json.loads(request.content)
+        if not body.get("stream"):  # a narrow question (the task contract): none given
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+        self.requests.append(body)
         return httpx.Response(200, content=self.replies.pop(0))
 
 
