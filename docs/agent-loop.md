@@ -217,6 +217,15 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   assignment before the command, or a word naming a secret or Meitapo's data are always
   shown to the user. "Always allow" on a command card keeps the rules shown on the card,
   for the chat's project (else the folder it ran in). Only the user makes rules.
+- **Hooks** (`agent/hooks.py`, decision 60) are the user's commands at points of the
+  work, each for one folder: `after_write` (a file pattern; `{file}` is the file, quoted),
+  `before_command` (a command pattern, matched as a deny rule matches; only the model's
+  own commands) and `task_end` (when the model finishes a task that changed code files,
+  before the supervisor, or when an app-led build passes its check). They run without asking (the user wrote them), each as an app
+  step named `hook` with its output live, and stop with the task. What they print goes
+  to the model as facts: after a write in the hook's result (the file stays written);
+  before a command as the refusal (`HOOK_REFUSED`); at the end as a `hook` note that
+  sends the task back, at most `MAX_END_ROUNDS` times, then `stuck: hook_failed`.
 - **What the window sees of a call** (decision 46): who allowed it (`ToolCall.approved`,
   or the rule in `CommandView.rules`), what a read or search found as numbers
   (`ToolResult.counts`), how long a command ran, and a running command's output as it

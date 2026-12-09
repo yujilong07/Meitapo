@@ -126,6 +126,14 @@ export interface CommandView {
   seconds: number | null; // how long it ran
 }
 
+/** A command the user set to run at a point of the model's work (agent/hooks.py). */
+export interface Hook {
+  event: "after_write" | "before_command" | "task_end";
+  command: string; // {file}: the file written (after_write)
+  folder: string; // where it counts and runs
+  match: string; // after_write: a file pattern; before_command: a command pattern
+}
+
 export interface CommandRule {
   pattern: string;
   effect: "allow" | "deny";
@@ -284,6 +292,7 @@ export interface Settings {
   instructions: string; // the user's own instructions, in every chat
   workspaces: Workspace[];
   command_rules: CommandRule[];
+  hooks: Hook[];
   mcp_servers: McpServerView[];
   speed: Speed;
   share: Share; // percent of the machine models may use

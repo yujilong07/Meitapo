@@ -76,6 +76,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         policy=_policy,
         trust=lambda folder: _trust(bus, folder),
         command_rules=lambda: load_settings().command_rules,
+        hooks=lambda: load_settings().hooks,
         keep_rules=lambda rules: _keep_rules(bus, rules),
         mcp_hub=hub,
         keep_mcp_tool=lambda server, tool: _keep_mcp_tool(bus, hub, server, tool),

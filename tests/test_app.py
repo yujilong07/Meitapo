@@ -1111,6 +1111,45 @@ def test_command_rules_are_checked_and_kept_one_at_a_time(tmp_path: Path):
     assert [r.pattern for r in load_settings(ctx.settings_path).command_rules] == ["pytest *", "ls *"]
 
 
+def test_hooks_are_checked_and_kept_one_at_a_time(tmp_path: Path):
+    """The user's hooks (agent/hooks.py): made only here, checked, one at a time on the
+    hooks as saved; one the app cannot use is refused with a code, never kept."""
+    from meitapo.settings import load_settings
+
+    app, ctx = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    with TestClient(app, base_url=ORIGIN) as client:
+        def add(hook: dict):
+            return client.post("/api/hooks", headers=headers, json=hook)
+
+        lint = {"event": "after_write", "command": " ruff check {file} ", "match": "*.py", "folder": str(folder)}
+        kept = add(lint)
+        assert kept.status_code == 200
+        assert kept.json()["hooks"] == [
+            {"event": "after_write", "command": "ruff check {file}", "match": "*.py", "folder": str(folder.resolve())}
+        ]
+        assert add(lint).json()["hooks"] == kept.json()["hooks"]  # the same one again: kept once
+        assert add({"event": "task_end", "command": "npm test", "folder": str(folder)}).status_code == 200
+        for hook, code in [
+            ({"event": "task_end", "command": "lint {file}", "folder": str(folder)}, "hook.file_needs_write"),
+            ({"event": "before_command", "command": "pytest", "match": "a; b", "folder": str(folder)}, "hook.bad_pattern"),
+            ({"event": "after_write", "command": "x", "folder": str(folder)}, "hook.needs_match"),
+            ({"event": "task_end", "command": "x", "folder": "relative/x"}, "folder.not_folder"),
+            ({"event": "task_end", "command": "x", "folder": str(folder / "missing")}, "folder.not_folder"),
+        ]:
+            refused = add(hook)
+            assert (refused.status_code, refused.json()["code"]) == (400, code), hook
+        assert add({"event": "on_push", "command": "x", "folder": str(folder)}).status_code == 422
+        assert add({"event": "task_end", "command": "x", "folder": str(folder), "evnt": "x"}).status_code == 422
+        folder.rmdir()  # a kept hook's folder removed: it can still be removed
+        gone = {**lint, "command": "ruff check {file}", "folder": str(folder.resolve())}
+        assert client.post("/api/hooks/remove", headers=headers, json=gone).status_code == 200
+        assert client.post("/api/hooks", json=lint).status_code in (401, 403)  # the session token
+    assert [h.command for h in load_settings(ctx.settings_path).hooks] == ["npm test"]
+
+
 def test_a_rule_this_version_cannot_read_does_not_reset_the_settings(tmp_path: Path):
     """load_settings falls back to the defaults on any error: one rule from a newer version
     (or a typo) took the deny rules, the folders and the key with it."""

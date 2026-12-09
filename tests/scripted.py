@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 
 from meitapo.agent.changes import ChangeLog
+from meitapo.agent.hooks import Hook
 from meitapo.agent.mcp import McpHub
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
@@ -89,6 +90,7 @@ def run_task(
     instructions: str = "", context: int = 0, supervise: bool = False, rules: list[CommandRule] | None = None,
     mcp_hub: McpHub | None = None, kept_tools: list[tuple[str, str]] | None = None,
     reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None, contracts: Iterable[str] = (),
+    hooks: Iterable[Hook] = (),
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
     `chat`: makes the chat to send in (a project's), else a new chat of its own;
@@ -97,7 +99,7 @@ def run_task(
     `rules`: the user's command rules (rules kept from a command card are added to it);
     `mcp_hub`: MCP servers (agent/mcp.py), `kept_tools`: tools the user allows "always" from a card;
     `reviewer`: a stronger model's review session (app/reviewer.py); `contracts`: the
-    task contracts the model gives (JSON), in order."""
+    task contracts the model gives (JSON), in order; `hooks`: the user's (agent/hooks.py)."""
     model = Model(steps, guided, contracts)
     rules = rules if rules is not None else []
     policy = Policy(
@@ -114,7 +116,7 @@ def run_task(
         about=lambda: about, user_instructions=lambda: instructions, context=lambda: context,
         supervise=supervise, command_rules=lambda: rules, keep_rules=rules.extend, mcp_hub=mcp_hub,
         keep_mcp_tool=lambda server, tool: (kept_tools if kept_tools is not None else []).append((server, tool)),
-        reviewer=reviewer,
+        reviewer=reviewer, hooks=lambda: tuple(hooks),
     )  # fmt: skip
 
     async def scenario() -> Chat:

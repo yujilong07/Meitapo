@@ -2,7 +2,7 @@
 
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Feature, Listing, McpStatus, Offer, Project, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, Listing, McpStatus, Offer, Project, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -269,6 +269,16 @@ export async function setWorkspaces(workspaces: Workspace[]): Promise<void> {
 /** One rule at a time, on the rules as saved: a rule kept from a command card meanwhile stays. */
 export async function addCommandRule(rule: CommandRule): Promise<void> {
   app.settings = await post<Settings>("/command-rules", rule);
+}
+
+// -- hooks (only the user makes them) ------------------------------------------------
+
+export async function addHook(hook: Hook): Promise<void> {
+  app.settings = await post<Settings>("/hooks", hook);
+}
+
+export async function removeHook(hook: Hook): Promise<void> {
+  app.settings = await post<Settings>("/hooks/remove", hook);
 }
 
 // -- MCP servers (only the user adds them) -------------------------------------------

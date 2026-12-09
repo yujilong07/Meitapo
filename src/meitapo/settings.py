@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from meitapo.agent.hooks import Hook
 from meitapo.agent.mcp import McpServer
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
@@ -61,6 +62,7 @@ class Settings(BaseModel):
     workspaces: tuple[Workspace, ...] = ()  # folders shared with the model
     command_rules: tuple[CommandRule, ...] = ()  # commands run without asking, or never (agent/permissions.py)
     mcp_servers: tuple[McpServer, ...] = ()  # MCP servers the user added (agent/mcp.py)
+    hooks: tuple[Hook, ...] = ()  # the user's checks at points of the model's work (agent/hooks.py)
     search_key: str = ""  # a Brave Search API key; empty: search without an account
     instructions: str = ""  # the user's own instructions to the model, in every chat (agent/instructions.py)
     appearance: Appearance = Appearance()
@@ -82,6 +84,21 @@ class Settings(BaseModel):
                 if isinstance(item, dict) and isinstance(item.get("pattern"), str):
                     folder = item.get("folder")
                     kept.append(CommandRule(pattern=item["pattern"], effect="deny", folder=folder if isinstance(folder, str) else ""))
+        return kept
+
+    @field_validator("hooks", mode="before")
+    @classmethod
+    def _hooks_one_by_one(cls, value: object) -> object:
+        """Each hook read on its own: one this version cannot read is dropped (a hook it does
+        not understand never runs), and never resets the other settings."""
+        if not isinstance(value, (list, tuple)):
+            return ()
+        kept = []
+        for item in value:
+            try:
+                kept.append(Hook.model_validate(item))
+            except ValidationError:
+                continue
         return kept
 
     @field_validator("share", mode="before")

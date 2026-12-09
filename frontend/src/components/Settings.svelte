@@ -30,18 +30,20 @@
     setInstructions,
     setSearchKey,
     addCommandRule,
+    addHook,
     addMcpServer,
     forgetMcpTool,
     removeMcpServer,
     restartMcpServer,
     setMcpEnabled,
     removeCommandRule,
+    removeHook,
     setShare,
     setSpeed,
     setThinking,
     setWorkspaces,
   } from "../lib/store.svelte";
-  import type { CommandRule, Share, Speed, Workspace } from "../lib/types";
+  import type { CommandRule, Hook, Share, Speed, Workspace } from "../lib/types";
   import Segmented from "./ui/Segmented.svelte";
   import Switch from "./ui/Switch.svelte";
 
@@ -54,6 +56,7 @@
   const busy = $derived(app.tasks.some((task) => !["done", "stopped"].includes(task.stage)));
   const folders = $derived(settings?.workspaces ?? []);
   const commandRules = $derived(settings?.command_rules ?? []);
+  const hooks = $derived(settings?.hooks ?? []);
   // The servers as the settings keep them, with how each runs now (app.mcp, from the core).
   const servers = $derived(
     (settings?.mcp_servers ?? []).map((server) => ({
@@ -104,7 +107,7 @@
         },
       ],
     },
-    { id: "access", icon: Shield, color: "#30b158", groups: [{ id: "folders" }, { id: "commands" }] },
+    { id: "access", icon: Shield, color: "#30b158", groups: [{ id: "folders" }, { id: "commands" }, { id: "hooks" }] },
     { id: "integrations", icon: Plug, color: "#5e5ce6", groups: [{ id: "search" }, { id: "mcp" }] },
     { id: "instructions", icon: FileText, color: "#f29a12", groups: [{ id: "instructions" }] },
     {
@@ -215,6 +218,33 @@
     event.preventDefault();
     const pattern = newRule.trim();
     if (pattern) run(() => addCommandRule({ pattern, effect: newEffect, folder: "" }).then(() => (newRule = "")));
+  }
+
+  // -- hooks (agent/hooks.py): the core checks each one ----------------------------------
+
+  const EVENTS = ["after_write", "before_command", "task_end"] as const;
+  let hookEvent = $state<Hook["event"]>("after_write");
+  let hookMatch = $state("");
+  let hookCommand = $state("");
+  let hookFolder = $state("");
+  const hookReady = $derived(
+    !!hookCommand.trim() && !!hookFolder.trim() && (hookEvent === "task_end" || !!hookMatch.trim()),
+  );
+  const pickHookFolder = () =>
+    run(async () => {
+      const path = await pickFolder(hookFolder);
+      if (path) hookFolder = path;
+    });
+  function addNewHook(event: SubmitEvent) {
+    event.preventDefault();
+    if (!hookReady) return;
+    const hook: Hook = {
+      event: hookEvent,
+      command: hookCommand.trim(),
+      folder: hookFolder.trim(),
+      match: hookEvent === "task_end" ? "" : hookMatch.trim(),
+    };
+    run(() => addHook(hook).then(() => (hookMatch = hookCommand = "")));
   }
 
   // -- MCP servers ----------------------------------------------------------------------
@@ -420,6 +450,42 @@
           label={(v) => (v === "allow" ? t("rules.allow") : t("rules.deny"))} onpick={(v) => (newEffect = v)} />
         <input class="inp mono" placeholder={t("rules.placeholder")} spellcheck="false" maxlength="300" bind:value={newRule} />
         <button class="btn small" type="submit" disabled={!newRule.trim()}>{t("rules.add")}</button>
+      </form>
+    </div>
+  {:else if group.id === "hooks"}
+    <div class="rows">
+      {#each hooks as hook (`${hook.event}\n${hook.folder}\n${hook.match}\n${hook.command}`)}
+        <div class="lrow hookrow">
+          <span class="tag">{tx(`hooks.event.${hook.event}`)}</span>
+          {#if hook.match}<code class="match">{hook.match}</code><span class="faint">→</span>{/if}
+          <code class="grow">{hook.command}</code>
+          <span class="where" title={hook.folder}><span dir="ltr">{hook.folder}</span></span>
+          <button class="icon-btn" title={t("hooks.remove")} aria-label={t("hooks.remove")}
+            onclick={() => run(() => removeHook(hook))}><X size={14} /></button>
+        </div>
+      {:else}
+        <p class="none">{t("hooks.empty")}</p>
+      {/each}
+      <form class="hookform" onsubmit={addNewHook}>
+        <Segmented options={EVENTS} value={hookEvent} name={t("hooks.when")}
+          label={(v) => tx(`hooks.event.${v}`)} onpick={(v) => (hookEvent = v)} />
+        <div class="addrow">
+          {#if hookEvent !== "task_end"}
+            <input class="inp mono match" aria-label={tx(`hooks.match.${hookEvent}`)}
+              placeholder={tx(`hooks.match.${hookEvent}.placeholder`)} spellcheck="false" maxlength="200" bind:value={hookMatch} />
+          {/if}
+          <input class="inp mono grow" aria-label={t("hooks.command")}
+            placeholder={tx(`hooks.command.${hookEvent}.placeholder`)} spellcheck="false" maxlength="1000" bind:value={hookCommand} />
+        </div>
+        <div class="addrow">
+          {#if app.canPickFolder}
+            <code class="grow path faint" title={hookFolder}><span dir="ltr">{hookFolder || t("hooks.folder.none")}</span></code>
+            <button class="btn small" type="button" onclick={pickHookFolder}><FolderPlus size={14} /> {t("hooks.folder.pick")}</button>
+          {:else}
+            <input class="inp mono grow" aria-label={t("hooks.folder")} placeholder="~/projects/shop" spellcheck="false" bind:value={hookFolder} />
+          {/if}
+          <button class="btn small" type="submit" disabled={!hookReady}>{t("hooks.add")}</button>
+        </div>
       </form>
     </div>
   {:else if group.id === "search"}
@@ -978,6 +1044,26 @@
 
   .faint {
     color: var(--tertiary);
+  }
+
+  .hookform {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--separator);
+    padding-top: calc(8px * var(--dense));
+  }
+  .hookform > :global(:first-child) {
+    margin: 0 14px;
+    align-self: flex-start;
+  }
+  .hookform .addrow {
+    border-top: 0;
+  }
+  .hookform .match {
+    flex: 0 0 160px;
+  }
+  .hookrow .match {
+    color: var(--secondary);
   }
 
   .rulechip {

@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meitapo import __version__
 from meitapo.agent.instructions import USER_LENGTH
+from meitapo.agent import hooks as userhooks
 from meitapo.agent import permissions
 from meitapo.agent.mcp import McpHub, McpServer
 from meitapo.agent.mcp import name_error as mcp_name_error
@@ -140,6 +141,18 @@ class McpNameRequest(BaseModel):
     name: str
     enabled: bool | None = None  # for /enable
     tool: str = ""  # for /forget: a tool no longer allowed "always"
+
+
+class HookRequest(BaseModel):
+    """A hook as the window sends it: strict (a mistyped field must not save a hook that
+    runs where it was not meant to)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event: userhooks.Event
+    command: str = Field(max_length=userhooks.COMMAND_CHARS + 50)
+    folder: str = Field(max_length=4096)
+    match: str = Field(default="", max_length=userhooks.MATCH_CHARS + 50)
 
 
 class RemoveRuleRequest(BaseModel):
@@ -342,6 +355,37 @@ def create_app(ctx: AppContext) -> FastAPI:
             lambda current: current.model_copy(
                 update={"command_rules": permissions.without_rule(current.command_rules, req.pattern, req.folder)}
             ),
+            ctx.settings_path,
+        )
+        ctx.bus.publish("settings", settings=settings.view())
+        return settings.view()
+
+    # The user's hooks (agent/hooks.py): only made here, never by the model, one at a time
+    # on the hooks as saved.
+    @app.post("/api/hooks")
+    def add_hook(req: HookRequest) -> dict:
+        folder = Path(req.folder).expanduser()
+        if not folder.is_absolute() or not folder.is_dir():
+            raise _refuse(400, f"not a folder: {req.folder}", "folder.not_folder", path=req.folder)
+        hook = userhooks.Hook(
+            event=req.event, command=req.command.strip(), folder=str(folder.resolve()), match=req.match.strip()
+        )
+        problem = userhooks.hook_error(hook)
+        if problem is not None:
+            raise _refuse(400, f"not a hook: {problem}", f"hook.{problem}")
+        settings = update_settings(
+            lambda current: current.model_copy(update={"hooks": userhooks.with_hook(current.hooks, hook)}),
+            ctx.settings_path,
+        )
+        ctx.bus.publish("settings", settings=settings.view())
+        return settings.view()
+
+    @app.post("/api/hooks/remove")
+    def remove_hook(req: HookRequest) -> dict:
+        # As saved (no checks): a hook kept for a folder removed since can still go.
+        gone = userhooks.Hook(event=req.event, command=req.command, folder=req.folder, match=req.match)
+        settings = update_settings(
+            lambda current: current.model_copy(update={"hooks": userhooks.without_hook(current.hooks, gone)}),
             ctx.settings_path,
         )
         ctx.bus.publish("settings", settings=settings.view())

@@ -20,6 +20,7 @@
   import Shield from "@lucide/svelte/icons/shield";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import Undo2 from "@lucide/svelte/icons/undo-2";
+  import Webhook from "@lucide/svelte/icons/webhook";
   import type { Component } from "svelte";
   import { lang, t, tf, tn, toolText, tx } from "../../lib/i18n";
   import { hunks } from "../../lib/format";
@@ -45,6 +46,7 @@
     read_page: Link,
     update_plan: ListChecks,
     task_contract: ClipboardCheck,
+    hook: Webhook,
   };
 
   // A tool of an MCP server the user added (agent/mcp.py): mcp__SERVER__TOOL.
@@ -150,6 +152,8 @@
     if (call.status === "running" || awaiting) return "";
     if (c && call.name === "trial_run") return [t(c.exit_code === 0 ? "act.trial.ok" : "act.trial.bad"), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (c?.status === "timeout") return t("act.timeout");
+    if (c && call.name === "hook" && c.exit_code == null) return t("act.hook.no_folder");
+    if (c && call.name === "hook") return [t(c.exit_code === 0 ? "act.hook.ok" : "act.hook.bad"), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (c) return [tf("act.exit", { code: String(c.exit_code ?? "?") }), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (call.change) return "";
     if (call.status === "error") return t("act.failed");
@@ -222,6 +226,10 @@
   <!-- who let it happen -->
   {#if !awaiting}
     <div class="aside">
+      {#if call.name === "hook"}
+        <span class="ok"><Shield size={11} />{tx(`act.by.hook.${call.detail?.event}`)}</span>
+        {#if call.detail?.match}<code>{call.detail.match}</code>{/if}
+      {/if}
       {#if call.access && call.access.status !== "pending" && !denied}
         <span class="ok"><KeyRound size={11} />{tf(`act.access.${call.access.status}`, { folder: call.access.folder })}</span>
       {/if}

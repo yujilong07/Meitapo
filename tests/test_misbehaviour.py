@@ -58,6 +58,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     its last words (Qwen3 1.7B, three times)
     is asked about itself, knows nothing of it     the app tells it: which model, where, how
                                                    fast, and why it runs instead of another
+    says a task is done while the user's own       the hook runs at its end: sent back with what
+    end-of-task check (a hook) fails               the check printed, a few rounds; then reports
     falls into a loop in its last words (Qwen3     cut at the first repeat, the words before
     1.7B, the same paragraph until stopped)        kept, marked cut; the last words are capped
     starts its words with the tool name and says   both dropped from the words
@@ -1689,3 +1691,19 @@ def test_the_app_failing_inside_a_task_is_said(home: Path, tmp_path: Path, monke
     told = [m for m in chat.messages if m.kind == "app_error"]
     assert len(told) == 1 and "shown_path" in told[0].detail["error"]
     assert chat.messages[-1] is told[0]  # the last thing in the chat says why it ended
+
+
+def test_says_done_while_the_users_end_check_fails(home: Path, tmp_path: Path):
+    """The user's `task_end` hook (agent/hooks.py) decides, not the model's "done"."""
+    from meitapo.agent.hooks import Hook
+
+    check = Hook(event="task_end", command="grep -q bread notes.txt || { echo 'no bread'; exit 1; }", folder=str(home / "project"))
+    half = call("write_file", {"path": "~/project/src/more.py", "content": "x = 1\n"})
+    fix = call("edit_file", {"path": "~/project/notes.txt", "old_text": "buy milk", "new_text": "buy bread"})
+    done = call("answer", {})
+    steps = [sse(half), sse(done), words("Готово."), sse(fix), sse(done), words("Готово, хліб.")]
+    chat, model = run_task(home, tmp_path, "заміни молоко на хліб", steps, hooks=[check])
+    assert [m.kind for m in chat.messages].count("hook") == 1  # sent back once, with the output
+    assert "no bread" in json.dumps(model.stepped[3]["messages"], ensure_ascii=False)
+    assert chat.messages[-1].content == "Готово, хліб." and not model.steps
+

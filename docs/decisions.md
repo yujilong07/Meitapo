@@ -1284,3 +1284,36 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   is added from a file.
 - Not yet: a vision model's mmproj used for images (step 8).
 
+## 60. Hooks: the user's checks at points of the model's work (2026-12-09)
+
+- Claude Code runs the user's commands at points of the work; a project needs the same
+  checks every time (a linter after a write, the tests before a commit or at the end).
+  Meitapo has three events, the ones that change what the model does next:
+  `after_write` (a file pattern, `{file}` the file written), `before_command` (a command
+  pattern) and `task_end` (the model says a task that changed code is done).
+- Only the user makes hooks: they live in the settings, as command rules do (decision 44),
+  added and removed in the settings page through the API. Rejected: hooks in the
+  project's own files (as `.claude/settings.json` holds them): the model could write
+  one, and a cloned repository would run its commands on the first task.
+- A hook runs without asking: the user wrote the command for this. It counts in one
+  folder (a project) and runs there, so a hook for one project never runs in another.
+- `before_command` matches as a deny rule does (`permissions.holds`): `git commit *` is
+  found in `git add . && git commit -m x` and `git -C . commit`, never in `echo git
+  commit`. It gates only the model's commands; the app's own checks only look at the
+  work, and a refusal there would end the check as if the user had said no. It runs
+  before the command is asked about: the user sees whether the tests passed first.
+- What a hook prints reaches the model as facts and what to do: after a write in the
+  hook's result (the file stays written: a hook is a check, not an approval); before a
+  command as its refusal; at the end as a note that sends the task back, at most 3
+  rounds, then the model reports (`stuck: hook_failed`). End hooks run before the
+  supervisor: no review of work the user's own check refuses. An app-led build that
+  passes its check ends the task by itself, so the end hooks run there too; a failure
+  hands its files to the model as the task's changes.
+- Each run is a step of the app's (`ToolCall` named `hook`, `approved="always"`), shown
+  like a command with its output live, and stopped with the task. A hook has 5 minutes
+  (a test suite), not the 2 of a model's command. `{file}` is quoted for the shell the
+  runner uses (bash; cmd on Windows), so a file name can never add a command.
+- A hook that formats the file (`ruff format {file}`) changes it after the write: "undo"
+  then refuses, saying the file was edited since (`change.edited_since`), as for any
+  later edit.
+

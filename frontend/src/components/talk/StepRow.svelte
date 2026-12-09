@@ -11,6 +11,7 @@
   import Shrink from "@lucide/svelte/icons/shrink";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  import Webhook from "@lucide/svelte/icons/webhook";
   import Wrench from "@lucide/svelte/icons/wrench";
   import { t, tf, tx } from "../../lib/i18n";
   import type { Row as FeedRow } from "../../lib/feed";
@@ -95,6 +96,8 @@
   <Row tone="app" icon={ClipboardCheck} verb={t("act.meitapo")}><div class="atext">{t("message.contract_edited")}</div></Row>
 {:else if m.kind === "resumed"}
   <Row tone="app" icon={Play} verb={t("act.meitapo")}><div class="atext">{tx(`message.resumed.${d.why}`)}</div></Row>
+{:else if m.kind === "hook"}
+  <Row tone="warn" icon={Webhook} verb={t("act.meitapo")}><div class="atext">{tf("message.hook", d)}</div></Row>
 {:else if m.kind === "push"}
   <Row tone="app" icon={Sparkles} verb={t("act.meitapo")}><div class="atext">{tx(`message.push.${d.reason}`)}</div></Row>
 {:else}

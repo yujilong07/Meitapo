@@ -29,7 +29,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -42,11 +42,13 @@ from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, mcp, permissions
+from meitapo.agent import hooks as userhooks
 from meitapo.agent import contract as taskcontract
 from meitapo.agent import plan as taskplan
 from meitapo.agent.tools import (
     CONTROL_TOOLS,
     TOOL_SPECS,
+    Command,
     LANGUAGE_REMINDERS,
     LANGUAGES,
     STEP_SPECS,
@@ -183,7 +185,13 @@ STUCK_REASONS = {
     "build_failed": "building the project failed",
     "check_failed": "the check still fails after your own fixes",
     "review_failed": "the review still finds problems after the rounds of fixes it allows",
+    "hook_failed": "the user's checks still fail after the rounds of fixes they allow",
 }
+HOOK_REFUSED = "Not run: {said} Fix what it reports, then run the command again."
+HOOK_END = (
+    "The work is not finished: the user's checks for the end of a task failed.\n\n{failure}\n\n"
+    "Fix what they report. They run again when you finish."
+)
 # Pushed back to work once per task (kind "push", detail reason): small models take the
 # easy way out, asking the user or declaring it done before looking at anything.
 PUSHES = {
@@ -714,6 +722,7 @@ class ChatService:
         context: Callable[[], int] = lambda: 0,
         supervise: bool = False,
         command_rules: Callable[[], Sequence[permissions.CommandRule]] = lambda: (),
+        hooks: Callable[[], Sequence[userhooks.Hook]] = lambda: (),
         keep_rules: Callable[[Sequence[permissions.CommandRule]], None] = lambda rules: None,
         mcp_hub: mcp.McpHub | None = None,
         keep_mcp_tool: Callable[[str, str], None] = lambda server, tool: None,
@@ -728,6 +737,7 @@ class ChatService:
         self._policy = policy  # None: no tools at all
         self._trust = trust  # remember a folder the user allowed "always"
         self._command_rules = command_rules  # the user's rules for commands, read at each command
+        self._hooks = hooks  # the user's checks at points of the work (agent/hooks.py), read each time
         self._keep_rules = keep_rules  # remember rules the user made from a command card
         self._mcp_hub = mcp_hub  # the MCP servers the user added (agent/mcp.py)
         self._keep_mcp_tool = keep_mcp_tool  # remember a tool the user allowed "always"
@@ -1337,6 +1347,7 @@ class ChatService:
         checks: dict[str, list[str]] = {}  # check lines the repair's failure points at (never to change)
         touched: dict[Path, str | None] = {}  # code files the task changed -> their content before it
         reviews = 0  # review rounds so far
+        end_rounds = 0  # rounds of the user's task_end hooks so far
         plan_updates = 0  # update_plan calls in a row, with no other step between
         plan_armed = True  # a plan_open push may come: none yet, or work was done since the last
         plan_marked, plan_reports = 0, 0  # steps marked done; reports since one last was
@@ -1356,9 +1367,14 @@ class ChatService:
                     answer.content, answer.tool_calls, answer.status = "", [], "streaming"
                 else:
                     if not result.problem:
-                        return
-                    handoffs += 1  # built, but broken: the model debugs it with the tools
-                    self._handoff(chat, result)
+                        failure = await self._built(chat, result, changed, touched)
+                        if not failure:
+                            return
+                        end_rounds += 1  # the user's end checks fail: the model fixes it
+                        self._hooks_failed(chat, result.answer, failure, end_rounds)
+                    else:
+                        handoffs += 1  # built, but broken: the model debugs it with the tools
+                        self._handoff(chat, result)
                     answer = self._next_answer(chat)
             elif self._policy is not None and await self._look(chat, answer, request):
                 answer = self._next_answer(chat)
@@ -1446,7 +1462,12 @@ class ChatService:
                         self._stuck(chat, stuck, failure=_build_failure(exc, answer))
                         continue
                     if not result.problem:
-                        return
+                        failure = await self._built(chat, result, changed, touched)
+                        if not failure:
+                            return
+                        end_rounds += 1
+                        self._hooks_failed(chat, result.answer, failure, end_rounds)
+                        continue
                     handoffs += 1
                     self._handoff(chat, result)
                     continue
@@ -1545,6 +1566,18 @@ class ChatService:
                     if answer is not read:  # new last words after the check: read those
                         reply = await self._reply_of(chat, answer, request)
                     waits = reply is not None and reply.waits
+                    if touched and not final and not waits:
+                        # The user's checks for the end of a task, before the supervisor: a
+                        # failure goes back to the model, a bounded number of times.
+                        failure = await self._end_hooks(chat, answer, touched)
+                        if failure:
+                            end_rounds += 1
+                            if end_rounds < userhooks.MAX_END_ROUNDS:
+                                self._hooks_failed(chat, answer, failure, end_rounds)
+                                continue
+                            stuck = "hook_failed"
+                            self._stuck(chat, stuck, after=answer, failure=failure)
+                            continue
                     if self._supervise_on and touched and not final and not waits:
                         # The supervisor: a fresh look at the work. What blocks goes back to
                         # the model; the next round is a new review of the result.
@@ -1714,7 +1747,7 @@ class ChatService:
             elif message.kind == "supervisor" and message.detail.get("round"):
                 earlier.reviews += 1
             for call in message.tool_calls:
-                if call.name in CONTROL_TOOLS or call.name == taskplan.TOOL:
+                if call.name in CONTROL_TOOLS or call.name in (taskplan.TOOL, userhooks.TOOL):
                     continue
                 earlier.acted = earlier.acted or not call.app  # the model's own call
                 earlier.worked = earlier.worked or (
@@ -2770,7 +2803,7 @@ class ChatService:
         return None
 
     async def _run_tools(self, chat: Chat, answer: Message) -> None:
-        for call in answer.tool_calls:
+        for call in list(answer.tool_calls):  # a copy: hooks add steps of the app's among them
             await self._run_one(chat, answer, call)
 
     async def _run_one(self, chat: Chat, answer: Message, call: ToolCall) -> None:
@@ -2790,6 +2823,125 @@ class ChatService:
                 call.mcp = call.mcp.model_copy(update={"status": "rejected"})
             self._finish(chat, answer, call, "rejected", "The user stopped the task.")
             raise
+        if call.name in WRITES and call.status == "done" and call.change is not None:
+            await self._after_write(chat, answer, call)
+
+    async def _after_write(self, chat: Chat, answer: Message, call: ToolCall) -> None:
+        """The user's `after_write` hooks for the file written, shown after the write; a
+        failure is told to the model in their result (the file stays written)."""
+        try:
+            path = Path(self.changes.get(call.change.id).path)  # type: ignore[union-attr]
+        except ChangeError:
+            return
+        policy = self._policy_for(chat.id)
+        shown = policy.show(path) if policy is not None else str(path)
+        after = call
+        for hook in userhooks.after_write(self._hooks(), path):
+            after = (await self._run_hook(chat, answer, hook, userhooks.command_line(hook, path), after, shown))[0]
+
+    async def _run_hook(
+        self, chat: Chat, answer: Message, hook: userhooks.Hook, line: str, next_to: ToolCall | None,
+        about: str = "", before: bool = False,
+    ) -> tuple[ToolCall, bool, str]:
+        """Run one hook as a step of the app's, beside `next_to` (after it, or `before`;
+        None: after the last step). Returns its step, whether it failed, and what the model
+        is told."""
+        policy = self._policy_for(chat.id)
+        folder = Path(hook.folder)
+        shown = policy.show(folder) if policy is not None else hook.folder
+        call = ToolCall(
+            id=_id(), name=userhooks.TOOL, app=True, approved="always",
+            arguments=json.dumps({"event": hook.event, "command": line}, ensure_ascii=False),
+            detail={"event": hook.event, "match": hook.match, "about": about},
+            command=CommandView(command=line, cwd=shown),
+        )  # fmt: skip
+        if next_to is None:
+            answer.tool_calls.append(call)
+        else:
+            at = next(i for i, c in enumerate(answer.tool_calls) if c is next_to)
+            answer.tool_calls.insert(at if before else at + 1, call)
+        if not folder.is_dir():
+            said = f"The user's check `{line}` did not run: its folder {shown} does not exist."
+            call.command = call.command.model_copy(update={"status": "done", "output": said})  # type: ignore[union-attr]
+            self._finish(chat, answer, call, "error", said)
+            return call, False, said  # nothing to fix in the work
+        try:
+            code, output = await self._execute(
+                chat, answer, call, Command(command=line, cwd=folder, shown_cwd=shown), timeout=userhooks.TIMEOUT
+            )
+        except asyncio.CancelledError:
+            self._finish(chat, answer, call, "rejected", "The user stopped the task.")
+            raise
+        said = userhooks.result(hook, line, code, output, about)
+        bad = userhooks.failed(code)
+        self._finish(chat, answer, call, "error" if bad else "done", said)
+        return call, bad, said
+
+    async def _execute(
+        self, chat: Chat, answer: Message, call: ToolCall, command: Command, timeout: float | None = None
+    ) -> tuple[int | None, str]:
+        """Run a command the user allowed (or set: a hook) on `call`'s card: its output shown
+        live, stopped with the task. Returns its exit code (None: timed out) and output."""
+        assert call.command is not None
+        call.status = "running"
+        call.command = call.command.model_copy(update={"status": "running"})
+        self._publish_message(chat, answer)
+        loop, started = asyncio.get_running_loop(), time.monotonic()
+
+        def live(text: str) -> None:  # the runner's thread: the output so far
+            loop.call_soon_threadsafe(self._live_output, chat, answer, call, text)
+
+        stop = threading.Event()
+        limit = {"timeout": timeout} if timeout is not None else {}
+        job = asyncio.ensure_future(asyncio.to_thread(run_command, command, on_output=live, stop=stop, **limit))
+        try:
+            code, output = await asyncio.shield(job)
+        except asyncio.CancelledError:  # the user pressed stop: the command is stopped too
+            stop.set()
+            update: dict = {"status": "stopped"}
+            try:  # its last lines (the error the user stopped it for), once it is stopped
+                update["output"] = (await asyncio.wait_for(job, STOP_WAIT))[1]
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass  # the output shown so far stays
+            update["seconds"] = round(time.monotonic() - started, 1)
+            call.command = call.command.model_copy(update=update)
+            raise
+        status = "timeout" if code is None else "done"
+        seconds = round(time.monotonic() - started, 1)
+        call.command = call.command.model_copy(update={"status": status, "exit_code": code, "output": output, "seconds": seconds})
+        return code, output
+
+    async def _built(
+        self, chat: Chat, result: CheckResult, changed: list[Path], touched: dict[Path, str | None]
+    ) -> str:
+        """After an app-led build that passed its check: its files count as the task's
+        changes (to check and review if the work goes on), then the user's end hooks run.
+        What they report, or ""."""
+        for message in self._current(chat):
+            for call in message.tool_calls:
+                if call.app and call.change is not None and call.change.status == "applied":
+                    try:
+                        path = Path(self.changes.get(call.change.id).path)
+                    except ChangeError:
+                        continue
+                    if path not in changed:
+                        self._record_change(chat, call, changed, touched)
+        return await self._end_hooks(chat, result.answer, touched) if touched else ""
+
+    def _hooks_failed(self, chat: Chat, answer: Message, failure: str, round_: int) -> None:
+        """The user's end hooks failed: the task goes back to the model with what they said."""
+        self._add_note(chat, answer, Message(
+            role="note", kind="hook", content=HOOK_END.format(failure=failure), detail={"round": str(round_)},
+        ))  # fmt: skip
+
+    async def _end_hooks(self, chat: Chat, answer: Message, touched: Iterable[Path]) -> str:
+        """The user's `task_end` hooks for the folders the task changed; what failed, or ""."""
+        failures = []
+        for hook in userhooks.at_end(self._hooks(), touched):
+            _, bad, said = await self._run_hook(chat, answer, hook, userhooks.command_line(hook), None)
+            if bad:
+                failures.append(said)
+        return "\n\n".join(failures)
 
     async def _mcp_tools(self) -> dict[str, mcp.McpTool]:
         """The MCP tools a task starts with: of the servers that are ready (waiting a little
@@ -2907,6 +3059,17 @@ class ChatService:
             if verdict.decision == "deny":
                 call.command = call.command.model_copy(update={"status": "rejected", "rules": list(verdict.rules)})
                 return self._finish(chat, answer, call, "rejected", RULE_DENIED.format(rule=verdict.rules[0]))
+            # The user's checks for the model's command, before it is asked about or run: a
+            # failure refuses it (what the check said is what to fix). The app's own checks
+            # are not gated: they only look at the work.
+            hooked = () if call.app else self._hooks()
+            for hook in userhooks.before_command(hooked, original_command, command.cwd, policy.home):
+                _, bad, said = await self._run_hook(
+                    chat, answer, hook, userhooks.command_line(hook), call, about=original_command, before=True
+                )
+                if bad:
+                    call.command = call.command.model_copy(update={"status": "rejected"})
+                    return self._finish(chat, answer, call, "rejected", HOOK_REFUSED.format(said=said))
             if verdict.decision == "allow":
                 call.command = call.command.model_copy(update={"rules": list(verdict.rules)})
             else:
@@ -2930,32 +3093,7 @@ class ChatService:
                     self._keep_rules(offers)
                     call.command = call.command.model_copy(update={"rules": [rule.pattern for rule in offers]})
                 call.command = call.command.model_copy(update={"suggest": [], "scopes": []})
-            call.status = "running"
-            call.command = call.command.model_copy(update={"status": "running"})
-            self._publish_message(chat, answer)
-            loop, started = asyncio.get_running_loop(), time.monotonic()
-
-            def live(text: str) -> None:  # the runner's thread: the output so far
-                loop.call_soon_threadsafe(self._live_output, chat, answer, call, text)
-
-            stop = threading.Event()
-            job = asyncio.ensure_future(asyncio.to_thread(run_command, command, on_output=live, stop=stop))
-            try:
-                code, output = await asyncio.shield(job)
-            except asyncio.CancelledError:  # the user pressed stop: the command is stopped too
-                stop.set()
-                update: dict = {"status": "stopped"}
-                try:  # its last lines (the error the user stopped it for), once it is stopped
-                    update["output"] = (await asyncio.wait_for(job, STOP_WAIT))[1]
-                except (asyncio.TimeoutError, asyncio.CancelledError):
-                    pass  # the output shown so far stays
-                update["seconds"] = round(time.monotonic() - started, 1)
-                call.command = call.command.model_copy(update=update)
-                raise
-            status = "timeout" if code is None else "done"
-            seconds = round(time.monotonic() - started, 1)
-            update = {"status": status, "exit_code": code, "output": output, "seconds": seconds}
-            call.command = call.command.model_copy(update=update)
+            code, output = await self._execute(chat, answer, call, command)
             summary = "timed out and was stopped" if code is None else f"exit code {code}"
             environment = (
                 f"Meitapo ran this in the project's {chain.bin.removesuffix('/bin')} environment.\n"

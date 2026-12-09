@@ -58,7 +58,7 @@ Status: **done** (in the app, with tests), **part** (some of it), **next** (agre
 | Every write, command and web request approved | Diffs, commands and requests wait for the user (or a folder trusted "auto" for writes, or the user's rule for a command) | done |
 | Secrets and the app's own data never reachable; no local addresses | `agent/workspace.py`, `agent/web.py` | done |
 | Permission rules (allow / deny command patterns) | `agent/permissions.py`: the user's rules in the settings or from "always allow" on a command; a line runs without asking only when every part is allowed and nothing in it is unread or secret (decision 44) | done |
-| Hooks (run a check after a write, before a commit) | — | next |
+| Hooks (run a check after a write, before a commit) | `agent/hooks.py`: the user's commands in the settings, run without asking in their folder after a write (`{file}`), before a command (a pattern read as a deny rule reads it; a failure refuses it) or at the end of a task (a failure sends it back, 3 rounds); shown as the app's steps (decision 60) | done |
 | MCP tools the user adds | `agent/mcp.py`: stdio servers from the settings, tools named `mcp__SERVER__TOOL`, every call approved or the tool allowed "always", results marked as information (decision 45) | done |
 | Skills and commands | — | next |
 | Project memory across chats | — | next |

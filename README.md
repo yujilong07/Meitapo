@@ -97,8 +97,9 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    LM Studio's and Hugging Face's cache models found and used where they lie
 3. Desktop app (✅ window, automatic setup, chat), then the agent core: tool
    calls constrained by JSON schema, file access with permissions, diffs and undo;
-   ✅ a task plan that outlives the context; the working habits the models get are in
-   docs/practices.md
+   ✅ a task plan that outlives the context; ✅ hooks the user sets (a check after a
+   write, before a command, at the end of a task); the working habits the models get
+   are in docs/practices.md
 4. ✅ Code review: explains a change, finds problems (exact checks first, then
    the model), teaches better practice, suggests fixes to approve
 5. ✅ Web search and reading (Brave Search with your key, DuckDuckGo, Wikipedia; each request
