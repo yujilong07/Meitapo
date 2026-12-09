@@ -46,9 +46,10 @@ def format_profile(p: HardwareProfile) -> str:
 def format_assignment(a: Assignment) -> str:
     where = {
         "gpu": f"GPU ({a.backend})",
+        "experts": f"GPU ({a.backend}) but the experts of {a.cpu_expert_layers}/{a.total_layers} layers on CPU",
         "split": f"{a.gpu_layers}/{a.total_layers} layers on GPU ({a.backend}), rest on CPU",
         "cpu": "CPU",
-    }[a.placement.value]
+    }["experts" if a.cpu_expert_layers else a.placement.value]
     memory = []
     if a.gpu_bytes:
         memory.append(f"{gib(a.gpu_bytes)} VRAM")

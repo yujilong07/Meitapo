@@ -317,6 +317,13 @@ def test_quantised_kv_cache_turns_on_flash_attention():
     assert command[-1] == "--no-webui"
 
 
+def test_experts_kept_on_the_cpu_reach_the_server_command():
+    a = _assignment(placement=Placement.SPLIT, gpu_layers=24, cpu_expert_layers=13)
+    joined = " ".join(server_command(Path("s"), Path("m"), a, threads=8, port=1))
+    assert "--n-gpu-layers 24" in joined and "--n-cpu-moe 13" in joined
+    assert "--n-cpu-moe" not in server_command(Path("s"), Path("m"), _assignment(), threads=8, port=1)
+
+
 def test_tuned_settings_reach_the_server_command():
     from meitapo.calibration import EngineFlags
 

@@ -1232,3 +1232,29 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: a contract for every request (seconds per plain answer on a CPU); the
   supervisor's old free-text requirements next to the contract (the same invented ones).
 
+## 58. A MoE model too big for the GPU keeps only experts in RAM (2026-12-09)
+- A MoE model that did not fit the GPU was split by whole layers, so every token ran
+  part of the attention and all the active experts of those layers on the CPU. llama.cpp's
+  `--n-cpu-moe N` keeps every layer on the GPU but the expert weights of the first N; a
+  token reads only a few experts, so little is read from RAM. Measured on an RTX 4060
+  Laptop (8 GB), gpt-oss-20b: 27.5 tok/s by layers (6.5 GB VRAM), 30 tok/s with the experts
+  of 14 layers in RAM (6.1 GB), 35 tok/s with 10 (7.9 GB). The planner's command, run
+  for real, loaded in 5.8 GB and generated 29.5 tok/s (estimated 21.6).
+- The planner offers both placements and keeps the faster one. It needs the experts'
+  bytes per quant: read from the GGUF header (tensor types and shapes; `models/gguf.py`
+  `TYPE_SIZES`, checked against the data offsets of real files), not from the share of
+  parameters: in a mixed file they differ (gpt-oss: experts 84% of the bytes, 91% of the
+  parameters, so the share of parameters would put 1 GB on the GPU where 1.9 GB is
+  needed). A tensor of an unknown type leaves it unknown: then only the layer split.
+  `expert_used_share` (experts per token / all) comes from the same header, and the
+  active bytes per token are counted from them (the share of parameters was used before).
+- The catalog's MoE entries carry `expert_size_gb` for each quant, read from their remote
+  headers; an install adds its own. Installs from before keep the catalog's figure.
+- Effect on plans: the main model changes only where a MoE model is now the best fit (the
+  2x RTX 3090 server: Qwen3.5 122B-A10B with experts of 22 layers in RAM instead of
+  Gemma 4 31B whole; its cards are then full, so the review is the main model's, with a
+  fresh context). The model store shows MoE models as faster on mid-size cards.
+- Rejected: a placement kind of its own (`split` already means both pools; the expert
+  count says which split, and calibration records it); `--cpu-moe` for all experts (the
+  count is chosen to fill the card).
+

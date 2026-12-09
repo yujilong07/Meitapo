@@ -34,9 +34,22 @@ def model_quant_quality(model: ModelSpec, quant: str) -> float:
     return quant_quality(quant, bits_per_weight(model, quant))
 
 
+def expert_bytes(model: ModelSpec, quant: str) -> int | None:
+    """The expert weights' bytes in this quant's file (MoE, read from a header); None when
+    not known: the model is then only split by whole layers."""
+    if quant not in model.expert_size_gb or model.expert_used_share is None:
+        return None
+    return int(model.expert_size_gb[quant] * 1e9)
+
+
 def active_bytes_per_token(model: ModelSpec, quant: str) -> int:
-    """Weight bytes read to generate one token. MoE models read only the active experts."""
-    return int(weight_bytes(model, quant) * model.active_b / model.params_b)
+    """Weight bytes read to generate one token. MoE models read only the active experts:
+    from the file's own expert bytes when known (exact in a mixed file, where the experts
+    are smaller per weight than the rest), else by the share of active parameters."""
+    weights, experts = weight_bytes(model, quant), expert_bytes(model, quant)
+    if experts is not None and model.expert_used_share is not None:
+        return int(weights - experts + experts * model.expert_used_share)
+    return int(weights * model.active_b / model.params_b)
 
 
 def _kv_widths(model: ModelSpec) -> tuple[int, int]:

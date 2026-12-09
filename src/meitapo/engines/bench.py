@@ -110,6 +110,7 @@ def bench_result(
         quant=a.quant,
         placement=a.placement.value,
         gpu_layers=a.gpu_layers,
+        cpu_expert_layers=a.cpu_expert_layers,
         threads=threads,
         active_bytes_per_token=active_bytes_per_token(spec, a.quant),
         active_params_b=spec.active_b,

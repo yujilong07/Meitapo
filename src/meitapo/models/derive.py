@@ -107,6 +107,12 @@ def spec_from_gguf(
     if experts and expert_count and experts_used:
         active = total - experts + experts * experts_used / expert_count
 
+    sizes = [t.size for t in info.tensors]
+    expert_size: dict[str, float] = {}
+    if experts and None not in sizes:  # every tensor's size known: the experts' exact share
+        expert_bytes = sum(t.size or 0 for t in info.tensors if "_exps" in t.name)
+        expert_size = {quant: round(file_size * expert_bytes / sum(s or 0 for s in sizes) / 1e9, 3)}
+
     name = md.get("general.name") or md.get("general.basename") or model_id
     sampling = from_gguf(md)
     return ModelSpec(
@@ -124,6 +130,8 @@ def spec_from_gguf(
         context_max=int(get("context_length") or 4096),
         quants=(quant,),
         file_size_gb={quant: file_size / 1e9},
+        expert_size_gb=expert_size,
+        expert_used_share=experts_used / expert_count if experts and expert_count and experts_used else None,
         gguf_repo=gguf_repo,
         sampling=sampling,
         sampling_from="gguf" if sampling else None,

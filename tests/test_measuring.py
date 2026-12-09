@@ -38,6 +38,13 @@ def test_a_split_model_is_measured_once_per_configuration():
     assert not should_measure(calibration, split)  # it calibrates no pool, but it was measured
 
 
+def test_a_layer_split_measured_is_not_the_experts_split():
+    layers = assign(load_profile("laptop_i7_mx150_nvidia"), CATALOG, "qwen3-8b", "Q4_K_M")
+    calibration = _measured(Calibration(fingerprint="x"), layers)
+    experts = layers.model_copy(update={"gpu_layers": layers.total_layers, "cpu_expert_layers": 5})
+    assert was_measured(calibration, layers) and not was_measured(calibration, experts)
+
+
 def test_the_cpu_is_checked_only_when_it_could_be_close():
     workstation = load_profile("workstation_rtx4090_64gb")
     prefs = Preferences()

@@ -115,6 +115,8 @@ head_dim = 256
 context_max = 262144
 quants = ["Q4_K_M", "Q6_K", "Q8_0"]
 file_size_gb = { Q4_K_M = 22.02, Q6_K = 28.85, Q8_0 = 36.9 }
+expert_size_gb = { Q4_K_M = 19.471, Q6_K = 26.434, Q8_0 = 34.236 }  # from the GGUF headers
+expert_used_share = 0.03125
 
 [[models]]
 id = "qwen3.5-122b-a10b"
@@ -132,6 +134,8 @@ head_dim = 256
 context_max = 262144
 quants = ["Q4_K_M", "Q6_K", "Q8_0"]
 file_size_gb = { Q4_K_M = 76.54, Q6_K = 101.01, Q8_0 = 129.87 }
+expert_size_gb = { Q4_K_M = 70.072, Q6_K = 95.137, Q8_0 = 123.222 }  # from the GGUF headers
+expert_used_share = 0.03125
 
 [[models]]
 id = "qwen3.5-397b-a17b"
@@ -149,6 +153,8 @@ head_dim = 256
 context_max = 262144
 quants = ["Q4_K_M", "Q6_K", "Q8_0"]
 file_size_gb = { Q4_K_M = 244.09, Q6_K = 326.6, Q8_0 = 421.51 }
+expert_size_gb = { Q4_K_M = 233.549, Q6_K = 317.1, Q8_0 = 410.717 }  # from the GGUF headers
+expert_used_share = 0.01953125
 
 
 # --- Gemma 4 (Apache-2.0): sliding-window attention on most layers ----------
@@ -226,6 +232,8 @@ swa_head_dim = 256
 context_max = 262144
 quants = ["Q4_K_M", "Q6_K", "Q8_0"]
 file_size_gb = { Q4_K_M = 16.95, Q6_K = 23.17, Q8_0 = 26.86 }
+expert_size_gb = { Q4_K_M = 14.366, Q6_K = 20.592, Q8_0 = 24.28 }  # from the GGUF headers
+expert_used_share = 0.0625
 
 [[models]]
 id = "gemma-4-31b-it"
@@ -327,6 +335,9 @@ kv_heads = 4
 head_dim = 128
 context_max = 32768
 quants = ["Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
+file_size_gb = { Q3_K_M = 14.712, Q4_K_M = 18.557, Q5_K_M = 21.726, Q6_K = 25.093, Q8_0 = 32.484 }
+expert_size_gb = { Q3_K_M = 13.822, Q4_K_M = 17.559, Q5_K_M = 20.579, Q6_K = 23.787, Q8_0 = 30.809 }  # from the GGUF headers
+expert_used_share = 0.0625
 
 [[models]]
 id = "qwen3-32b"
@@ -356,6 +367,9 @@ kv_heads = 4
 head_dim = 128
 context_max = 32768
 quants = ["Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
+file_size_gb = { Q3_K_M = 112.447, Q4_K_M = 142.154, Q5_K_M = 166.814, Q6_K = 193.015, Q8_0 = 249.94 }
+expert_size_gb = { Q3_K_M = 108.143, Q4_K_M = 137.298, Q5_K_M = 161.054, Q6_K = 186.296, Q8_0 = 241.296 }  # from the GGUF headers
+expert_used_share = 0.0625
 
 # --- gpt-oss (Apache-2.0), released in MXFP4 -----------------------------------
 
@@ -372,7 +386,9 @@ kv_heads = 8
 head_dim = 64
 context_max = 131072
 quants = ["MXFP4"]
-file_size_gb = { MXFP4 = 12.1 }  # approximate
+file_size_gb = { MXFP4 = 12.1 }
+expert_size_gb = { MXFP4 = 10.19 }  # from the GGUF headers
+expert_used_share = 0.125
 
 [[models]]
 id = "gpt-oss-120b"
@@ -387,7 +403,9 @@ kv_heads = 8
 head_dim = 64
 context_max = 131072
 quants = ["MXFP4"]
-file_size_gb = { MXFP4 = 63.4 }  # approximate
+file_size_gb = { MXFP4 = 63.4 }
+expert_size_gb = { MXFP4 = 61.086 }  # from the GGUF headers
+expert_used_share = 0.03125
 
 # --- Other families: cross-model reviewers only (older or weaker as main) -----
 

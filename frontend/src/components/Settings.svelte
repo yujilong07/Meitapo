@@ -289,6 +289,8 @@
   const BACKENDS: Record<string, string> = { cuda: "CUDA", vulkan: "Vulkan", metal: "Metal", rocm: "ROCm" };
   const placement = $derived.by(() => {
     if (!model) return "";
+    if (model.cpu_expert_layers)
+      return tf("settings.engine.experts", { n: String(model.cpu_expert_layers), m: String(model.total_layers) });
     if (model.placement === "split")
       return tf("settings.engine.split", { n: String(model.gpu_layers), m: String(model.total_layers) });
     return t(model.placement === "gpu" ? "settings.engine.gpu" : "settings.engine.cpu");

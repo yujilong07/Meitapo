@@ -281,6 +281,9 @@ def with_installed(catalog: Catalog, installed: list[InstalledModel]) -> Catalog
             "superseded_by": base.superseded_by,
             "quants": quants,
             "file_size_gb": base.file_size_gb | {inst.quant: size_gb},
+            # An install from before experts were read: the catalog's figure, if any.
+            "expert_size_gb": base.expert_size_gb | inst.spec.expert_size_gb,
+            "expert_used_share": inst.spec.expert_used_share or base.expert_used_share,
             "gguf_repo": base.gguf_repo or inst.spec.gguf_repo,
             # The catalog only sets them to correct or fill in what the model says.
             "sampling": base.sampling or inst.spec.sampling,

@@ -12,6 +12,7 @@ export interface Assignment {
   backend: string | null;
   gpu_layers: number;
   total_layers: number;
+  cpu_expert_layers: number; // MoE: layers whose experts stay on the processor
   context: number;
   kv_cache_type: string;
   gpu_bytes: number;
@@ -349,6 +350,7 @@ export interface Fit {
   placement: "gpu" | "split" | "cpu" | null;
   gpu_layers: number;
   total_layers: number;
+  cpu_expert_layers: number;
   context: number;
   est_decode_tps: number;
   measured: boolean; // the speed was measured on this computer, else it is an estimate

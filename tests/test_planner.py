@@ -51,6 +51,8 @@ def test_plan_invariants(name: str, catalog: Catalog):
         assert a.total_layers == model.layers
         if a.placement is Placement.GPU:
             assert a.gpu_layers == a.total_layers and a.backend is not None
+        elif a.placement is Placement.SPLIT and a.cpu_expert_layers:  # MoE: every layer, some experts in RAM
+            assert a.gpu_layers == a.total_layers and a.cpu_expert_layers <= a.total_layers and a.backend is not None
         elif a.placement is Placement.SPLIT:
             assert 0 < a.gpu_layers < a.total_layers and a.backend is not None
         else:
@@ -85,9 +87,10 @@ def test_proprietary_driver_puts_the_small_gpu_to_work(catalog: Catalog):
 
 
 @pytest.mark.parametrize("name", ["desktop_rtx3060_32gb", "workstation_rtx4090_64gb", "server_2x_rtx3090_128gb"])
-def test_strong_gpus_hold_the_main_model_entirely(name: str, catalog: Catalog):
+def test_strong_gpus_hold_every_layer_of_the_main_model(name: str, catalog: Catalog):
+    # Whole, or (a MoE model bigger than the cards) all but some layers' experts.
     result = plan(load_profile(name), catalog)
-    assert result.main.placement is Placement.GPU
+    assert result.main.gpu_layers == result.main.total_layers
     assert result.main.backend is Backend.CUDA
     assert catalog.get(result.main.model_id).params_b >= 11
 
@@ -97,7 +100,8 @@ def test_two_gpus_pool_their_memory(catalog: Catalog):
 
 
 def test_cross_model_reviewer_when_there_is_room(catalog: Catalog):
-    result = plan(load_profile("server_2x_rtx3090_128gb"), catalog)
+    # (The 2x RTX 3090 server now fills its cards with a 122B MoE model: no room.)
+    result = plan(load_profile("macbook_m3_max_64gb"), catalog)
     assert result.reviewer_mode is ReviewerMode.CROSS_MODEL
 
 
@@ -169,6 +173,28 @@ def test_spare_ram_never_grows_the_context(catalog: Catalog):
     assert plan(big_cpu_box, catalog).main.context == Preferences().agent_context
     mac = plan(load_profile("macbook_m3_max_64gb"), catalog)  # unified: the GPU's memory is RAM
     assert mac.main.context == Preferences().agent_context
+
+
+def test_a_moe_model_keeps_only_experts_on_the_cpu(catalog: Catalog):
+    """--n-cpu-moe: every layer on a 12 GB card, the experts of some in RAM. A token reads
+    a few experts, so this beats leaving whole layers on the CPU (measured on an RTX 4060
+    Laptop, gpt-oss-20b at the same VRAM: 30 tok/s against 27.5)."""
+    desktop = load_profile("desktop_rtx3060_32gb")
+    moe = catalog.get("qwen3.5-35b-a3b")
+    experts = assign(desktop, catalog, moe.id, "Q4_K_M")
+    assert experts.placement is Placement.SPLIT and experts.gpu_layers == experts.total_layers
+    assert 0 < experts.cpu_expert_layers < experts.total_layers
+    assert experts.gpu_bytes <= plan(desktop, catalog).gpu_budget_bytes
+    # Without the experts' bytes from a header: whole layers only, and slower.
+    unknown = Catalog([m.model_copy(update={"expert_size_gb": {}}) if m.id == moe.id else m for m in catalog])
+    layers = assign(desktop, unknown, moe.id, "Q4_K_M", Preferences(preferred_context=experts.context))
+    assert layers.cpu_expert_layers == 0 and layers.gpu_layers < layers.total_layers
+    assert experts.est_decode_tps > layers.est_decode_tps
+
+
+def test_a_moe_model_that_fits_stays_whole_on_the_gpu(catalog: Catalog):
+    a = assign(load_profile("workstation_rtx4090_64gb"), catalog, "gpt-oss-20b", "MXFP4")
+    assert a.placement is Placement.GPU and a.cpu_expert_layers == 0
 
 
 def test_spare_gpu_memory_grows_the_context(catalog: Catalog):

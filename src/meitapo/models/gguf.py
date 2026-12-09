@@ -128,15 +128,34 @@ class SkippedArray:
     length: int
 
 
+# ggml tensor types: (elements per block, bytes per block), from ggml.h / ggml.c.
+# A type missing here (a newer one) makes the tensor's size unknown, never guessed.
+TYPE_SIZES: dict[int, tuple[int, int]] = {
+    0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24),  # F32 F16 Q4_0 Q4_1 Q5_0 Q5_1
+    8: (32, 34), 9: (32, 36), 10: (256, 84), 11: (256, 110), 12: (256, 144),  # Q8_0 Q8_1 Q2_K Q3_K Q4_K
+    13: (256, 176), 14: (256, 210), 15: (256, 292), 16: (256, 66), 17: (256, 74),  # Q5_K Q6_K Q8_K IQ2_XXS IQ2_XS
+    18: (256, 98), 19: (256, 50), 20: (32, 18), 21: (256, 110), 22: (256, 82),  # IQ3_XXS IQ1_S IQ4_NL IQ3_S IQ2_S
+    23: (256, 136), 24: (1, 1), 25: (1, 2), 26: (1, 4), 27: (1, 8), 28: (1, 8),  # IQ4_XS I8 I16 I32 I64 F64
+    29: (256, 56), 30: (1, 2), 34: (256, 54), 35: (256, 66), 39: (32, 17),  # IQ1_M BF16 TQ1_0 TQ2_0 MXFP4
+}  # fmt: skip
+
+
 @dataclass(frozen=True)
 class TensorInfo:
     name: str
     shape: tuple[int, ...]
     ggml_type: int
+    offset: int = 0  # of its data, from the start of the file's data section
 
     @property
     def elements(self) -> int:
         return prod(self.shape)
+
+    @property
+    def size(self) -> int | None:
+        """Bytes of its data; None for a type this table does not know."""
+        block = TYPE_SIZES.get(self.ggml_type)
+        return None if block is None else self.elements // block[0] * block[1]
 
 
 @dataclass(frozen=True)
@@ -169,8 +188,7 @@ def read_gguf(source: ByteSource) -> GgufInfo:
         n_dims = cur.scalar("<I")
         shape = tuple(cur.scalar("<Q") for _ in range(n_dims))
         ggml_type = cur.scalar("<I")
-        cur.scalar("<Q")  # data offset, not needed
-        tensors.append(TensorInfo(name, shape, ggml_type))
+        tensors.append(TensorInfo(name, shape, ggml_type, cur.scalar("<Q")))
     return GgufInfo(version=version, metadata=metadata, tensors=tuple(tensors))
 
 

@@ -33,6 +33,7 @@ from meitapo.catalog.estimate import (
     BASE_COMPUTE_BYTES,
     HOST_OVERHEAD_BYTES,
     active_bytes_per_token,
+    expert_bytes,
     compute_overhead_bytes,
     kv_cache_bytes,
     kv_read_bytes,
@@ -47,7 +48,9 @@ from meitapo.planner.speed import WORKING_CONTEXT, PoolSpeed, cpu_speed, gpu_spe
 
 class Placement(StrEnum):
     GPU = "gpu"  # every layer on the accelerator
-    SPLIT = "split"  # some layers on the accelerator, the rest on the CPU
+    # Some layers on the accelerator, the rest on the CPU; or (MoE, `cpu_expert_layers`)
+    # every layer on the accelerator but the experts of the first few.
+    SPLIT = "split"
     CPU = "cpu"
 
 
@@ -133,6 +136,10 @@ class Assignment(_Frozen):
     backend: Backend | None
     gpu_layers: int
     total_layers: int
+    # MoE: the first this many layers keep their expert weights on the CPU (llama.cpp
+    # --n-cpu-moe), all else on the accelerator: a token reads only a few experts, so
+    # this is far faster than leaving whole layers on the CPU.
+    cpu_expert_layers: int = 0
     context: int
     kv_cache_type: str
     gpu_bytes: int
@@ -448,25 +455,25 @@ def _budget(
 
 
 def _speeds(
-    gpu_share: float, budget: _Budget, active: float, kv_working: float, active_params_b: float
+    budget: _Budget, active: float, kv_working: float, active_params_b: float, gpu_weights: float, gpu_kv: float
 ) -> tuple[float, float, float | None]:
     """(generation tok/s at the working context, generation tok/s with no
-    context, prompt tok/s or None) with `gpu_share` of the layers on the
-    accelerator and the rest on the CPU. Each layer's weights and KV cache
-    live, and are processed, where the layer is."""
-    pools = [(gpu_share, budget.gpu_speed), (1 - gpu_share, budget.cpu_speed)]
+    context, prompt tok/s or None) with `gpu_weights` of the weights read per token
+    and `gpu_kv` of the KV cache on the accelerator, the rest on the CPU. Each part is
+    processed where it lives, one after the other."""
+    pools = [(gpu_weights, gpu_kv, budget.gpu_speed), (1 - gpu_weights, 1 - gpu_kv, budget.cpu_speed)]
     decode = decode_empty = prefill = 0.0
     prefill_known = True
-    for share, pool in pools:
-        if share <= 0 or pool is None:
+    for weights, kv, pool in pools:
+        if (weights <= 0 and kv <= 0) or pool is None:
             continue
-        decode += share * pool.decode_seconds(active, kv_working)
-        decode_empty += share * pool.decode_seconds(active, 0.0)
-        seconds = pool.prefill_seconds(active_params_b)
+        decode += pool.decode_seconds(weights * active, kv * kv_working)
+        decode_empty += pool.decode_seconds(weights * active, 0.0)
+        seconds = pool.prefill_seconds(weights * active_params_b)
         if seconds is None:
             prefill_known = False
         else:
-            prefill += share * seconds
+            prefill += seconds
     return 1 / decode, 1 / decode_empty, (1 / prefill if prefill_known and prefill > 0 else None)
 
 
@@ -486,8 +493,13 @@ def _fit(
     active = active_bytes_per_token(model, quant)
     layers = model.layers
 
-    def make(placement: Placement, gpu_layers: int, gpu_bytes: int, cpu_bytes: int) -> Assignment:
-        decode, decode_empty, prefill = _speeds(gpu_layers / layers, budget, active, kv_working, model.active_b)
+    def make(
+        placement: Placement, gpu_layers: int, gpu_bytes: int, cpu_bytes: int, cpu_experts: int = 0, cpu_read: float = 0.0
+    ) -> Assignment:
+        """`cpu_read`: bytes a token reads from experts kept on the CPU."""
+        share = gpu_layers / layers
+        gpu_weights = share - cpu_read / active
+        decode, decode_empty, prefill = _speeds(budget, active, kv_working, model.active_b, gpu_weights, share)
         return Assignment(
             model_id=model.id,
             model_name=model.name,
@@ -496,6 +508,7 @@ def _fit(
             backend=budget.backend if gpu_layers else None,
             gpu_layers=gpu_layers,
             total_layers=layers,
+            cpu_expert_layers=cpu_experts,
             context=context,
             kv_cache_type=kv_type,
             gpu_bytes=gpu_bytes,
@@ -518,6 +531,19 @@ def _fit(
                 cpu_part = int((layers - n) * per_layer) + overhead
                 if budget.fits(gpu_part, cpu_part):
                     options.append(make(Placement.SPLIT, n, gpu_part, cpu_part))
+            experts = expert_bytes(model, quant)
+            if experts is not None and model.expert_used_share is not None:
+                # Every layer on the GPU but the experts of the first `kept` layers.
+                per_layer_experts = experts / layers
+                fixed = weights - experts + kv_cache + overhead
+                held = min(layers - 1, int((budget.gpu - fixed) // per_layer_experts)) if budget.gpu > fixed else -1
+                if held >= 0:
+                    kept = layers - held
+                    gpu_part = int(fixed + held * per_layer_experts)
+                    cpu_part = int(kept * per_layer_experts) + overhead
+                    if budget.fits(gpu_part, cpu_part):
+                        cpu_read = kept * per_layer_experts * model.expert_used_share
+                        options.append(make(Placement.SPLIT, layers, gpu_part, cpu_part, kept, cpu_read))
     on_cpu = weights + kv_cache + overhead
     if budget.fits(0, on_cpu):
         options.append(make(Placement.CPU, 0, 0, on_cpu))

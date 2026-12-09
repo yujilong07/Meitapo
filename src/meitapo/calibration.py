@@ -53,6 +53,7 @@ class BenchResult(BaseModel):
     quant: str
     placement: str  # "cpu" | "gpu" | "split"
     gpu_layers: int
+    cpu_expert_layers: int = 0  # MoE: layers whose experts stayed on the CPU
     threads: int
     active_bytes_per_token: int
     active_params_b: float

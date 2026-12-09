@@ -39,15 +39,16 @@ def _infer(value: Any) -> tuple[int, Any]:
     raise TypeError(value)
 
 
-def gguf_bytes(metadata: dict[str, Any], tensors: list[tuple[str, tuple[int, ...]]]) -> bytes:
+def gguf_bytes(metadata: dict[str, Any], tensors: list[tuple[Any, ...]]) -> bytes:
+    """`tensors`: (name, shape) or (name, shape, ggml type); the type is Q4_K when not given."""
     out = [b"GGUF", struct.pack("<IQQ", 3, len(tensors), len(metadata))]
     for key, value in metadata.items():
         value_type, payload = _infer(value)
         out.append(_string(key) + struct.pack("<I", value_type) + _value(value_type, payload))
-    for name, shape in tensors:
+    for name, shape, *kind in tensors:
         out.append(_string(name) + struct.pack("<I", len(shape)))
         out.append(b"".join(struct.pack("<Q", d) for d in shape))
-        out.append(struct.pack("<IQ", 12, 0))  # type Q4_K, offset 0
+        out.append(struct.pack("<IQ", kind[0] if kind else 12, 0))  # type, offset 0
     return b"".join(out)
 
 

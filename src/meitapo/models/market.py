@@ -58,6 +58,7 @@ class Fit(_Frozen):
     placement: str | None = None  # "gpu", "split", "cpu"; None when it does not fit
     gpu_layers: int = 0
     total_layers: int = 0
+    cpu_expert_layers: int = 0  # MoE: layers whose experts stay on the CPU
     context: int = 0
     est_decode_tps: float = 0.0
     measured: bool = False  # the speed comes from a measurement on this machine, not an estimate
@@ -252,6 +253,7 @@ def _fit(
         placement=a.placement.value,
         gpu_layers=a.gpu_layers,
         total_layers=a.total_layers,
+        cpu_expert_layers=a.cpu_expert_layers,
         context=a.context,
         est_decode_tps=a.est_decode_tps,
         # This very configuration ran here, with all of the machine; any other speed is

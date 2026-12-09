@@ -71,6 +71,11 @@ class ModelSpec(BaseModel):
     context_max: int = Field(gt=0)
     quants: tuple[str, ...] = DEFAULT_QUANTS
     file_size_gb: dict[str, float] = Field(default_factory=dict)  # exact sizes, when known
+    # MoE: the bytes of each quant's file that are expert weights, read from its header
+    # (in a mixed file they are not the share of the parameters: gpt-oss 84% vs 91%).
+    # Lets a GPU hold every layer but the experts of some (`--n-cpu-moe`).
+    expert_size_gb: dict[str, float] = Field(default_factory=dict)
+    expert_used_share: float | None = Field(default=None, gt=0, le=1)  # experts one token uses / all
     quality: float | None = None  # overrides the size-based score below
     gguf_repo: str | None = None  # Hugging Face repo with GGUF files
     # The newer generation's model of about this size: this one is not recommended; installed,
@@ -94,9 +99,12 @@ class ModelSpec(BaseModel):
         unsized = [q for q in self.quants if q not in QUANT_BITS_PER_WEIGHT and q not in self.file_size_gb]
         if unsized:
             raise ValueError(f"{self.id}: quants {unsized} are unknown and have no file_size_gb")
-        stray = [q for q in self.file_size_gb if q not in self.quants]
+        stray = [q for q in (*self.file_size_gb, *self.expert_size_gb) if q not in self.quants]
         if stray:
-            raise ValueError(f"{self.id}: file_size_gb for quants not offered: {stray}")
+            raise ValueError(f"{self.id}: sizes for quants not offered: {stray}")
+        too_big = [q for q, gb in self.expert_size_gb.items() if gb >= self.file_size_gb.get(q, float("inf"))]
+        if too_big:
+            raise ValueError(f"{self.id}: expert_size_gb is not below file_size_gb for {too_big}")
         return self
 
     @property

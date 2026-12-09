@@ -31,7 +31,7 @@ def was_measured(calibration: Calibration | None, a: Assignment) -> bool:
     """Whether this configuration (model, quant, placement, layers on the GPU) was measured here."""
     return calibration is not None and any(
         r.model_id == a.model_id and r.quant == a.quant and r.placement == a.placement.value
-        and r.gpu_layers == a.gpu_layers
+        and r.gpu_layers == a.gpu_layers and r.cpu_expert_layers == a.cpu_expert_layers
         for r in calibration.results
     )  # fmt: skip
 

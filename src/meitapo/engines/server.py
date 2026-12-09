@@ -59,6 +59,8 @@ def server_command(
         "--host", host,
         "--port", str(port),
     ]  # fmt: skip
+    if a.cpu_expert_layers:  # MoE: these layers' experts stay in RAM, all else on the GPU
+        command += ["--n-cpu-moe", str(a.cpu_expert_layers)]
     if a.kv_cache_type != "f16":
         # A quantised V cache requires flash attention.
         command += ["--cache-type-k", a.kv_cache_type, "--cache-type-v", a.kv_cache_type, "--flash-attn", "on"]

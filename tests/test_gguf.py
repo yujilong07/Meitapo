@@ -130,6 +130,25 @@ def test_moe_active_parameters():
     assert spec.active_params_b == pytest.approx(3_000 / 1e9)
 
 
+def test_moe_experts_are_measured_in_bytes():
+    """In a mixed file the experts are smaller per weight than the rest (gpt-oss: MXFP4
+    experts, 8-bit attention): their share of the bytes, not of the parameters, is what
+    a GPU must hold without them."""
+    arch = "moe"
+    metadata = {
+        "general.architecture": arch, f"{arch}.block_count": 1, f"{arch}.attention.head_count": 4,
+        f"{arch}.attention.head_count_kv": 4, f"{arch}.attention.key_length": 16,
+        f"{arch}.expert_count": 8, f"{arch}.expert_used_count": 2,
+    }  # fmt: skip
+    f16, mxfp4 = 1, 39
+    tensors = [("blk.0.attn_k.weight", (256, 4), f16), ("blk.0.ffn_up_exps.weight", (256, 4, 8), mxfp4)]
+    spec = _spec(gguf_bytes(metadata, tensors), file_size=10**9)
+    assert spec.expert_size_gb == {"Q4_K_M": pytest.approx(4352 / 6400)}  # 0.68, not 8/9 of the file
+    assert spec.expert_used_share == 0.25
+    unknown = [("blk.0.attn_k.weight", (256, 4), 99), tensors[1]]  # a type this reader does not know
+    assert _spec(gguf_bytes(metadata, unknown)).expert_size_gb == {}  # unknown, not guessed
+
+
 def test_hybrid_model_counts_only_attention_layers():
     arch = "hybrid"
     metadata = {

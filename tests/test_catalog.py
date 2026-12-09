@@ -57,6 +57,10 @@ def test_kv_cache_per_token(catalog: Catalog):
 def test_moe_reads_only_active_weights_and_scores_between_active_and_total(catalog: Catalog):
     moe = catalog.get("qwen3-30b-a3b")
     full = weight_bytes(moe, "Q4_K_M")
-    assert active_bytes_per_token(moe, "Q4_K_M") == int(full * 3.3 / 30.5)
+    # The header's expert bytes: all else, plus the share of the experts a token uses.
+    experts = moe.expert_size_gb["Q4_K_M"] * 1e9
+    assert active_bytes_per_token(moe, "Q4_K_M") == int(full - experts + experts * moe.expert_used_share)
+    unknown = moe.model_copy(update={"expert_size_gb": {}, "expert_used_share": None})
+    assert active_bytes_per_token(unknown, "Q4_K_M") == int(full * 3.3 / 30.5)  # by the share of parameters
     assert moe.score == pytest.approx(math.sqrt(30.5 * 3.3))
     assert moe.active_b < moe.score < moe.params_b

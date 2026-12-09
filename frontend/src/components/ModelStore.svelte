@@ -120,6 +120,7 @@
 
   function placement(f: Fit): string {
     if (!f.fits) return tf("store.fit.no", { n: memory(f.needed_bytes) });
+    if (f.cpu_expert_layers) return tf("store.fit.experts", { n: String(f.cpu_expert_layers), m: String(f.total_layers) });
     if (f.placement === "split") return tf("store.fit.split", { n: String(f.gpu_layers), m: String(f.total_layers) });
     return t(f.placement === "gpu" ? "store.fit.gpu" : "store.fit.cpu");
   }
