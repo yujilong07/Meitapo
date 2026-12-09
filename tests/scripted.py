@@ -63,6 +63,8 @@ class Model:
         self.hosts.append(request.url.host)
         if body.get("stream"):
             step = self.steps.pop(0)
+            if callable(step):  # something happens while the model "writes": then its reply
+                step = step()
             return step if isinstance(step, httpx.Response) else httpx.Response(200, content=step)
         schema = body.get("response_format", {}).get("json_schema", {}).get("schema", {})
         if "done_when" in schema.get("properties", {}):

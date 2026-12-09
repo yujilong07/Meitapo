@@ -9,7 +9,7 @@ import pytest
 from scripted import call, run_task, sse, words
 
 from meitapo.agent import supervisor
-from meitapo.app.chat import _outcome
+from meitapo.app.chat import ChatError, _outcome
 from meitapo.app.tasks import Task
 
 NO_PLAN = "{}"  # the build planner gives up: the general loop does the work
@@ -220,3 +220,41 @@ def test_the_review_judges_the_contract_items_and_adds_none(home: Path, tmp_path
         {"requirement": item, "status": "done", "where": "admin.py:2"},
         {"requirement": wrong, "status": "not_asked", "where": ""},
     ]
+
+
+def test_the_user_changes_the_contract_while_the_task_runs(home: Path, tmp_path: Path):
+    """The pipeline's contract is agreed with the user: the user may change it while the
+    task runs. The model is told before its next step (the contract's own step is not
+    rewritten, the prompt cache keeps the history) and the review judges the new one."""
+    first = json.dumps({"changes": True, "done_when": ["admin.py існує"]}, ensure_ascii=False)
+    form = json.dumps({"requirements": [{"item": 1, "status": "done", "where": "admin.py:2"}],
+                       "claims": [], "findings": []})  # fmt: skip
+    services = []
+
+    def made(service):
+        services.append(service)
+        return service.create()
+
+    def edit_then_read() -> bytes:  # the user edits while the model makes its next step
+        service = services[0]
+        target = service.get(service.list()[0]["id"])  # the one chat of this test
+        shown = next(c for m in target.messages for c in m.tool_calls if c.name == "task_contract")
+        service.edit_contract(target.id, shown.id, True, ["admin.py рахує зайнятість", "  ", "admin.py рахує зайнятість"])
+        return sse(call("read_file", {"path": "~/project/admin.py"}))
+
+    chat, model = run_task(
+        home, tmp_path, "Напиши admin.py зі статистикою зайнятості.",
+        [write(REAL), edit_then_read, words("Готово."), words("Готово.")],
+        guided=[NO_PLAN, ENDS, LIBRARY, ENDS, form], supervise=True, contracts=[first], chat=made,
+    )  # fmt: skip
+    told = [m for m in chat.messages if m.kind == "contract"]
+    assert len(told) == 1 and "1. admin.py рахує зайнятість" in told[0].content
+    shown = next(c for m in chat.messages for c in m.tool_calls if c.name == "task_contract")
+    assert json.loads(shown.detail["done_when"]) == ["admin.py рахує зайнятість"] and shown.detail["edited"] == "yes"
+    assert "admin.py існує" in shown.output  # what the model was shown then stays as it was
+    review = next(r for r in model.requests if not r.get("stream") and "contract" in r["messages"][0]["content"])
+    assert "1. admin.py рахує зайнятість" in review["messages"][1]["content"]
+    assert "admin.py існує" not in review["messages"][1]["content"]
+    with pytest.raises(ChatError) as late:  # the task is over: its review was made
+        services[0].edit_contract(chat.id, shown.id, True, ["x"])
+    assert late.value.code == "contract.not_running"

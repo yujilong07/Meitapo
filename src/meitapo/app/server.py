@@ -153,6 +153,11 @@ class FixDecision(BaseModel):
     approve: bool
 
 
+class ContractRequest(BaseModel):
+    changes: bool
+    done_when: list[str] = Field(max_length=6)
+
+
 class DecisionRequest(BaseModel):
     decision: Literal["approve", "reject", "always", "rule"]
 
@@ -526,6 +531,14 @@ def create_app(ctx: AppContext) -> FastAPI:
             ctx.chats.decide(chat_id, call_id, req.decision)
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/chats/{chat_id}/contract/{call_id}")
+    async def edit_contract(chat_id: str, call_id: str, req: ContractRequest) -> dict:
+        try:
+            ctx.chats.edit_contract(chat_id, call_id, req.changes, req.done_when)
+        except ChatError as exc:
+            raise HTTPException(404 if exc.code == "chat.missing" else 409, str(exc)) from exc
         return {"ok": True}
 
     @app.post("/api/chats/{chat_id}/changes/{change_id}/undo")

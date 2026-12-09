@@ -146,6 +146,9 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   block. A write when both the request's words and its contract say it is a question is
   refused with that fact (`NO_CHANGE_ASKED`). No usable contract: the review reads the
   requirements from the requests, as before.
+  The user can edit it in its row while the task runs; the model gets one note with the
+  new contract (`CONTRACT_EDITED`) before its next step, and the review judges the new
+  items.
 - **The form, not a verdict**: requirements (done, partial, missing, wrong), each claim
   of the last words (confirmed, wrong, unconfirmed) and findings P0-P3 with file, line
   and fix. The app decides: an unmet requirement, a wrong claim or a P0-P2 finding blocks.

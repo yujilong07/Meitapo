@@ -29,3 +29,10 @@ def test_no_usable_form_is_no_contract(text: str):
 )  # fmt: skip
 def test_the_kind_of_a_request_by_its_words(request_: str, kind: str):
     assert workflows.mode(request_) == kind
+
+
+def test_a_contract_the_user_wrote_keeps_what_says_something():
+    assert contract.edited(False, [" a  b ", "", "a b", "c"]) == contract.Contract(False, ("a b", "c"))
+    assert contract.edited(True, ["", "  "]) is None
+    assert contract.edited(True, ["x"] * 3 + [str(n) for n in range(6)]) is None  # seven conditions
+    assert contract.edited(True, ["x" * 301]) is None

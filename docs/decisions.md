@@ -1219,8 +1219,15 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - A write is refused when the request is a question by both its words (`workflows.mode`)
   and its contract: either alone is a small model's or a regex's reading, and a change the
   user asked for must never be refused on one of them.
-- Not yet: the user editing the contract before the work (the pipeline's agreement step);
-  the board's feature carrying it.
+- The user edits the contract in its row while the task runs (running, checking or
+  waiting for an approval): the items, one per line, and whether changes are asked. The
+  row is marked as edited; the model gets one note with the new contract before its next
+  step (history is not rewritten: that would cost the prompt cache minutes on a CPU), and
+  the review judges the new items. Only the latest task's contract can be edited; an
+  edit after the task ended is refused (`contract.not_running`).
+- Not yet: stopping for the user's agreement before the work starts (it would add a wait
+  to every change; editing while it runs covers a wrong reading); the board's feature
+  carrying the contract.
 - Rejected: a contract for every request (seconds per plain answer on a CPU); the
   supervisor's old free-text requirements next to the contract (the same invented ones).
 

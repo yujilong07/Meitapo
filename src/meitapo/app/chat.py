@@ -247,6 +247,9 @@ NO_CHANGE_ASKED = (
     "decides."
 )
 WRITES = ("write_file", "edit_file")
+# The user changed the task's contract while it ran: said before the next step (the
+# contract's step above is not rewritten, so the prompt cache keeps the history).
+CONTRACT_EDITED = "[Meitapo] Note from the app: the user changed the task's contract. {contract}"
 GUIDANCE_NOTE = "(Meitapo's working note, not part of the request; do not repeat it: {notes})"
 # A plan left with open steps by an earlier task: shown when the next request starts, so a
 # "continue" goes on from it instead of deciding the work again (DeskFlow went in circles).
@@ -742,6 +745,7 @@ class ChatService:
         self._starts: dict[str, Path] = {}  # chat id -> where its task's relative paths start (Policy.start)
         # chat id -> its task's contract (agent/contract.py); None: asked, and none came back
         self._contracts: dict[str, taskcontract.Contract | None] = {}
+        self._contract_edits: dict[str, taskcontract.Contract] = {}  # chat id -> edited, not yet said
         self._supervise_on = supervise  # review the work of tasks that change code (agent/supervisor.py)
         # A stronger model for that review, started for it (app/reviewer.py); None or a
         # session that gives None: the main model reviews with a fresh context.
@@ -1242,6 +1246,37 @@ class ChatService:
             raise ChatError("this is not waiting for a decision", "decision.not_waiting")
         future.set_result(decision)
 
+    def edit_contract(self, chat_id: str, call_id: str, changes: bool, items: list[str]) -> None:
+        """The user's version of the running task's contract (agent/contract.py): the review
+        judges it, and the model is told before its next step."""
+        chat = self.get(chat_id)
+        running = self._running
+        if running is None or running.chat_id != chat_id:
+            raise ChatError("the task is not running", "contract.not_running")
+        call = self._contract_call(chat, call_id)
+        if call is None:
+            raise ChatError("no contract of the running task", "contract.missing")
+        terms = taskcontract.edited(changes, items)
+        if terms is None:
+            raise ChatError("a contract needs one to six conditions", "contract.invalid")
+        call.detail = {**terms.detail(), "edited": "yes"}
+        self._contracts[chat_id] = terms
+        self._contract_edits[chat_id] = terms
+        self._save(chat)
+        message = next(m for m in chat.messages if call in m.tool_calls)
+        self._publish_message(chat, message)
+
+    @staticmethod
+    def _contract_call(chat: Chat, call_id: str) -> ToolCall | None:
+        """The current task's contract step with this id."""
+        for message in reversed(chat.messages):
+            if message.role == "user":
+                return None
+            for call in message.tool_calls:
+                if call.id == call_id and call.name == taskcontract.TOOL and call.status == "done":
+                    return call
+        return None
+
     def undo(self, chat_id: str, change_id: str) -> None:
         chat = self.get(chat_id)
         try:
@@ -1278,6 +1313,7 @@ class ChatService:
         if not resumed:
             self._seen[chat.id] = {}  # a new task: what earlier tasks read is a line in the history now
             self._contracts.pop(chat.id, None)  # a new request: a new contract when its work starts
+            self._contract_edits.pop(chat.id, None)
         # A resumed one keeps what it read before the stop in this session (each is checked
         # against the file as it is now); after Meitapo closed it reads again.
         self._seen.setdefault(chat.id, {})
@@ -1346,6 +1382,10 @@ class ChatService:
             for step in range(MAX_STEPS):
                 if step:
                     self._shorten_if_full(chat)
+                    if (terms := self._contract_edits.pop(chat.id, None)) is not None:
+                        chat.messages.append(Message(
+                            role="note", kind="contract", content=CONTRACT_EDITED.format(contract=terms.text()),
+                        ))  # fmt: skip
                     answer = Message(role="assistant", status="streaming")
                     chat.messages.append(answer)
                     self._touch(chat)

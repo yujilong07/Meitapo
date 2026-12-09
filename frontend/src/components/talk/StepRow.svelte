@@ -2,6 +2,7 @@
      (a push back to work, a diagnosis, compaction, stopping the attempts), or how a step of
      the model ended when it did not end well (cut, stopped, an error, a repeated answer). -->
 <script lang="ts">
+  import ClipboardCheck from "@lucide/svelte/icons/clipboard-check";
   import Lightbulb from "@lucide/svelte/icons/lightbulb";
   import OctagonX from "@lucide/svelte/icons/octagon-x";
   import Play from "@lucide/svelte/icons/play";
@@ -90,6 +91,8 @@
   <Row tone="warn" icon={OctagonX} verb={t("act.meitapo")}>
     <div class="atext" title={d.error}>{t("message.app_error")}</div>
   </Row>
+{:else if m.kind === "contract"}
+  <Row tone="app" icon={ClipboardCheck} verb={t("act.meitapo")}><div class="atext">{t("message.contract_edited")}</div></Row>
 {:else if m.kind === "resumed"}
   <Row tone="app" icon={Play} verb={t("act.meitapo")}><div class="atext">{tx(`message.resumed.${d.why}`)}</div></Row>
 {:else if m.kind === "push"}

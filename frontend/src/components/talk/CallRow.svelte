@@ -23,7 +23,7 @@
   import type { Component } from "svelte";
   import { lang, t, tf, tn, toolText, tx } from "../../lib/i18n";
   import { hunks } from "../../lib/format";
-  import { decide, notify, undoChange } from "../../lib/store.svelte";
+  import { app, decide, editContract, notify, undoChange } from "../../lib/store.svelte";
   import type { ToolCall } from "../../lib/types";
   import Out from "./Out.svelte";
   import Row from "./Row.svelte";
@@ -113,6 +113,32 @@
       return [];
     }
   });
+  // It may be changed while its task works, or waits for the user's approval (the review
+  // judges it at the end; the core refuses once the task is over).
+  // Only the latest task's contract: an earlier task's is a record.
+  const latestTask = $derived.by(() => {
+    const messages = app.current?.messages ?? [];
+    const since = messages.findLastIndex((m) => m.role === "user");
+    return messages.slice(since + 1).some((m) => m.tool_calls.some((c) => c.id === call.id));
+  });
+  const contractOpen = $derived(
+    !!contract &&
+      latestTask &&
+      app.tasks.some((task) => task.chat_id === app.current?.id && ["running", "checking", "waiting"].includes(task.stage)),
+  );
+  let editing = $state(false);
+  let draft = $state("");
+  let draftChanges = $state(true);
+  function startEdit() {
+    draft = (contract ?? []).join("\n");
+    draftChanges = call.detail?.changes !== "no";
+    editing = true;
+  }
+  const draftItems = $derived(draft.split("\n").map((line) => line.trim()).filter(Boolean));
+  async function saveEdit() {
+    await act(() => editContract(call.id, draftChanges, draftItems));
+    editing = false;
+  }
   const result = $derived.by((): string => {
     if (asksAccess) return "";
     if (denied) return t("act.no.you");
@@ -224,8 +250,24 @@
   {:else if awaiting && call.command}
     <pre class="cmd"><span>{call.command.cwd} $</span> {call.command.command}</pre>
   {/if}
-  {#if contract?.length}
+  {#if editing}
+    <div class="contract-edit">
+      <textarea rows={Math.max(3, draftItems.length + 1)} bind:value={draft} aria-label={t("act.contract.edit.hint")}></textarea>
+      <div class="hint">{t("act.contract.edit.hint")}</div>
+      <label><input type="checkbox" bind:checked={draftChanges} />{t("act.contract.edit.changes")}</label>
+      <div class="askrow">
+        <button class="btn small card-btn" disabled={busy} onclick={() => (editing = false)}>{t("act.contract.edit.cancel")}</button>
+        <button class="btn small primary" disabled={busy || !draftItems.length || draftItems.length > 6} onclick={saveEdit}>{t("act.contract.edit.save")}</button>
+      </div>
+    </div>
+  {:else if contract?.length}
     <ol class="contract">{#each contract as item, i (`${i}`)}<li>{item}</li>{/each}</ol>
+    {#if contractOpen || call.detail?.edited === "yes"}
+      <div class="aside">
+        {#if call.detail?.edited === "yes"}<span>{t("act.contract.edited")}</span>{/if}
+        {#if contractOpen}<button class="undo" disabled={busy} onclick={startEdit}>{t("act.contract.edit")}</button>{/if}
+      </div>
+    {/if}
   {/if}
   {#if mcpArgs}<Out text={mcpArgs} open={awaiting} />{/if}
   {#if output}<Out text={output.text} kind={output.kind} end={output.end} open={awaiting} />{/if}
@@ -330,6 +372,34 @@
     border: 1px solid var(--separator);
     font-size: 13px;
     line-height: 1.55;
+    color: var(--label);
+  }
+
+  .contract-edit {
+    margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--secondary);
+  }
+
+  .contract-edit textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--separator);
+    background: var(--card);
+    color: var(--label);
+    font: 13px/1.55 inherit;
+    resize: vertical;
+  }
+
+  .contract-edit label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     color: var(--label);
   }
 

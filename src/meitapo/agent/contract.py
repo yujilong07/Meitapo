@@ -23,6 +23,7 @@ from meitapo.agent import structured
 
 TOOL = "task_contract"  # how the contract shows in the task: a step the app made
 MAX_ITEMS = 6
+ITEM_CHARS = 300  # one condition, as the user may write it
 ANSWER_TOKENS = 400
 REQUEST_CHARS = 3000  # of the request, from its end (the newest words)
 
@@ -73,6 +74,16 @@ class Contract:
         if not isinstance(items, list) or "changes" not in detail:
             return None
         return cls(changes=detail["changes"] == "yes", done_when=tuple(str(i) for i in items))
+
+
+def edited(changes: bool, items: list[str]) -> Contract | None:
+    """A contract as the user wrote it: blank and repeated items dropped; None when no
+    item is left or there are too many or too long."""
+    kept = list(dict.fromkeys(" ".join(str(i).split()) for i in items))
+    kept = [i for i in kept if i]
+    if not kept or len(kept) > MAX_ITEMS or any(len(i) > ITEM_CHARS for i in kept):
+        return None
+    return Contract(changes=changes, done_when=tuple(kept))
 
 
 def parse(text: str) -> Contract:

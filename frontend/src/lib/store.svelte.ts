@@ -251,6 +251,11 @@ export async function decide(callId: string, decision: "approve" | "reject" | "a
   if (app.current) await post(`/chats/${app.current.id}/tools/${callId}`, { decision });
 }
 
+/** The user's version of the running task's contract (agent/contract.py). */
+export async function editContract(callId: string, changes: boolean, doneWhen: string[]): Promise<void> {
+  if (app.current) await post(`/chats/${app.current.id}/contract/${callId}`, { changes, done_when: doneWhen });
+}
+
 export async function undoChange(changeId: string): Promise<void> {
   if (app.current) await post(`/chats/${app.current.id}/changes/${changeId}/undo`);
 }
