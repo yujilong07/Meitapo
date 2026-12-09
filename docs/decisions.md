@@ -1272,6 +1272,15 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   `clip`, which LM Studio keeps beside the model) or a model with one merged in (llama.cpp
   does not load either), and a header that cannot be read. The quant comes from the file
   name, else the header's file type.
-- Not yet: finding LM Studio's or Hugging Face's cache folders by themselves (as Ollama's
-  models are found); a vision model's mmproj used for images (step 8).
+- LM Studio's and Hugging Face's cache models are found by themselves at each start, as
+  Ollama's are (`models/apps.py`; one registration path for all three, `sync_found`):
+  `~/.lmstudio/models` and `~/.cache/lm-studio/models` (`<publisher>/<repo>/<file>`), and
+  the cache `huggingface_hub` uses (`HF_HUB_CACHE`, `HF_HOME/hub`, the XDG cache), the
+  revision `refs/main` names first. A file from a repo the catalog downloads from takes
+  the catalog's id and name. Image add-ons are passed over; a split model still missing
+  parts (downloading) is not listed. "Remove" is refused for them with where to do it
+  (`market.other_app`): unlisted, the next start would find them again. A folder the
+  user chose in LM Studio is not read from its settings (not documented): such a model
+  is added from a file.
+- Not yet: a vision model's mmproj used for images (step 8).
 

@@ -27,6 +27,7 @@ from meitapo.models.derive import (
 )
 from meitapo.models.gguf import GgufError, GgufInfo, read_gguf_file
 from meitapo.models.hub import RemoteQuant, fetch_sampling, file_url
+from meitapo.models.apps import Found
 from meitapo.models.ollama import OllamaModel, Skipped, carries_projector, quant_of
 from meitapo.paths import models_dir, nearest_existing
 
@@ -147,39 +148,58 @@ class ModelStore:
     def sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[list[InstalledModel], list[Skipped]]:
         """Register the user's Ollama models where they lie, and forget those Ollama no
         longer has. Returns what was added, and the models that cannot run (and why)."""
-        with _REGISTRY:
-            return self._sync_ollama(found)
+        return self.sync_found("ollama", tuple(m.found() for m in found))
 
-    def _sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[list[InstalledModel], list[Skipped]]:
+    def sync_found(
+        self, app: str, found: tuple[Found, ...], catalog: Catalog | None = None
+    ) -> tuple[list[InstalledModel], list[Skipped]]:
+        """Register the models another app keeps here (models/apps.py, models/ollama.py)
+        where they lie, and forget those whose files are gone. A model from a repo the
+        catalog downloads from takes the catalog's id, name and roles."""
+        with _REGISTRY:
+            return self._sync_found(app, found, catalog)
+
+    def _sync_found(
+        self, app: str, found: tuple[Found, ...], catalog: Catalog | None
+    ) -> tuple[list[InstalledModel], list[Skipped]]:
         models = self.list()
-        kept = [m for m in models if not m.source.startswith("ollama:") or m.path.is_file()]
+        kept = [m for m in models if not m.source.startswith(f"{app}:") or all(f.is_file() for f in m.files)]
         known = {m.path.resolve() for m in kept}
         taken = {(m.id, m.quant) for m in kept}
         added: list[InstalledModel] = []
         skipped: list[Skipped] = []
         for model in found:
-            if model.blob.resolve() in known:
+            if model.files[0].resolve() in known:
                 continue
             try:
-                info = read_gguf_file(model.blob)
+                info = _read_parts(model.files)
+                if info.metadata.get("general.architecture") == "clip":
+                    continue  # an image add-on beside a model, not a model
                 if carries_projector([t.name for t in info.tensors]):
                     detail = "its file carries a vision encoder llama.cpp does not load"
-                    skipped.append(Skipped(name=model.name, reason="vision_in_file", detail=detail))
+                    skipped.append(Skipped(name=model.name, reason="vision_in_file", detail=detail, app=app))
                     continue
-                quant = quant_of(info.metadata) or "CUSTOM"
-                if (model.model_id, quant) in taken:
-                    continue  # the same name installed another way
-                spec = spec_from_gguf(
-                    info, model_id=model.model_id, quant=quant, file_size=model.blob.stat().st_size
-                )
-            except (OSError, GgufError) as exc:
-                skipped.append(Skipped(name=model.name, reason="unreadable", detail=str(exc)))
+                quant = quant_from_filename(model.files[0].name) or quant_of(info.metadata) or "CUSTOM"
+                identity = _catalog_entry(catalog, model.repo) if catalog is not None and model.repo else None
+                model_id = identity.id if identity is not None else model.model_id
+                if (model_id, quant) in taken:
+                    continue  # the same model and quant installed another way
+                size = sum(f.stat().st_size for f in model.files)
+                roles = identity.roles if identity is not None else ("main", "reviewer")
+                spec = spec_from_gguf(info, model_id=model_id, quant=quant, file_size=size, roles=roles)
+            except (OSError, GgufError, ValueError) as exc:
+                skipped.append(Skipped(name=model.name, reason="unreadable", detail=str(exc), app=app))
                 continue
-            spec = spec.model_copy(update={"name": model.name, "family": family_of(model.name.split("/")[-1])})
+            if identity is not None:
+                spec = spec.model_copy(update={"name": identity.name, "family": identity.family, "quality": identity.quality})
+            elif app == "ollama":
+                spec = spec.model_copy(update={"name": model.name, "family": family_of(model.name.split("/")[-1])})
+            if model.repo:
+                spec = spec.model_copy(update={"gguf_repo": model.repo})
             if spec.sampling is None and model.sampling is not None:  # the file's own settings win
-                spec = spec.model_copy(update={"sampling": model.sampling, "sampling_from": "ollama"})
-            added.append(InstalledModel(spec=spec, quant=quant, files=(model.blob,), source=model.source, managed=False))
-            taken.add((model.model_id, quant))
+                spec = spec.model_copy(update={"sampling": model.sampling, "sampling_from": app})
+            added.append(InstalledModel(spec=spec, quant=quant, files=model.files, source=model.source, managed=False))
+            taken.add((model_id, quant))
         if added or len(kept) != len(models):
             self._save([*kept, *added])
         return added, skipped
@@ -320,6 +340,11 @@ def _split_parts(first: Path) -> tuple[Path, ...]:
     if missing:
         raise FileNotFoundError(f"missing parts of a split model: {missing}")
     return parts
+
+
+def _catalog_entry(catalog: Catalog, repo: str) -> ModelSpec | None:
+    """The catalog's model downloaded from this repo (as `models.market.identity`)."""
+    return next((m for m in catalog if m.gguf_repo == repo), None)
 
 
 def _read_parts(files: tuple[Path, ...]) -> GgufInfo:

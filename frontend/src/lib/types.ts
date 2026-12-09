@@ -56,7 +56,8 @@ export interface RuntimeState {
   cuda_offer: { download_bytes: number; current: BuildSpeed | null } | null;
   build_trial: BuildTrial | null;
   substitute: Substitute | null;
-  ollama_skipped: { name: string; reason: "vision_in_file" | "unreadable"; detail: string }[];
+  // Models other apps keep (Ollama, LM Studio, Hugging Face's cache) that cannot run here.
+  found_skipped: { name: string; reason: "vision_in_file" | "unreadable"; detail: string; app: string }[];
   // The stronger installed model that reviews the work (decision 55); null: the model itself.
   reviewer: { model_id: string; name: string; quant: string; alongside: boolean; est_decode_tps: number } | null;
 }

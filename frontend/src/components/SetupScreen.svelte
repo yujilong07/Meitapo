@@ -132,7 +132,9 @@
             <span class="tags">
               {#if choice.recommended}<span class="tag ac">{t("setup.recommended")}</span>{/if}
               {#if choice.installed}<span class="tag">{t("setup.installed")}</span>{/if}
-              {#if choice.source === "ollama"}<span class="tag" title={t("setup.from_ollama.title")}>{t("setup.from_ollama")}</span>{/if}
+              {#if choice.source && ["ollama", "lmstudio", "hf-cache"].includes(choice.source)}
+                <span class="tag" title={t("setup.from_app.title")}>{t(`app.from.${choice.source}` as never)}</span>
+              {/if}
             </span>
             {#if choice.fits}
               <span class="nums">

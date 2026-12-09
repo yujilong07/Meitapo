@@ -277,6 +277,29 @@ def test_ollama_models_are_removed_in_ollama_and_helpers_are_not_offered_as_main
     runtime.stop()
 
 
+def test_lm_studio_and_hugging_face_cache_models_are_offered_and_removed_there(tmp_path: Path):
+    from meitapo.models.apps import find_hf_cache, find_lmstudio
+
+    studio = tmp_path / "lmstudio"
+    model = studio / "someone" / "Home-Coder-GGUF" / "Home-Coder-Q5_K_M.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(dense_model(layers=4))
+    deps, _ = _deps(tmp_path)
+    deps.find_apps = lambda: (*find_lmstudio((studio,)), *find_hf_cache(tmp_path / "hub"))
+    bus = RecordingBus()
+    runtime = ModelRuntime(bus, deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    choice = next(c for c in runtime.state.choices if c.id == "home-coder")
+    assert choice.installed and choice.source == "lmstudio"  # shown "from LM Studio"
+    market = ModelMarket(runtime, bus)
+    with pytest.raises(Refusal) as refused:
+        market.remove("home-coder", "Q5_K_M")  # unlisted, the next start would find it again
+    assert refused.value.code == "market.other_app" and refused.value.params["app"] == "lmstudio"
+    assert model.exists()
+    runtime.stop()
+
+
 def test_a_download_waiting_for_the_same_file_can_be_cancelled(tmp_path: Path):
     from meitapo.models.hub import find_quant, list_quants
     from meitapo.models.store import _pulling

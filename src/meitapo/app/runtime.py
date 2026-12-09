@@ -61,6 +61,7 @@ from meitapo.errors import Refusal
 from meitapo.hardware import HardwareProfile, detect
 from meitapo.hardware.types import Backend, GiB, Note
 from meitapo.models.hub import find_quant, list_quants
+from meitapo.models.apps import HF_CACHE, LMSTUDIO, Found, find_all
 from meitapo.models.ollama import OllamaModel, Skipped, find_models
 from meitapo.models.store import InstalledModel, ModelStore, with_installed
 from meitapo.paths import data_dir
@@ -114,7 +115,8 @@ class ModelChoice(BaseModel):
     est_prefill_tps: float | None
     fits: bool = True  # False: does not fit in the memory free right now
     needed_bytes: int | None = None  # memory it needs, when it does not fit
-    source: str | None = None  # installed from: "hf", "ollama" (used where Ollama keeps it), "local"
+    # Installed from: "hf", "local", or the app that keeps it ("ollama", "lmstudio", "hf-cache").
+    source: str | None = None
 
 
 class HardwareSummary(BaseModel):
@@ -171,7 +173,7 @@ class RuntimeState(BaseModel):
     cuda_offer: CudaOffer | None = None
     build_trial: BuildTrial | None = None  # how the last try went
     substitute: Substitute | None = None
-    ollama_skipped: tuple[Skipped, ...] = ()  # the user's Ollama models that cannot run here
+    found_skipped: tuple[Skipped, ...] = ()  # models other apps keep that cannot run here
     # The stronger installed model that reviews the work (decision 55); None: the main
     # model reviews its own work with a fresh context.
     reviewer: ReviewerView | None = None
@@ -224,6 +226,7 @@ class RuntimeDeps:
     detect: Callable[[], HardwareProfile] = detect
     store: ModelStore = field(default_factory=ModelStore)
     find_ollama: Callable[[], tuple[OllamaModel, ...]] = find_models  # the user's Ollama models
+    find_apps: Callable[[], tuple[Found, ...]] = find_all  # LM Studio's and Hugging Face's cache
     calibrations: CalibrationStore = field(default_factory=CalibrationStore)
     find_engine: Callable[[], EngineInstall | None] = installed_engine
     install_engine: Callable[[httpx.Client, HardwareProfile, ProgressFn], EngineInstall] = (
@@ -373,8 +376,14 @@ class ModelRuntime:
             old.stop()
         self._set(phase=Phase.DETECTING, step="Detecting hardware", error=None, error_code=None, progress=None, model=None)
         self._hardware = self.deps.detect()
+        # Models other apps keep here, used where they lie (models/ollama.py, models/apps.py).
         _, skipped = self.deps.store.sync_ollama(self.deps.find_ollama())
-        self._set(ollama_skipped=tuple(skipped))
+        others = self.deps.find_apps()
+        catalog = Catalog.load_default()
+        for app in (LMSTUDIO, HF_CACHE):
+            _, more = self.deps.store.sync_found(app, tuple(m for m in others if m.app == app), catalog)
+            skipped += more
+        self._set(found_skipped=tuple(skipped))
         engine = self._usable_engine()
         profile = self._profile
         assert profile is not None

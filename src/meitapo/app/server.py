@@ -91,7 +91,7 @@ class RemoveModelRequest(BaseModel):
 _MARKET_STATUS = {
     "market.offline": 502, "market.not_found": 404, "market.bad_repo": 400, "market.busy": 409,
     "market.in_use": 409, "market.ollama": 409, "market.preparing": 409, "market.not_installed": 404, "market.no_download": 404, "market.not_ready": 409,
-    "market.import_missing": 404, "market.import_parts": 404,
+    "market.import_missing": 404, "market.import_parts": 404, "market.other_app": 409,
 }  # fmt: skip
 
 

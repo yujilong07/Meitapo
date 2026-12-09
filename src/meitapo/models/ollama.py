@@ -25,6 +25,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from meitapo.catalog.spec import Sampling
+from meitapo.models.apps import Found
 
 MODEL_LAYER = "application/vnd.ollama.image.model"
 PARAMS_LAYER = "application/vnd.ollama.image.params"
@@ -60,6 +61,9 @@ class OllamaModel(BaseModel):
     @property
     def source(self) -> str:
         return f"ollama:{self.name}"
+
+    def found(self) -> Found:
+        return Found(app="ollama", name=self.name, files=(self.blob,), model_id=self.model_id, sampling=self.sampling)
 
 
 def model_dirs(env: Mapping[str, str] | None = None, home: Path | None = None) -> tuple[Path, ...]:
@@ -161,13 +165,18 @@ def _read(root: Path, manifest: Path) -> OllamaModel | None:
 
 
 class Skipped(BaseModel):
-    """An Ollama model Meitapo cannot run, and why (`reason` is stable, for the UI)."""
+    """A model another app keeps that Meitapo cannot run, and why (`reason` is stable,
+    for the UI)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str
     reason: Literal["vision_in_file", "unreadable"]
     detail: str  # English
+    app: str = "ollama"  # "ollama", "lmstudio", "hf-cache"
 
     def describe(self) -> str:
-        return f"Ollama's {self.name} cannot run here: {self.detail}."
+        return f"{_APP_NAMES.get(self.app, self.app)}'s {self.name} cannot run here: {self.detail}."
+
+
+_APP_NAMES = {"ollama": "Ollama", "lmstudio": "LM Studio", "hf-cache": "Hugging Face's cache"}

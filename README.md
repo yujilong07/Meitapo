@@ -93,7 +93,8 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
 1. ✅ Hardware profile, model catalog, planner
 2. ✅ Model downloads and import, llama.cpp install and serving, benchmark; ✅ a model
    store: any GGUF model on Hugging Face, judged for this machine before it is downloaded;
-   ✅ a GGUF file the user already has, added from the store where it lies
+   ✅ a GGUF file the user already has, added from the store where it lies; ✅ Ollama's,
+   LM Studio's and Hugging Face's cache models found and used where they lie
 3. Desktop app (✅ window, automatic setup, chat), then the agent core: tool
    calls constrained by JSON schema, file access with permissions, diffs and undo;
    ✅ a task plan that outlives the context; the working habits the models get are in

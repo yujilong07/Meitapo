@@ -226,6 +226,7 @@ def _deps(tmp_path: Path, *, engine: bool = True) -> tuple[RuntimeDeps, list[Fak
         detect=lambda: load_profile("laptop_i7_mx150_nouveau"),
         store=store,
         find_ollama=lambda: (),
+        find_apps=lambda: (),
         calibrations=CalibrationStore(tmp_path / "calibration.json"),
         find_engine=lambda: fake_engine if installed["engine"] else None,
         install_engine=install_engine,
@@ -281,7 +282,7 @@ def test_the_users_ollama_models_are_offered_and_run_where_they_lie(tmp_path: Pa
     assert runtime.wait_idle(10)
     choice = next(c for c in runtime.state.choices if c.id == "gemma4-12b-it-qat")
     assert choice.installed and choice.source == "ollama" and choice.name == "gemma4:12b-it-qat"
-    assert [s.name for s in runtime.state.ollama_skipped] == ["vision:4b"]  # said, not hidden
+    assert [s.name for s in runtime.state.found_skipped] == ["vision:4b"]  # said, not hidden
 
     runtime.choose("gemma4-12b-it-qat", "Q4_0")
     assert runtime.wait_idle(10)

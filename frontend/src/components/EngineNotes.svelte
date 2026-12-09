@@ -54,8 +54,8 @@
   {:else if trial}
     <p>{trialText}</p>
   {/if}
-  {#each runtime.ollama_skipped as item (item.name)}
-    <p title={item.detail}>{tf(`ollama.skipped.${item.reason}`, { name: item.name })}</p>
+  {#each runtime.found_skipped as item (item.app + item.name)}
+    <p title={item.detail}>{tf(`found.skipped.${item.reason}`, { name: item.name, from: t(`app.from.${item.app}` as never) })}</p>
   {/each}
   {@render children?.()}
 </div>

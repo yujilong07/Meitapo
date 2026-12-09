@@ -29,6 +29,7 @@ from meitapo.download import DownloadError
 from meitapo.errors import Refusal
 from meitapo.models import market
 from meitapo.models.hub import HubError, RemoteQuant, find_quant, list_quants
+from meitapo.models.apps import HF_CACHE, LMSTUDIO
 from meitapo.models.gguf import GgufError
 from meitapo.models.store import NoDiskSpace, NotAModel
 
@@ -177,6 +178,9 @@ class ModelMarket:
             # Ollama's models are listed from Ollama itself: unlisted, they come back.
             name = found.source.removeprefix("ollama:")
             raise Refusal(f"{name} belongs to Ollama: remove it there", "market.ollama", name=name)
+        if found is not None and found.source.startswith((f"{LMSTUDIO}:", f"{HF_CACHE}:")):
+            app, name = found.source.split(":", 1)  # found there again at the next start
+            raise Refusal(f"{name} belongs to {app}: remove it there", "market.other_app", name=name, app=app)
         try:
             self.runtime.deps.store.remove(model_id, quant)
         except (KeyError, ValueError) as exc:

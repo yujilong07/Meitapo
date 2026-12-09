@@ -28,6 +28,8 @@
   let { onClose }: { onClose: () => void } = $props();
 
   type Tab = "for_you" | "search" | "installed";
+  // Models another app keeps: removed in that app (Meitapo would find them again).
+  const OTHER_APPS = ["ollama", "lmstudio", "hf-cache"];
   const TABS: readonly Tab[] = ["for_you", "search", "installed"];
   let tab = $state<Tab>("for_you");
 
@@ -222,7 +224,7 @@
       <span class="tags">
         {#if o.top}<span class="tag ac">{t("setup.recommended")}</span>{/if}
         {#if f?.installed}<span class="tag">{t("setup.installed")}</span>{/if}
-        {#if o.source === "ollama"}<span class="tag">{t("store.source.ollama")}</span>{/if}
+        {#if o.source && OTHER_APPS.includes(o.source)}<span class="tag">{t(`app.from.${o.source}` as never)}</span>{/if}
         {#if o.source === "local"}<span class="tag">{t("store.source.local")}</span>{/if}
       </span>
     </header>
@@ -266,8 +268,8 @@
           {#if inUse(o, f)}
             <span class="ok"><Check size={14} /> {t("store.in_use")}</span>
           {:else}
-            {#if o.source === "ollama"}
-              <span class="faint" title={tf("store.ollama.managed.title", { name: o.name })}>{t("store.ollama.managed")}</span>
+            {#if o.source && OTHER_APPS.includes(o.source)}
+              <span class="faint" title={tf(`store.${o.source}.managed.title` as never, { name: o.name })}>{t(`store.${o.source}.managed` as never)}</span>
             {:else if o.managed !== undefined}
               {@const key = `${o.model_id}|${f.quant}`}
               <button class="btn small" class:danger={confirmRemove === key} onclick={() => remove(o, f)}>
