@@ -1258,3 +1258,20 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   count says which split, and calibration records it); `--cpu-moe` for all experts (the
   count is chosen to fill the card).
 
+## 59. A GGUF file the user has is added from the store, where it lies (2026-12-09)
+- People who tried other apps (LM Studio, a download from a model page) have GGUF files
+  already; only the CLI could add them (`meitapo models import`). The store's "Installed"
+  tab now adds one: in the window through its own file dialog (opened by the core, as
+  for folders: the page's content policy forbids pywebview's JavaScript bridge), in a
+  browser tab by a typed path.
+- The file is registered where it lies, never copied (a model is gigabytes) and never
+  deleted by "remove" (it is unlisted). Only its header is read; the answer is the same
+  judgement as for a download (how it would run here).
+- Refused with a reason the interface translates: no such file, not `.gguf`, a part of
+  a split model whose other parts are missing, an image add-on (`mmproj`, architecture
+  `clip`, which LM Studio keeps beside the model) or a model with one merged in (llama.cpp
+  does not load either), and a header that cannot be read. The quant comes from the file
+  name, else the header's file type.
+- Not yet: finding LM Studio's or Hugging Face's cache folders by themselves (as Ollama's
+  models are found); a vision model's mmproj used for images (step 8).
+

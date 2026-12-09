@@ -13,7 +13,7 @@ from meitapo.catalog.spec import ModelSpec
 from meitapo.models.gguf import GgufError
 from meitapo.download import DownloadError, RemoteFile, download_file
 from meitapo.models.hub import HubError, find_quant, list_quants, remote_spec
-from meitapo.models.store import ModelStore, with_installed
+from meitapo.models.store import ModelStore, NotAModel, with_installed
 from meitapo.planner import assign, plan
 
 REPO = "org/Tiny-GGUF"
@@ -202,6 +202,22 @@ def test_import_rejects_missing_parts_and_non_gguf(tmp_path: Path):
     junk.write_bytes(b"not a model at all")
     with pytest.raises(GgufError):
         store.import_file(junk)
+
+
+def test_import_refuses_an_image_add_on_and_reads_the_quant_from_the_header(tmp_path: Path):
+    store = ModelStore(tmp_path)
+    mmproj = tmp_path / "mmproj-F16.gguf"  # LM Studio keeps these beside the model
+    mmproj.write_bytes(gguf_bytes({"general.architecture": "clip"}, [("v.blk.0.attn_q.weight", (64, 64))]))
+    with pytest.raises(NotAModel, match="mmproj"):
+        store.import_file(mmproj)
+    merged = tmp_path / "with-vision.gguf"  # Ollama's own format: the encoder inside
+    merged.write_bytes(gguf_bytes({"general.architecture": "llama"}, [("v.patch_embd.weight", (16, 16))]))
+    with pytest.raises(NotAModel, match="vision encoder"):
+        store.import_file(merged)
+    plain = tmp_path / "my-model.gguf"  # no quant in the name: the header's file type says it
+    plain.write_bytes(dense_model(layers=2, **{"general.file_type": 15}))
+    assert store.import_file(plain).quant == "Q4_K_M"
+    assert store.list() and all(m.files[0] == plain for m in store.list())
 
 
 def test_installed_models_join_the_catalog_and_the_plan(tmp_path: Path, catalog: Catalog):

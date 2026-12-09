@@ -25,7 +25,7 @@ from meitapo.models.derive import (
     quant_from_filename,
     spec_from_gguf,
 )
-from meitapo.models.gguf import GgufError, read_gguf_file
+from meitapo.models.gguf import GgufError, GgufInfo, read_gguf_file
 from meitapo.models.hub import RemoteQuant, fetch_sampling, file_url
 from meitapo.models.ollama import OllamaModel, Skipped, carries_projector, quant_of
 from meitapo.paths import models_dir, nearest_existing
@@ -38,6 +38,11 @@ _REGISTRY = threading.RLock()
 # quantisation (the second waits, then finds the files there).
 _PULLS: dict[Path, threading.Lock] = {}
 _PULLS_GUARD = threading.Lock()
+
+
+class NotAModel(GgufError):
+    """A GGUF file llama.cpp does not run as a model: a vision add-on (mmproj), or a model
+    file with one merged in (Ollama's own format)."""
 
 
 class NoDiskSpace(DownloadError):
@@ -124,10 +129,19 @@ class ModelStore:
     def import_file(
         self, path: Path, *, model_id: str | None = None, roles: tuple[Role, ...] = ("main", "reviewer")
     ) -> InstalledModel:
-        """Register a GGUF file already on disk (no copy). Pass part 1 of a split model."""
+        """Register a GGUF file already on disk (no copy). Pass part 1 of a split model.
+        Raises FileNotFoundError, GgufError (NotAModel for a vision add-on)."""
         files = _split_parts(path.resolve())
-        quant = quant_from_filename(path.name) or "CUSTOM"
-        spec = _spec_from_files(files, model_id or model_id_from_filename(path.name), quant, roles)
+        info = _read_parts(files)
+        if info.metadata.get("general.architecture") == "clip":
+            raise NotAModel(f"{path.name} is a vision add-on (mmproj), not a model")
+        if carries_projector([t.name for t in info.tensors]):
+            raise NotAModel(f"{path.name} carries a vision encoder llama.cpp does not load")
+        quant = quant_from_filename(path.name) or quant_of(info.metadata) or "CUSTOM"
+        spec = spec_from_gguf(
+            info, model_id=model_id or model_id_from_filename(path.name), quant=quant,
+            file_size=sum(f.stat().st_size for f in files), roles=roles,
+        )  # fmt: skip
         return self._add(InstalledModel(spec=spec, quant=quant, files=files, source="local", managed=False))
 
     def sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[list[InstalledModel], list[Skipped]]:
@@ -308,13 +322,16 @@ def _split_parts(first: Path) -> tuple[Path, ...]:
     return parts
 
 
-def _spec_from_files(files: tuple[Path, ...], model_id: str, quant: str, roles: tuple[Role, ...]) -> ModelSpec:
+def _read_parts(files: tuple[Path, ...]) -> GgufInfo:
     try:
-        info = merge_parts([read_gguf_file(f) for f in files])
+        return merge_parts([read_gguf_file(f) for f in files])
     except OSError as exc:
         raise GgufError(f"cannot read {files[0]}: {exc}") from exc
+
+
+def _spec_from_files(files: tuple[Path, ...], model_id: str, quant: str, roles: tuple[Role, ...]) -> ModelSpec:
     size = sum(f.stat().st_size for f in files)
-    return spec_from_gguf(info, model_id=model_id, quant=quant, file_size=size, roles=roles)
+    return spec_from_gguf(_read_parts(files), model_id=model_id, quant=quant, file_size=size, roles=roles)
 
 
 def _check_disk_space(target_dir: Path, files: tuple[RemoteFile, ...]) -> None:

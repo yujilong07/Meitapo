@@ -97,7 +97,8 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
-            pick_folder=picker if window else None, mcp=hub, market=ModelMarket(runtime, bus),
+            pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
+            mcp=hub, market=ModelMarket(runtime, bus),
         )  # fmt: skip
     )
 
@@ -205,6 +206,19 @@ class FolderPicker:
         dialog = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
         # Safe from the API's thread: pywebview runs the dialog on the window's thread and waits.
         chosen = self.window.create_file_dialog(dialog, directory=str(folder))
+        return str(chosen[0]) if chosen else None
+
+    def model_file(self) -> str | None:
+        """A .gguf file the user picks (part 1 of a split model)."""
+        import webview
+
+        if self.window is None:
+            return None
+        dialog = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
+        start = Path.home() / "Downloads"
+        chosen = self.window.create_file_dialog(
+            dialog, directory=str(start if start.is_dir() else Path.home()), file_types=("GGUF (*.gguf)",)
+        )
         return str(chosen[0]) if chosen else None
 
 

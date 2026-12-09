@@ -140,6 +140,41 @@ def test_the_store_over_the_api(tmp_path: Path):
     ctx.runtime.stop()
 
 
+def test_a_gguf_file_the_user_has_is_added_from_the_store(tmp_path: Path):
+    """The window's dialog (or a typed path without a window) -> the file is registered where
+    it lies and judged for this machine; what cannot be a model is refused with a reason."""
+    app, ctx = _app(tmp_path)
+    ctx.market = ModelMarket(ctx.runtime, ctx.bus)
+    ctx.runtime.choose("tiny", "Q4_K_M")
+    assert ctx.runtime.wait_idle(10)
+    mine = tmp_path / "downloads" / "Home-Coder-Q5_K_M.gguf"
+    mine.parent.mkdir()
+    mine.write_bytes(dense_model(layers=4))
+    ctx.pick_model = lambda: str(mine)
+    key = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        chosen = client.post("/api/pick-model", headers=key).json()["path"]
+        offer = client.post("/api/market/import", json={"path": chosen}, headers=key).json()["offer"]
+        assert (offer["model_id"], offer["source"], offer["fits"][0]["quant"]) == ("home-coder", "local", "Q5_K_M")
+        assert offer["fits"][0]["installed"] and mine.exists()  # registered where it lies
+        listed = client.get("/api/market/installed", headers=key).json()["offers"]
+        assert any(o["model_id"] == "home-coder" for o in listed)
+        assert any(c.id == "home-coder" for c in ctx.runtime.state.choices)  # ready to choose
+
+        def refused(path: str) -> tuple[int, str]:
+            answer = client.post("/api/market/import", json={"path": path}, headers=key)
+            return answer.status_code, answer.json()["code"]
+
+        assert refused(str(tmp_path / "nothing.gguf")) == (404, "market.import_missing")
+        (tmp_path / "notes.txt").write_text("hi")
+        assert refused(str(tmp_path / "notes.txt")) == (400, "market.import_not_gguf")
+        (tmp_path / "broken.gguf").write_bytes(b"GGUF but not really")
+        assert refused(str(tmp_path / "broken.gguf")) == (400, "market.import_unreadable")
+        ctx.pick_model = None  # a browser tab: no dialog, the path is typed instead
+        assert client.post("/api/pick-model", headers=key).status_code == 404
+    ctx.runtime.stop()
+
+
 def test_hugging_face_out_of_reach_is_said(tmp_path: Path):
     def offline(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no network")

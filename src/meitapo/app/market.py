@@ -16,6 +16,7 @@ import logging
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -28,7 +29,8 @@ from meitapo.download import DownloadError
 from meitapo.errors import Refusal
 from meitapo.models import market
 from meitapo.models.hub import HubError, RemoteQuant, find_quant, list_quants
-from meitapo.models.store import NoDiskSpace
+from meitapo.models.gguf import GgufError
+from meitapo.models.store import NoDiskSpace, NotAModel
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +110,30 @@ class ModelMarket:
             except httpx.HTTPError as exc:
                 raise Refusal(f"Hugging Face did not answer: {exc}", "market.offline") from exc
         return judged.model_dump(mode="json")
+
+    # -- a file the user has -----------------------------------------------------------
+
+    def import_file(self, path: str) -> dict:
+        """Register a GGUF file the user chose, where it lies (no copy), and return how it
+        would run here. Its header is read; nothing else is touched."""
+        chosen = Path(path.strip()).expanduser()
+        if not path.strip() or not chosen.is_file():
+            raise Refusal(f"no such file: {chosen}", "market.import_missing", path=str(chosen))
+        if chosen.suffix.lower() != ".gguf":
+            raise Refusal(f"{chosen.name} is not a .gguf file", "market.import_not_gguf", name=chosen.name)
+        store = self.runtime.deps.store
+        try:
+            model = store.import_file(chosen)
+        except FileNotFoundError as exc:  # a part of a split model is missing
+            raise Refusal(str(exc), "market.import_parts", name=chosen.name) from exc
+        except NotAModel as exc:
+            raise Refusal(str(exc), "market.import_vision", name=chosen.name) from exc
+        except (GgufError, ValueError) as exc:  # not a model llama.cpp knows, or a damaged header
+            raise Refusal(f"{chosen.name}: {exc}", "market.import_unreadable", name=chosen.name) from exc
+        self.runtime.refresh_choices()
+        return next(
+            o for o in self.installed() if o["model_id"] == model.id and o["fits"] and o["fits"][0]["quant"] == model.quant
+        )
 
     # -- downloads -------------------------------------------------------------------
 

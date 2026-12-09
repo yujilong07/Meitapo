@@ -63,6 +63,7 @@ class AppContext:
     reviews: ReviewService | None = None
     # The window's folder dialog (start folder -> chosen folder or None); None without a window.
     pick_folder: Callable[[str], str | None] | None = None
+    pick_model: Callable[[], str | None] | None = None  # its dialog for a .gguf file, the same way
     mcp: McpHub | None = None  # the MCP servers the user added, running
     market: ModelMarket | None = None  # the model store
 
@@ -77,6 +78,10 @@ class DownloadRequest(BaseModel):
     quant: str
 
 
+class ImportModelRequest(BaseModel):
+    path: str = Field(max_length=4096)
+
+
 class RemoveModelRequest(BaseModel):
     id: str
     quant: str
@@ -86,6 +91,7 @@ class RemoveModelRequest(BaseModel):
 _MARKET_STATUS = {
     "market.offline": 502, "market.not_found": 404, "market.bad_repo": 400, "market.busy": 409,
     "market.in_use": 409, "market.ollama": 409, "market.preparing": 409, "market.not_installed": 404, "market.no_download": 404, "market.not_ready": 409,
+    "market.import_missing": 404, "market.import_parts": 404,
 }  # fmt: skip
 
 
@@ -446,6 +452,17 @@ def create_app(ctx: AppContext) -> FastAPI:
     def market_cancel(download_id: str) -> dict:
         _store_call(lambda: _market().cancel(download_id))
         return {"ok": True}
+
+    @app.post("/api/pick-model")
+    def pick_model() -> dict:
+        """The window's dialog for a .gguf file (a plain `def`, as for folders)."""
+        if ctx.pick_model is None:
+            raise _refuse(404, "no window to show a file dialog in", "folder.no_dialog")
+        return {"path": ctx.pick_model()}
+
+    @app.post("/api/market/import")
+    def market_import(req: ImportModelRequest) -> dict:
+        return {"offer": _store_call(lambda: _market().import_file(req.path))}
 
     @app.post("/api/market/remove")
     def market_remove(req: RemoveModelRequest) -> dict:

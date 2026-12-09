@@ -238,6 +238,8 @@ export const storeOffer = (repo: string) =>
 export const storeDownload = (repo: string, quant: string) => post("/market/downloads", { repo, quant });
 export const storeCancel = (id: string) => post(`/market/downloads/${encodeURIComponent(id)}/cancel`);
 export const storeRemove = (id: string, quant: string) => post("/market/remove", { id, quant });
+export const storeImport = (path: string) => post<{ offer: Offer }>("/market/import", { path }).then((r) => r.offer);
+export const pickModelFile = () => post<{ path: string | null }>("/pick-model").then((r) => r.path);
 
 export async function tryCuda(): Promise<void> {
   await post("/runtime/try-cuda");

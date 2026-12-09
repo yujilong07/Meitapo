@@ -7,6 +7,7 @@
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import Cpu from "@lucide/svelte/icons/cpu";
   import Download from "@lucide/svelte/icons/download";
+  import FileUp from "@lucide/svelte/icons/file-up";
   import Gpu from "@lucide/svelte/icons/gpu";
   import MemoryStick from "@lucide/svelte/icons/memory-stick";
   import Search from "@lucide/svelte/icons/search";
@@ -19,8 +20,8 @@
   import { bytes, memory, speed, tokens } from "../lib/format";
   import { refusalText, t, tf } from "../lib/i18n";
   import {
-    app, chooseModel, notify, storeCancel, storeDownload, storeInstalled, storeOffer, storeRecommended,
-    storeRemove, storeSearch,
+    app, chooseModel, notify, pickModelFile, storeCancel, storeDownload, storeImport, storeInstalled, storeOffer,
+    storeRecommended, storeRemove, storeSearch,
   } from "../lib/store.svelte";
   import type { Download as Loading, Fit, Listing, Offer } from "../lib/types";
 
@@ -163,6 +164,36 @@
     } catch (error) {
       notify(error);
     }
+  }
+
+  // -- a GGUF file the user has: the window's dialog, else a typed path ----------------
+  let importPath = $state("");
+  let importing = $state(false);
+  let imported = $state<string | null>(null); // the name of the model just added
+
+  async function addFile(path: string | null) {
+    if (!path?.trim()) return;
+    importing = true;
+    imported = null;
+    try {
+      const added = await storeImport(path);
+      importPath = "";
+      imported = added.name;
+      installed = null;
+      recommended = null;
+      load("installed");
+    } catch (error) {
+      notify(error);
+    } finally {
+      importing = false;
+    }
+  }
+
+  const chooseFile = async () => addFile(await pickModelFile().catch((e) => (notify(e), null)));
+
+  function importTyped(event: Event) {
+    event.preventDefault();
+    addFile(importPath);
   }
 
   function message(error: unknown): string {
@@ -313,6 +344,19 @@
           {#each recommended as o (o.model_id)}{@render card(o)}{/each}
         {/if}
       {:else if tab === "installed"}
+        <div class="import">
+          <p class="lead small">{t("store.import.lead")}</p>
+          {#if app.canPickFolder}
+            <button class="btn small" disabled={importing} onclick={chooseFile}><FileUp size={13} /> {t("store.import.choose")}</button>
+          {:else}
+            <form class="search" onsubmit={importTyped}>
+              <FileUp size={15} />
+              <input bind:value={importPath} placeholder={t("store.import.placeholder")} aria-label={t("store.import.placeholder")} />
+              <button class="btn small primary" disabled={importing || !importPath.trim()}>{t("store.import.add")}</button>
+            </form>
+          {/if}
+          {#if imported}<span class="ok" aria-live="polite"><Check size={14} /> {tf("store.import.done", { name: imported })}</span>{/if}
+        </div>
         {#if installed === null}
           <div class="wait"><span class="spinner"></span>{t("store.loading")}</div>
         {:else if installed.length === 0}
@@ -614,6 +658,18 @@
     border-radius: var(--r-l);
     border: 1px solid var(--separator);
     background: var(--window);
+  }
+
+  .import {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .import .search {
+    align-self: stretch;
   }
 
   .search input {
