@@ -302,3 +302,19 @@ def test_the_work_gets_its_context_before_the_helpers(name: str, catalog: Catalo
     # guard and reviewer took the memory first.
     result = plan(load_profile(name), catalog)
     assert result.main.context >= Preferences().agent_context
+
+
+def test_an_installed_model_is_kept_over_a_download_that_gains_little(catalog: Catalog):
+    """Gemma 4 12B from Ollama (Q4_0) was installed, and the setup recommended downloading
+    Gemma 4 12B Q4_K_M: 7 GB for the same model. A download is recommended only when it
+    is DOWNLOAD_GAIN times as strong as what the user has."""
+    gemma = catalog.get("gemma-4-12b-it")
+    qat = gemma.model_copy(update={"id": "gemma4-12b-it-qat", "quants": ("Q4_0",), "file_size_gb": {"Q4_0": 7.0}})
+    merged = Catalog([*catalog, qat])
+    profile = load_profile("desktop_rtx3060_32gb")
+    assert plan(profile, merged).main.model_id == "gemma-4-12b-it"  # nothing installed: the best
+    kept = plan(profile, merged, installed=frozenset({("gemma4-12b-it-qat", "Q4_0")})).main
+    assert (kept.model_id, kept.quant) == ("gemma4-12b-it-qat", "Q4_0")
+    # A small model installed does not hold back a much stronger one.
+    small = plan(profile, merged, installed=frozenset({("qwen3.5-2b", "Q4_K_M")})).main
+    assert small.model_id == "gemma-4-12b-it"

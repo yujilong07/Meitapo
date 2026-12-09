@@ -46,9 +46,12 @@ def calibration_for(profile: HardwareProfile) -> Calibration | None:
     return CalibrationStore().load(profile)
 
 
-def make_plan(profile: HardwareProfile, catalog: Catalog, speed: str) -> RuntimePlan:
+def make_plan(
+    profile: HardwareProfile, catalog: Catalog, speed: str, installed: frozenset[tuple[str, str]] = frozenset()
+) -> RuntimePlan:
     try:
-        return plan(profile, catalog, Preferences(speed=SpeedPreference(speed)), calibration_for(profile))
+        prefs = Preferences(speed=SpeedPreference(speed))
+        return plan(profile, catalog, prefs, calibration_for(profile), installed)
     except NoFeasiblePlan as exc:
         raise CliError(f"no plan: {exc}") from exc
 

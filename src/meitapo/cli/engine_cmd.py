@@ -158,7 +158,7 @@ def resolve_target(args: argparse.Namespace) -> tuple[InstalledModel, Assignment
         except NoFeasiblePlan as exc:
             raise CliError(str(exc)) from exc
 
-    result = make_plan(profile, catalog, args.speed)
+    result = make_plan(profile, catalog, args.speed, frozenset((m.id, m.quant) for m in store.list()))
     chosen = {"main": result.main, "guard": result.guard, "reviewer": result.reviewer}[args.role]
     if chosen is None:
         raise CliError(f"the plan has no separate {args.role} model; serve --role main instead")

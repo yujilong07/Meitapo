@@ -1180,9 +1180,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   a KV cache (Qwen3.5: one in four), the sliding-window layout (Gemma 4), exact file sizes.
   Gemma 4 E2B/E4B count their per-layer embedding tables as parameters (4.6B, 7.5B); those
   are looked up, not multiplied, so `active_params_b` is the "E" size of their names.
-- A model of an old generation has `superseded_by`: it is not offered while its successor
-  is in the catalog, and is offered as before once installed (`with_installed` clears the
-  mark). The ranking is still by size (`ModelSpec.score`), which cannot tell generations
+- A model of an old generation has `superseded_by`: it is not recommended while its
+  successor is in the catalog. Installed, it stays the user's to choose (the setup lists
+  it, and it is planned by id); the recommendation is the new generation (updated
+  2026-12-09: Qwen3.5 2B passed 6-8 of 11 eval scenarios where Qwen3 1.7B passed 3). The ranking is still by size (`ModelSpec.score`), which cannot tell generations
   apart; superseding says it where it is known instead of inventing quality numbers.
 - Qwen4-35B-A3B was not added: its GGUF (`qwen4exp`) needs llama.cpp b13024 or newer and
   is 35 GB at Q4_K_M (56B parameters with its n-gram embeddings), more than a 16 GB laptop
@@ -1192,8 +1193,11 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - The main model's context grows to `agent_context` (32K) before the guard and reviewer
   take memory. Gemma 4 31B on a 24 GB GPU kept 16K (about 5K for the work) so that a guard
   fitted beside it; room for the work is worth more than a helper alongside.
+- An installed model is kept over a download that is not `DOWNLOAD_GAIN` (1.25) times as
+  strong (`planner._keep_installed`, added 2026-12-09): Gemma 4 12B from Ollama (Q4_0) was
+  installed, and the setup recommended 7 GB more for Gemma 4 12B Q4_K_M, the same model.
 - Rejected: a hand-written quality score per model (no measurement behind it); removing
-  Qwen3 (users have it installed, and plans keep it).
+  Qwen3 (users have it installed, and can still choose it).
 
 ## 57. A task contract, read from the request before the work (2026-12-08)
 - The owner's pipeline (task → contract → research → plan → branch → work → self-review →

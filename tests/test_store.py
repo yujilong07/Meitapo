@@ -14,7 +14,7 @@ from meitapo.models.gguf import GgufError
 from meitapo.download import DownloadError, RemoteFile, download_file
 from meitapo.models.hub import HubError, find_quant, list_quants, remote_spec
 from meitapo.models.store import ModelStore, with_installed
-from meitapo.planner import plan
+from meitapo.planner import assign, plan
 
 REPO = "org/Tiny-GGUF"
 
@@ -225,9 +225,9 @@ def test_installed_models_join_the_catalog_and_the_plan(tmp_path: Path, catalog:
     assert result.main.model_id in {m.id for m in merged}
 
 
-def test_a_superseded_model_is_offered_only_once_installed(tmp_path: Path, catalog: Catalog):
+def test_a_superseded_model_is_not_recommended_but_stays_usable(tmp_path: Path, catalog: Catalog):
     # The store recommended Qwen3 after Qwen3.5 came out: a newer generation replaces
-    # the old one in what is offered, but a model the user has stays usable.
+    # the old one in what is recommended, but a model the user has stays usable.
     assert catalog.get("qwen3-4b").superseded_by == "qwen3.5-4b"
     assert "qwen3-4b" not in {m.id for m in catalog.for_role("main")}
     assert "qwen3.5-4b" in {m.id for m in catalog.for_role("main")}
@@ -236,7 +236,10 @@ def test_a_superseded_model_is_offered_only_once_installed(tmp_path: Path, catal
     qwen = tmp_path / "Qwen3-4B-Q5_K_M.gguf"
     qwen.write_bytes(dense_model(layers=36))
     store.import_file(qwen, model_id="qwen3-4b")
-    assert "qwen3-4b" in {m.id for m in with_installed(catalog, store.list()).for_role("main")}
+    merged = with_installed(catalog, store.list())
+    assert "qwen3-4b" not in {m.id for m in merged.for_role("main")}
+    profile = load_profile("laptop_cpu_only_8gb")
+    assert assign(profile, merged, "qwen3-4b", "Q5_K_M").model_id == "qwen3-4b"  # chosen by the user, it runs
 
     # Without its successor (a catalog of its own) it is offered as before.
     assert Catalog([catalog.get("qwen3-4b")]).for_role("main")

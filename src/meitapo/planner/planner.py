@@ -82,6 +82,8 @@ SPEED_COMFORT_MULTIPLIER = 3.0
 # The agent context is worth this much generation speed (32K for 16K on an 8 GB GPU with
 # Gemma 4 12B: one layer moves to the CPU, ~10% slower).
 AGENT_CONTEXT_COST = 0.85
+# A download is recommended over an installed model only when it is this much stronger.
+DOWNLOAD_GAIN = 1.25
 # Past the agent context, leftover GPU memory grows it only at this speed or better.
 FREE_GROWTH_COST = 0.95
 
@@ -174,13 +176,16 @@ def plan(
     catalog: Catalog,
     prefs: Preferences | None = None,
     calibration: Calibration | None = None,
+    installed: frozenset[tuple[str, str]] = frozenset(),
 ) -> RuntimePlan:
+    """`installed`: (model id, quantisation) the user has; one of them is kept over a
+    download that is not DOWNLOAD_GAIN times as strong (`_keep_installed`)."""
     prefs = prefs or Preferences()
     notes: list[Note] = []
     budget = _budget(profile, prefs, notes, calibration)
     ram_budget, gpu_budget = budget.ram, budget.gpu
 
-    main, reached_target = _choose_main(catalog, budget, prefs, prefs.speed)
+    main, reached_target = _choose_main(catalog, budget, prefs, prefs.speed, installed)
     if main is not None and not reached_target:
         notes.append(
             Note(
@@ -582,7 +587,11 @@ def _best(candidates: list[_Candidate], min_tps: float) -> _Candidate | None:
 
 
 def _choose_main(
-    catalog: Catalog, budget: _Budget, prefs: Preferences, speed: SpeedPreference
+    catalog: Catalog,
+    budget: _Budget,
+    prefs: Preferences,
+    speed: SpeedPreference,
+    installed: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[_Candidate | None, bool]:
     """Best main model for a speed preference, and whether it reached the target."""
     target = SPEED_TARGET_TPS[speed]
@@ -596,7 +605,7 @@ def _choose_main(
     )
     best = _best(options, target)
     if best is not None:
-        return best, True
+        return _keep_installed(best, options, target, installed), True
     # Nothing reaches the target: take the fastest option (the strongest among
     # near-equally fast ones), so a faster preference never ends up slower.
     usable = [c for c in options if c.assignment.est_decode_tps >= SPEED_FLOOR_TPS]
@@ -604,6 +613,20 @@ def _choose_main(
         return None, False
     fastest = max(c.assignment.est_decode_tps for c in usable)
     return _best(usable, fastest * 0.97), False
+
+
+def _keep_installed(
+    best: _Candidate, options: list[_Candidate], target: float, installed: frozenset[tuple[str, str]]
+) -> _Candidate:
+    """An installed model that reaches the target over a download that is not
+    DOWNLOAD_GAIN times as strong. Seen: Gemma 4 12B from Ollama (Q4_0) was installed, and
+    the setup recommended downloading Gemma 4 12B Q4_K_M, 7 GB for the same model. An
+    installed model of an old generation is not among `options` (`Catalog.for_role`): the
+    score, by size, does not see what the new generation gains."""
+    if not installed or (best.model.id, best.assignment.quant) in installed:
+        return best
+    have = _best([c for c in options if (c.model.id, c.assignment.quant) in installed], target)
+    return have if have is not None and best.score < have.score * DOWNLOAD_GAIN else best
 
 
 def _alternatives(

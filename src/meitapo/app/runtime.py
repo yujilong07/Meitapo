@@ -730,7 +730,7 @@ class ModelRuntime:
         stored = {(m.id, m.quant): m for m in self.deps.store.list()}
         installed = set(stored)
         try:
-            main = plan(profile, catalog, prefs, calibration).main
+            main = plan(profile, catalog, prefs, calibration, frozenset(installed)).main
             recommended: tuple[str, str] | None = (main.model_id, main.quant)
         except NoFeasiblePlan:
             recommended = None

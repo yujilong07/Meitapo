@@ -42,7 +42,8 @@ def run_hw(args: argparse.Namespace) -> int:
 def run_plan(args: argparse.Namespace) -> int:
     store = ModelStore()
     profile = load_profile(args.profile)
-    result = make_plan(profile, full_catalog(store), args.speed)
+    have = frozenset() if args.profile else frozenset((m.id, m.quant) for m in store.list())
+    result = make_plan(profile, full_catalog(store), args.speed, have)
     if args.json:
         print(json.dumps(result.model_dump(mode="json"), indent=2))
         return 0

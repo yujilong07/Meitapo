@@ -203,7 +203,7 @@ def catalog_offers(
     strongest first; the models that do not fit last, the smallest first. A model of an
     old generation is left out (`Catalog.for_role`); installed, it is in its own list."""
     try:
-        chosen = plan(profile, catalog, prefs, calibration).main
+        chosen = plan(profile, catalog, prefs, calibration, frozenset(installed or ())).main
         pick: tuple[str, str] | None = (chosen.model_id, chosen.quant)
     except NoFeasiblePlan:
         pick = None
