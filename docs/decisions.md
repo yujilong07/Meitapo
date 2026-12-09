@@ -1209,9 +1209,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - The contract (`agent/contract.py`): one narrow request, from the request alone: whether
   it asks for any change, and 1-6 conditions true when it is done. Made when the work
   starts (the task's first write), not for every request: a plain answer costs nothing
-  more, which matters on a CPU where one request takes seconds. For changes the app made
-  (a build, a repair's fixes), it is made before the review. It shows as a step of the
-  app's, item by item.
+  more, which matters on a CPU where one request takes seconds. The app's own build makes
+  it before its first file, so the user sees it before the work there too; when nothing
+  made it earlier, it is made before the review. It shows as a step of the app's, item
+  by item.
 - The review judges its items by number (its schema has no free-text requirement), so a
   requirement cannot come from the model's words. A small model's contract can be wrong
   ("the code is not changed" for a repair): the reviewer marks such an item `not_asked`,

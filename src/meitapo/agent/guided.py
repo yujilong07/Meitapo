@@ -32,7 +32,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
@@ -78,7 +78,8 @@ _REPAIR = re.compile(
     r"|\b(?:fix|repair|debug|broken|fails?|failing|failed|errors?|crash\w*|bug\w*|doesn't work|does not work)\b",
     re.IGNORECASE,
 )
-_PATH = re.compile(r"(?:~|/)[^\s'\"`,;:()]*[^\s'\"`,;:().!?]")
+# A path from its start: not the rest of a URL (`https://x/y`) or of a relative path (`src/a.py`).
+_PATH = re.compile(r"(?<![\w:/.~-])(?:~|/)[^\s'\"`,;:()]*[^\s'\"`,;:().!?]")
 
 
 def wants_new_files(request: str) -> bool:
@@ -116,6 +117,36 @@ def _instruction(request: str) -> str:
 def named_paths(request: str) -> list[str]:
     """Paths the request names (`~/x/y`, `/x/y`), in order."""
     return list(dict.fromkeys(m.group(0) for m in _PATH.finditer(request)))
+
+
+_FILE_NAME = re.compile(r"\.\w{1,5}$")
+
+
+def named_folder(request: str) -> str | None:
+    """The one folder the request names: a path, or the folder of a named file. None when
+    it names none or several (then which one is the model's reading)."""
+    folders = {
+        (path.rsplit("/", 1)[0] or "/" if _FILE_NAME.search(path) else path).rstrip("/") or "/"
+        for path in named_paths(request)
+    }
+    return folders.pop() if len(folders) == 1 else None
+
+
+def settle_folder(plan: Plan, request: str, home: str) -> Plan:
+    """The plan's folder as the user named it: a small model put the work in the home
+    folder while the request named another (seen: Qwen3 1.7B, `~/wc.py` for "in
+    ~/x/py-new-wc"). A folder inside the named one is the plan's choice and kept."""
+    named = named_folder(request)
+    if named is None:
+        return plan
+    planned, wanted = _expand(plan.folder or "~", home), _expand(named, home)
+    if planned == wanted or planned.startswith(wanted.rstrip("/") + "/"):
+        return plan
+    return replace(plan, folder=named)
+
+
+def _expand(path: str, home: str) -> str:
+    return (home.rstrip("/") + path[1:] if path.startswith("~") else path).rstrip("/") or "/"
 
 
 @dataclass(frozen=True)

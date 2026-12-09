@@ -139,7 +139,7 @@ they existed, with what `codecheck` finds), the project's file list and the mode
 words. Not the chat: nothing of the work's reasoning reaches the judgement.
 
 - **The contract decides what is required** (`agent/contract.py`, decision 57): when the
-  task's work starts (its first write; for app-made changes, before the review) one short
+  task's work starts (its first write; the app's build: before its first file) one short
   request reads from the request alone 1-6 conditions for done and whether any change is
   asked. It shows as a step of the app's (`task_contract`). The review judges its items by
   number and adds none; an item the requests do not ask is marked `not_asked` and does not

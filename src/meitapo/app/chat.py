@@ -1895,7 +1895,7 @@ class ChatService:
     ) -> taskcontract.Contract | None:
         """The task's contract, made once when its work starts (agent/contract.py) and shown
         as a step of the app's, before `before` (the call that starts the work). Made for the
-        review when the app made the changes (`show` False: the review shows it, item by
+        review when nothing made it earlier (`show` False: the review shows it, item by
         item). None when the model gave no usable one: the work goes on as before."""
         if chat.id in self._contracts:
             return self._contracts[chat.id]
@@ -2468,8 +2468,11 @@ class ChatService:
                 plan = await guided.make_plan(client, base_url, brief, str(policy.home), self._language)
             except httpx.HTTPError as exc:
                 raise guided.GuidedError(str(exc)) from exc
+            plan = guided.settle_folder(plan, request, str(policy.home))  # the folder the user named
             answer.content = guided.outline(plan)
             self._publish_message(chat, answer)
+            # Before the first file: the user sees what will count as done, and can change it.
+            await self._contract(chat, answer, request)
             written: dict[str, str] = {}
             for file in plan.files:
                 content = await self._guided_write(chat, answer, client, base_url, brief, plan, file, written)

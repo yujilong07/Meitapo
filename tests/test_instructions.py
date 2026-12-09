@@ -133,7 +133,8 @@ def test_a_build_in_a_project_is_told_its_instructions(home: Path, tmp_path: Pat
         home, tmp_path, "Створи програму, що друкує ok.", steps=[sse(call("answer", {})), words("Готово.")],
         guided=[json.dumps(plan), "print('ok')\n"], trusted=(("tool", "auto"),), chat=in_project("~/tool"),
     )  # fmt: skip
-    asked = [r for r in model.requests if not r.get("stream")]
+    # The plan and the file; the contract reads the request's words alone (agent/contract.py).
+    asked = [r for r in model.requests if not r.get("stream") and "done_when" not in json.dumps(r.get("response_format", {}))]
     assert len(asked) >= 2
     assert all("Use only the standard library." in r["messages"][-1]["content"] for r in asked[:2])  # plan, file
     assert (home / "tool" / "ok.py").read_text() == "print('ok')\n"

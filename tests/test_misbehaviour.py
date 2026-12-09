@@ -97,6 +97,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     reasons past the budget of a short structured  asked again with room for the reasoning it
     request (gpt-oss: a plan cut at 700 tokens,    showed; the room is kept for that server
     a check plan cut at 200)
+    plans a build in the home folder while the     the plan's folder becomes the one the request
+    request names another (Qwen3 1.7B, py-new-wc)  names; a folder inside it is the plan's choice
     describes a build that never happened (after   the note that ends the attempt says why the
     the app's build failed)                        build failed and which files were written
     (a check that cannot be planned)               checked anyway with what the files show; a
@@ -997,6 +999,19 @@ def test_reasons_past_the_budget_of_a_plan(home: Path, tmp_path: Path):
     trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
     assert [c.status for c in trials] == ["done"]
     assert kinds(chat, "stuck") == []
+
+
+def test_plans_a_build_outside_the_folder_it_was_given(home: Path, tmp_path: Path):
+    """Qwen3 1.7B planned wc.py in the home folder for "in ~/.cache/x/py-new-wc": the
+    write went to ~/wc.py and was refused. The folder the user named is a fact."""
+    plan = {"folder": str(home), "files": [{"path": "wc.py", "purpose": "counts"}],
+            "start": f"{shlex.quote(sys.executable)} wc.py", "kind": "program"}  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "Створи в теці ~/tool консольну програму wc.py, що друкує ok.",
+        steps=[], guided=[json.dumps(plan), "print('ok')\n"],
+    )  # fmt: skip
+    assert (home / "tool" / "wc.py").read_text() == "print('ok')\n"
+    assert not (home / "wc.py").exists()
 
 
 def test_describes_a_build_that_never_happened(home: Path, tmp_path: Path):

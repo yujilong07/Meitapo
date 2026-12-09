@@ -623,6 +623,9 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
 
     def model(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
+        if "done_when" in json.dumps(body.get("response_format", {})):  # the task's contract
+            terms = {"changes": True, "done_when": ["~/shop/app.py has a Flask CRUD"]}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(terms)}}]})
         seen.append(body)
         return httpx.Response(200, json={"choices": [{"message": {"content": replies.pop(0)}}]})
 
@@ -653,8 +656,23 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
     assert all(len(r["messages"]) == 2 for r in seen)  # every step: a fresh, short context
     answer, hint = chat.messages[-2], chat.messages[-1]
     assert answer.content == "- app.py: Flask CRUD"
-    assert [c.name for c in answer.tool_calls] == ["write_file", "trial_run"]
+    # What counts as done is shown before the first file, for the user to see and change.
+    assert [c.name for c in answer.tool_calls] == ["task_contract", "write_file", "trial_run"]
     assert hint.kind == "run_hint" and hint.detail["command"] == f"{shlex.quote(sys.executable)} app.py"
+
+
+def test_a_build_goes_where_the_request_says():
+    from meitapo.agent.guided import Plan, PlannedFile, named_folder, named_paths, settle_folder
+
+    assert named_folder("Створи в теці ~/x/py-new-wc програму wc.py: python3 wc.py ФАЙЛ") == "~/x/py-new-wc"
+    assert named_folder("створи ~/tool/main.py") == "~/tool"  # the folder of a named file
+    assert named_folder("скопіюй ~/a у ~/b") is None  # two: which is the model's reading
+    assert named_paths("сайт як https://example.com/x у ~/site, див. src/app.py") == ["~/site"]
+    planned = Plan(folder="/home/me", files=[PlannedFile("wc.py", "counts")])
+    assert settle_folder(planned, "у ~/x/y створи wc.py", "/home/me").folder == "~/x/y"
+    inside = Plan(folder="/home/me/x/y/app", files=[])
+    assert settle_folder(inside, "у ~/x/y створи wc.py", "/home/me") is inside
+    assert settle_folder(planned, "створи wc.py", "/home/me") is planned  # nothing named
 
 
 def test_file_names_echoed_into_content_are_dropped():
