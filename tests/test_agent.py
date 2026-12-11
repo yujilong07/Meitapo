@@ -856,6 +856,36 @@ def test_a_wrong_import_of_project_code_is_fixed_exactly(tmp_path: Path):
     assert fix_import(output, tmp_path) is None
 
 
+def test_a_wrong_relative_import_in_a_package_is_fixed_exactly(tmp_path: Path):
+    """deskflow-mini (Gemma 4 12B): the package's __init__ imported its service class from
+    `.models`, where only the data classes are; the import is corrected, still relative."""
+    import subprocess
+    import sys
+
+    from meitapo.agent.guided import fix_import
+
+    package = tmp_path / "deskflow"
+    package.mkdir()
+    (package / "__init__.py").write_text("from .models import Resource, BookingService\n")
+    (package / "models.py").write_text("class Resource:\n    pass\n")
+    (package / "service.py").write_text("from .models import Resource\n\nclass BookingService:\n    pass\n")
+    loaded = subprocess.run([sys.executable, "-c", "import deskflow"], cwd=tmp_path, capture_output=True, text=True)
+    assert "cannot import name 'BookingService'" in loaded.stderr
+    fix = fix_import(loaded.stderr, tmp_path)
+    assert fix is not None and fix.path == "deskflow/__init__.py" and fix.wrong == ".models"
+    assert fix.right == (".models", ".service")
+    assert fix.content == "from .models import Resource\nfrom .service import BookingService\n"
+    (package / "__init__.py").write_text(fix.content)
+    assert subprocess.run([sys.executable, "-c", "import deskflow"], cwd=tmp_path).returncode == 0
+
+    # In a module of the package (not its __init__), the dots count from the module's package.
+    (package / "__init__.py").write_text("")
+    (package / "api.py").write_text("from .models import BookingService\n")
+    loaded = subprocess.run([sys.executable, "-c", "import deskflow.api"], cwd=tmp_path, capture_output=True, text=True)
+    fix = fix_import(loaded.stderr, tmp_path)
+    assert fix is not None and fix.path == "deskflow/api.py" and fix.content == "from .service import BookingService\n"
+
+
 def test_model_edits_replace_a_few_lines():
     from meitapo.agent.guided import apply_edit
 

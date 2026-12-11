@@ -5,7 +5,7 @@ request = """У теці {folder} створи Python-пакет deskflow для
 - deskflow/__init__.py експортує Resource, Booking, BookingService, BookingError.
 - Resource(name, kind, capacity): kind — "desk" або "room".
 - BookingError(code): виняток з атрибутом code (рядок).
-- BookingService(resources, credits): credits — словник {користувач: кредити}.
+- BookingService(resources, credits): resources — список Resource, credits — словник {користувач: кредити}.
   - book(user, resource_name, start, end) -> Booking з полями id, user, resource, start, end, status ("confirmed"), charged (скільки кредитів списано).
   - cancel(booking_id, now) -> скільки кредитів повернуто.
   - check_in(booking_id, now).

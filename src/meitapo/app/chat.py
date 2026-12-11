@@ -2385,7 +2385,7 @@ class ChatService:
                                     piece = function.get("arguments") or ""
                                     call.arguments += piece
                                     if piece and _grew_past(call.arguments, piece):
-                                        cut = _repeating(call.arguments)
+                                        cut = _repeating(call.arguments, whole=True)
                                         if cut is not None:
                                             call.arguments = call.arguments[:cut]  # not run: LOOP_CALL
                                             raise _Looped
@@ -2543,12 +2543,16 @@ class ChatService:
         call = ToolCall(id=_id(), name="write_file", arguments=json.dumps({"path": path}, ensure_ascii=False), app=True)
         answer.tool_calls.append(call)
         self._publish_message(chat, answer)  # a "writing..." card while the model works
-        content = await guided.write_file(client, base_url, request, plan, file, written)
-        for _ in range(guided.REPAIRS):
-            problem = guided.problems(file.path, content)
-            if problem is None:
-                break
-            content = await guided.repair_file(client, base_url, file, content, problem)
+        try:
+            content = await guided.write_file(client, base_url, request, plan, file, written)
+            for _ in range(guided.REPAIRS):
+                problem = guided.problems(file.path, content)
+                if problem is None:
+                    break
+                content = await guided.repair_file(client, base_url, file, content, problem)
+        except guided.GuidedError as exc:
+            self._finish(chat, answer, call, "error", f"Error: {exc}.")  # never left "writing..."
+            raise
         call.arguments = json.dumps({"path": path, "content": content}, ensure_ascii=False)
         await self._run_one(chat, answer, call)
         return content if call.status == "done" else None
@@ -2604,6 +2608,16 @@ class ChatService:
                 failed = call if _failed(call) else None
             if failed is None and chain and chain.check:
                 command = toolchains.local_command(toolchains.fill(chain.check, root, chain), root, chain)
+                call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
+                if call.status == "rejected" or (call.command and call.command.status == "timeout"):
+                    return CheckResult(answer)
+                failed = call if _failed(call) else None
+            modules = guided.library_modules(written) if kind == "library" and chain and chain.load else []
+            if failed is None and chain and modules:
+                # A library has no program to start: it is loaded as its user would load it
+                # (deskflow-mini: an __init__ importing a class from the wrong module passed
+                # as "done" with nothing run).
+                command = toolchains.local_command(toolchains.fill(chain.load, root, chain, modules=", ".join(modules)), root, chain)
                 call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
                 if call.status == "rejected" or (call.command and call.command.status == "timeout"):
                     return CheckResult(answer)
@@ -3640,17 +3654,26 @@ def _grew_past(text: str, piece: str) -> bool:
     return len(text) // LOOP_EVERY != (len(text) - len(piece)) // LOOP_EVERY
 
 
-def _repeating(text: str) -> int | None:
+def _repeating(text: str, whole: bool = False) -> int | None:
     """Where a growing text started going round, judged by its characters, not sentences:
     its last LOOP_WINDOW characters are in it LOOP_TIMES times. Qwen3 1.7B wrote "то якщо
     він існує, то якщо він не існує, …" with no sentence end, which `_looping` waits for:
     59,000 characters, 20 minutes on one step, until the context ended. The text is kept up
-    to the end of the window's first appearance. None if it is not going round."""
+    to the end of the window's first appearance. None if it is not going round.
+
+    `whole`: only when what lies between the repeats repeats too, unit after unit, at the
+    end. For code: tests build the same objects in each test (Qwen3.5 9B's test file for
+    deskflow-mini was cut three times as a loop, at 1,356 characters once)."""
     if len(text) < LOOP_WINDOW * LOOP_TIMES:
         return None
     window = text[-LOOP_WINDOW:]
     if text.count(window) < LOOP_TIMES:
         return None
+    if whole:
+        before = text.rfind(window, 0, len(text) - 1)  # the repeat before the last one
+        unit = text[before + LOOP_WINDOW - len(text) :] if before >= 0 else ""
+        if not unit or not text.endswith(unit * LOOP_TIMES):
+            return None
     return text.find(window) + LOOP_WINDOW
 
 

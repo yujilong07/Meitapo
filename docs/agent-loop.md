@@ -118,13 +118,17 @@ The same way in every language, never per framework:
   announce more work are sent back first (`goes_on`). In a project's chat the project's
   folder is the project, with or without a manifest.
 - Toolchain recipes are data (`catalog/toolchains.toml`): setup, static check,
-  missing-dependency patterns, start command.
+  missing-dependency patterns, start command, and how to load a library.
+- A library has no program to start: its own modules are loaded as its user would
+  (Python: `import` them; not its tests). A program is never imported for this, since its
+  top-level code could wait for input or start a server.
 - `agent/trial.py` starts the program as its user would, in a temporary copy, and uses
   it from the outside (pages, links, forms, OpenAPI). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against
   the user's original files as a fallback.
-- Exact fixes first (a missing package, a wrong import; a name the project has as a
-  module at any depth is a wrong import, never a package to download); then a diagnosis (`think_fix`)
+- Exact fixes first (a missing package, a wrong import, relative ones too, written back
+  relative; a name the project has as a module at any depth is a wrong import, never a
+  package to download); then a diagnosis (`think_fix`)
   with exact facts from `agent/facts.py` and the list of what was already tried; then
   one action; then run again.
 - Framework-specific code is a last resort, only as an optional accelerator on top of

@@ -15,6 +15,8 @@ read a reasoning effort are asked to reason little; others ignore the hint.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import httpx
 
 MAX_ROOM = 8192  # tokens of reasoning allowed before an answer, at most
@@ -32,9 +34,11 @@ async def ask_json(
     max_tokens: int,
     schema: dict | None = None,
     temperature: float = 0.2,
+    usable: Callable[[str], bool] | None = None,
 ) -> str:
     """The model's answer text (JSON when `schema` is given). Raises StructuredError when
-    the server fails or the answer is still cut off with the most room allowed."""
+    the server fails or the answer is still cut off with the most room allowed.
+    `usable`: says whether an answer cut off at the limit already holds what was asked."""
     for _ in range(2):
         room = _room.get(base_url, 0)
         payload: dict = {
@@ -57,7 +61,7 @@ async def ask_json(
             raise StructuredError(f"no usable answer from the model: {exc}") from exc
         content = message.get("content") or ""
         reasoned = bool((message.get("reasoning_content") or "").strip())
-        if choice.get("finish_reason") != "length":
+        if choice.get("finish_reason") != "length" or (usable is not None and usable(content)):
             return content
         if not reasoned or room >= MAX_ROOM:
             raise StructuredError(f"the answer was cut off at the length limit ({max_tokens + room} tokens)")

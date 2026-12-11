@@ -36,6 +36,7 @@ class Toolchain(BaseModel):
     packages: dict[str, str] = {}
     bin: str = ""
     start: str = ""
+    load: str = ""
     kind: Kind | None = None
 
 

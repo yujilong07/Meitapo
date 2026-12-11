@@ -151,6 +151,17 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes a sentence, JSON, a question, names
     a Ukrainian request in English, starts to
     reason or is cut off (Qwen3 1.7B)
+    builds a library whose __init__ imports a      a library is loaded as its user would (import
+    class from the wrong module (deskflow-mini:    its modules); a wrong import of its own code,
+    `from .models import BookingService`; Gemma    relative too, is corrected exactly
+    4 12B), and nothing was run to see it
+    writes tests that build the same objects in    a write is cut as a loop only when it repeats
+    each test, and the write was cut as a loop     whole, unit after unit; code that repeats its
+    three times (deskflow-mini, Qwen3.5 9B)        setup is code
+    asked for one file, writes the whole project,  an answer cut at the limit that holds the
+    a block per file, past the length limit        whole file is that file; a write that fails
+    (deskflow-mini, Gemma 4 12B; nothing written,  ends as an error, never left "writing..."
+    the card left "writing...")
 """
 
 from __future__ import annotations
@@ -590,6 +601,26 @@ def test_goes_round_inside_a_tool_calls_arguments(home: Path, tmp_path: Path):
     assert looped.status == "error" and looped.output == chat_module.LOOP_CALL and looped.change is None
     assert not (home / "project" / "x.py").exists()
     assert len(looped.arguments) < 2000
+
+
+def test_writes_tests_that_repeat_their_setup(home: Path, tmp_path: Path):
+    """deskflow-mini (Qwen3.5 9B): a test file whose tests each build the same service was
+    cut as a loop three times (once at 1,356 characters), and the task stopped as stuck."""
+    setup = (
+        '    rome = ZoneInfo("Europe/Rome")\n    resources = [Resource("Table1", "desk", 4)]\n'
+        '    service = BookingService(resources, {"user1": 10})\n\n'
+        '    booking = service.book("user1", "Table1",\n'
+        "                          datetime(2024, 1, 8, 8, 0, 0, tzinfo=rome),\n"
+        "                          datetime(2024, 1, 8, 12, 0, 0, tzinfo=rome))\n"
+    )
+    content = "".join(f"\n\ndef test_case_{i}():\n{setup}    assert booking.charged == {i}\n" for i in range(12))
+    arguments = json.dumps({"path": "~/project/test_x.py", "content": content})
+    head = {"tool_calls": [{"index": 0, "id": "tests1", "function": {"name": "write_file", "arguments": arguments[:40]}}]}
+    rest = [{"tool_calls": [{"index": 0, "function": {"arguments": arguments[i : i + 40]}}]} for i in range(40, len(arguments), 40)]
+    chat, _ = run_task(home, tmp_path, "напиши тести в ~/project/test_x.py", [sse(head, *rest), sse(call("answer", {})), words("Ок.")])
+    written = next(c for m in chat.messages for c in m.tool_calls if c.id == "tests1")
+    assert written.status == "done" and (home / "project" / "test_x.py").read_text() == content
+    assert [m for m in chat.messages if m.kind == "cut"] == []
 
 def test_runs_out_of_words(home: Path, tmp_path: Path):
     cut = 'data: {"choices": [{"delta": {"content": "Довга відповідь"}, "finish_reason": "length"}]}\n\ndata: [DONE]\n\n'
@@ -1708,3 +1739,58 @@ def test_says_done_while_the_users_end_check_fails(home: Path, tmp_path: Path):
     assert "no bread" in json.dumps(model.stepped[3]["messages"], ensure_ascii=False)
     assert chat.messages[-1].content == "Готово, хліб." and not model.steps
 
+
+
+def test_builds_a_library_that_does_not_import(home: Path, tmp_path: Path):
+    """deskflow-mini (Gemma 4 12B): the app built a package and called it done with
+    nothing run; its __init__ imported BookingService from `.models` (it is in `.service`),
+    so every use of it failed (RULES 0/9)."""
+    plan = {"folder": "~/desk", "start": "", "kind": "library", "files": [
+        {"path": "deskflow/__init__.py", "purpose": "exports"},
+        {"path": "deskflow/models.py", "purpose": "data"},
+        {"path": "deskflow/service.py", "purpose": "the service"},
+    ]}  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "У теці ~/desk створи Python-пакет deskflow для бронювання",
+        steps=[], guided=[
+            json.dumps(plan),
+            "from .models import Resource, BookingService\n",
+            "class Resource:\n    pass\n",
+            "from .models import Resource\n\n\nclass BookingService:\n    pass\n",
+        ],
+    )  # fmt: skip
+    loads = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command" and "import deskflow" in c.arguments]
+    assert [c.status for c in loads] == ["error", "done"]  # failed, corrected, loaded
+    assert json.loads(loads[0].arguments)["command"].endswith('-c "import deskflow, deskflow.models, deskflow.service"')
+    assert len([m for m in chat.messages if m.kind == "import_fix"]) == 1  # no model needed for it
+    assert (home / "desk" / "deskflow" / "__init__.py").read_text() == "from .models import Resource\nfrom .service import BookingService\n"
+    assert kinds(chat, "stuck") == [] and kinds(chat, "handoff") == []
+
+
+def test_writes_the_whole_project_when_asked_for_one_file(home: Path, tmp_path: Path):
+    """deskflow-mini (Gemma 4 12B): asked for deskflow/__init__.py it wrote every file of
+    the plan, one block each, and was cut at 3000 tokens; the build failed with nothing
+    written and the write card stayed "writing..."."""
+    plan = {"folder": "~/desk", "start": "", "kind": "library", "files": [
+        {"path": "deskflow/__init__.py", "purpose": "exports"},
+        {"path": "deskflow/models.py", "purpose": "data"},
+    ]}  # fmt: skip
+    first = "```python\nfrom .models import Resource\n```\n\n```python\n# deskflow/models.py\nclass Resource:\n    pa"
+    chat, _ = run_task(
+        home, tmp_path, "У теці ~/desk створи Python-пакет deskflow",
+        steps=[], guided=[json.dumps(plan), cut(content=first, used=3000), "class Resource:\n    pass\n"],
+    )  # fmt: skip
+    assert (home / "desk" / "deskflow" / "__init__.py").read_text() == "from .models import Resource\n"
+    assert kinds(chat, "stuck") == []
+
+    # Cut before the file's block closed: the build fails, and the card says so. (The
+    # request's own build gets no plan, `cut()`; the model then calls build_project.)
+    build = call("build_project", {"request": "Python-пакет deskflow у ~/desk2"})
+    chat, _ = run_task(
+        home, tmp_path, "У теці ~/desk2 зроби пакет",
+        steps=[sse(build), words("Не вдалося.")],
+        guided=[cut(), json.dumps({**plan, "folder": "~/desk2"}), cut(content="```python\nfrom .mod", used=3000)],
+    )  # fmt: skip
+    assert kinds(chat, "stuck") == ["build_failed"]
+    writes = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"]
+    assert [c.status for c in writes] == ["error"] and "cut off" in writes[0].output

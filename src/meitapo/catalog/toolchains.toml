@@ -7,6 +7,9 @@
 # setup     installs the dependencies
 # check     a fast static check (compile, type-check) run before the program; none for
 #           Python, whose files Meitapo already parses as it writes them
+# load      loads a library's own modules as its user would ({modules}: their names),
+#           for a library, which has no program to start; a program is never imported
+#           (its top-level code could wait for input or start a server)
 # install   installs one missing package: {package}
 # missing   patterns of "a dependency is not installed" errors; group 1 is its name
 # packages  import name -> package name, where they differ
@@ -25,6 +28,7 @@ setup = "python3 -m venv .venv && .venv/bin/python -m pip install --quiet -r req
 install = "python3 -m venv .venv && .venv/bin/python -m pip install --quiet {package}"
 missing = ["No module named '?([\\w.]+)'?"]
 bin = ".venv/bin"
+load = '{python} -c "import {modules}"'
 
 [toolchain.packages]
 flask_sqlalchemy = "Flask-SQLAlchemy"

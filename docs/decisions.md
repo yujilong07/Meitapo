@@ -1354,3 +1354,28 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   which the strict mode would demand everywhere at once. Each module can opt in later.
 - Learned on the way: a rename that mypy accepted broke the agent loop (95 tests failed);
   types do not replace the suite.
+
+## 63. A library is loaded to check it; code that repeats its setup is not a loop (2026-12-11)
+- First deskflow-mini runs (Gemma 4 12B, Qwen3.5 9B, each its own reviewer) scored 0/9
+  and 2/9; neither number measured the model:
+  - The request did not say what `resources` is; Gemma took a dict, the check passes a
+    list. The scenario now says "список Resource". With that and one import bridged,
+    Gemma's code passes 7/9.
+  - The app built Gemma's package and called it done with nothing run: a library has
+    no program to start, and Python has no static check (its files are parsed as they
+    are written, which sees missing modules, not missing names). `__init__.py` imported
+    BookingService from `.models`, so nothing imported at all.
+  - Qwen3.5 9B's test file was cut as a loop three times (once at 1,356 characters): its
+    tests built the same service, and 240 characters seen three times counted as going
+    round. The task then stopped as stuck.
+- Fixes, in the general path:
+  - A toolchain may say how to `load` a library (`toolchains.toml`; Python: import its
+    own modules, not its tests). It runs for a library only: importing a program could
+    run its top-level code (wait for input, start a server).
+  - The exact import fix handles relative imports (`from .models import X`), resolved to
+    the module that defines X and written back relative.
+  - A tool call's arguments are cut as a loop only when the text between the repeats
+    repeats too, unit after unit, at the end. Words and reasoning keep the plain check
+    (a sentence said three times is a loop there).
+- Rejected: a larger window or more repeats for code (boilerplate grows with the file;
+  any fixed number is wrong for some test file).

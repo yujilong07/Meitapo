@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -167,9 +168,12 @@ class GuidedError(RuntimeError):
     pass
 
 
-async def _complete(client: httpx.AsyncClient, base_url: str, messages: list[dict], max_tokens: int, schema: dict | None = None) -> str:
+async def _complete(
+    client: httpx.AsyncClient, base_url: str, messages: list[dict], max_tokens: int, schema: dict | None = None,
+    usable: Callable[[str], bool] | None = None,
+) -> str:  # fmt: skip
     try:
-        return await structured.ask_json(client, base_url, messages, max_tokens, schema)
+        return await structured.ask_json(client, base_url, messages, max_tokens, schema, usable=usable)
     except structured.StructuredError as exc:
         raise GuidedError(str(exc)) from exc
 
@@ -381,10 +385,13 @@ def outline(plan: Plan) -> str:
     return "\n".join(f"- {f.path}: {f.purpose}" for f in plan.files)
 
 
+_FENCED = re.compile(r"```[\w+.-]*\n(.*?)```", re.DOTALL)
+
+
 def strip_fences(text: str, path: str = "") -> str:
     """Keep only the file's content: models wrap it in ``` fences and often put the
     file's name on the first line (seen: "requirements.txt" inside requirements.txt)."""
-    match = re.search(r"```[\w+.-]*\n(.*?)```", text, re.DOTALL)
+    match = _FENCED.search(text)
     lines = _undiff((match.group(1) if match else text).strip("\n").splitlines())
     name = path.rsplit("/", 1)[-1]
     # Leading junk: the file's name, separator lines ("====", "----"), blank lines.
@@ -476,8 +483,15 @@ async def write_file(
             },
         ],
         max_tokens=3000,
+        usable=_has_block,
     )
     return strip_fences(text, file.path)
+
+
+def _has_block(text: str) -> bool:
+    """Whether an answer holds one whole fenced file. Asked for one file, Gemma 4 12B wrote
+    the whole project, a block per file, past the limit; the first block was the file."""
+    return _FENCED.search(text) is not None
 
 
 async def repair_file(client: httpx.AsyncClient, base_url: str, file: PlannedFile, content: str, problem: str) -> str:
@@ -546,6 +560,16 @@ def start_command(plan: Plan, chain: Toolchain | None) -> str:
 
 def program_kind(plan: Plan, chain: Toolchain | None) -> str:
     return chain.kind if chain is not None and chain.kind else plan.kind
+
+
+def library_modules(paths: Iterable[str]) -> list[str]:
+    """The import names of a library's own Python modules, not its tests: what a user of
+    it would import."""
+    names = {_module_name(path) for path in paths}
+    return sorted(
+        name for name in names
+        if name and not any(part.startswith("test") or part == "conftest" for part in name.split("."))
+    )  # fmt: skip
 
 
 def _module_name(path: str) -> str | None:
@@ -702,25 +726,58 @@ def fix_import(output: str, root: Path) -> ImportFix | None:
         statement = ast.parse(line.strip()).body[0]
     except (SyntaxError, IndexError):
         return None
-    if not isinstance(statement, ast.ImportFrom) or statement.level or not statement.module:
+    if not isinstance(statement, ast.ImportFrom) or not statement.module:
         return None
     this = _module_name(path)
+    # `from .models import X` in a package: its absolute name, and written back relative.
+    base = _package_of(this, path, statement.level)
+    if base is None:
+        return None
+    wrong = f"{base}.{statement.module}" if base else statement.module
     groups: dict[str, list[str]] = {}
+    owner_of: dict[str, str] = {}
     for alias in statement.names:
         owners = [m for m, (_, names) in modules.items() if alias.name in names and m != this]
-        if len(owners) != 1 or owners[0] == statement.module:
-            return None  # unknown, ambiguous, or already right (the failure is elsewhere)
+        if len(owners) != 1:
+            return None  # unknown or ambiguous: left to the model
+        owner_of[alias.name] = owners[0]
         groups.setdefault(owners[0], []).append(alias.name + (f" as {alias.asname}" if alias.asname else ""))
+    if list(groups) == [wrong] or owner_of.get(bad.group(1) or "") == wrong:
+        return None  # already right: the failure is elsewhere
     indent = line[: len(line) - len(line.lstrip())]
-    imports = [f"{indent}from {module} import {', '.join(names)}" for module, names in groups.items()]
+    imports = [
+        f"{indent}from {_written(module, base, statement.level)} import {', '.join(names)}"
+        for module, names in groups.items()
+    ]  # fmt: skip
     lines[number - 1] = "\n".join(imports) + ("\n" if line.endswith("\n") else "")
     return ImportFix(
         path=path,
         names=tuple(a.name for a in statement.names),
-        wrong=statement.module,
-        right=tuple(groups),
+        wrong="." * statement.level + statement.module,
+        right=tuple(_written(module, base, statement.level) for module in groups),
         content="".join(lines),
     )
+
+
+def _package_of(this: str | None, path: str, level: int) -> str | None:
+    """The package a relative import starts from (`level` dots in the module `this`, at
+    `path`); "" for an absolute import; None when it reaches above the project."""
+    if not level:
+        return ""
+    if this is None:
+        return None
+    parts = this.split(".") if path.endswith("__init__.py") else this.split(".")[:-1]
+    if level - 1 >= len(parts):
+        return None
+    return ".".join(parts[: len(parts) - (level - 1)])
+
+
+def _written(module: str, base: str, level: int) -> str:
+    """How an import of `module` is written: relative to `base` when the line was relative
+    and the module is inside it, else absolute."""
+    if level and module.startswith(base + "."):
+        return "." * level + module[len(base) + 1 :]
+    return module
 
 
 # A line that checks a result (Python/Node/Rust/C `assert…`, Jest/Chai `expect(…)`).
