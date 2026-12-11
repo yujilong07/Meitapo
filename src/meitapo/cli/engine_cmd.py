@@ -162,13 +162,13 @@ def resolve_target(args: argparse.Namespace) -> tuple[InstalledModel, Assignment
     chosen = {"main": result.main, "guard": result.guard, "reviewer": result.reviewer}[args.role]
     if chosen is None:
         raise CliError(f"the plan has no separate {args.role} model; serve --role main instead")
-    model = store.find(chosen.model_id, chosen.quant)
-    if model is None:
+    found = store.find(chosen.model_id, chosen.quant)
+    if found is None:
         raise CliError(
             f"{chosen.model_id} {chosen.quant} is not downloaded. "
             f"Run: meitapo models pull {chosen.model_id} --quant {chosen.quant}"
         )
-    return model, chosen
+    return found, chosen
 
 
 def tuned_flags(profile: HardwareProfile, assignment: Assignment) -> EngineFlags | None:

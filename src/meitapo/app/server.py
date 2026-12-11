@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -43,6 +43,8 @@ from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.errors import Refusal
 from meitapo.planner import SpeedPreference
 from meitapo.settings import Appearance, Settings, load_settings, update_settings
+
+T = TypeVar("T")
 
 TOKEN_HEADER = "X-Meitapo-Token"
 CSP = (
@@ -465,7 +467,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             raise _refuse(404, "no model store", "market.not_ready")
         return ctx.market
 
-    def _store_call(action: Callable[[], object]) -> object:
+    def _store_call(action: Callable[[], T]) -> T:
         try:
             return action()
         except Refusal as exc:
@@ -490,7 +492,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.post("/api/market/downloads")
     def market_download(req: DownloadRequest) -> dict:
         started = _store_call(lambda: _market().download(req.repo, req.quant))
-        return {"download": started.model_dump(mode="json")}  # type: ignore[union-attr]
+        return {"download": started.model_dump(mode="json")}
 
     @app.post("/api/market/downloads/{download_id}/cancel")
     def market_cancel(download_id: str) -> dict:

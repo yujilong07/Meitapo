@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import io
 import json
 import os
 import platform
@@ -560,7 +561,7 @@ def run_command(
 
     def read() -> None:
         nonlocal cut, show
-        assert process.stdout is not None
+        assert isinstance(process.stdout, io.BufferedReader)  # a pipe with Popen's default buffer
         last = 0.0
         while data := process.stdout.read1(65536):
             kept.extend(data)

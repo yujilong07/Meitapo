@@ -22,6 +22,7 @@ One user message can take several model calls:
 from __future__ import annotations
 
 import asyncio
+import builtins
 import hashlib
 import itertools
 import json
@@ -791,7 +792,11 @@ class ChatService:
         if resume_interrupted:
             self._restore()
         self.tasks.interrupted = []
-        bus.listen("runtime", lambda event: event.get("state", {}).get("phase") == "ready" and self.model_ready())
+        bus.listen("runtime", self._on_runtime)
+
+    def _on_runtime(self, event: dict) -> None:
+        if event.get("state", {}).get("phase") == "ready":
+            self.model_ready()
 
     # -- storage --------------------------------------------------------------
 
@@ -1102,7 +1107,7 @@ class ChatService:
         if task is None or task.chat_id != chat.id or task.stage == stage:
             return stage
         before, task.stage = task.stage, stage  # type: ignore[assignment]
-        task.waiting_in = before if stage == "waiting" and before in ("running", "checking") else None  # type: ignore[assignment]
+        task.waiting_in = before if stage == "waiting" and before in ("running", "checking") else None
         task.checked = task.checked or stage == "checking"
         self.tasks.save()
         self._publish_tasks()
@@ -1120,7 +1125,7 @@ class ChatService:
 
     # -- projects (app/projects.py) -------------------------------------------
 
-    def project_views(self) -> list[dict]:
+    def project_views(self) -> builtins.list[dict]:
         out = []
         for project in self.projects.projects:
             folder = Path(project.path)
@@ -1258,7 +1263,7 @@ class ChatService:
             raise ChatError("this is not waiting for a decision", "decision.not_waiting")
         future.set_result(decision)
 
-    def edit_contract(self, chat_id: str, call_id: str, changes: bool, items: list[str]) -> None:
+    def edit_contract(self, chat_id: str, call_id: str, changes: bool, items: builtins.list[str]) -> None:
         """The user's version of the running task's contract (agent/contract.py): the review
         judges it, and the model is told before its next step."""
         chat = self.get(chat_id)
@@ -1354,9 +1359,9 @@ class ChatService:
         plan_armed = True  # a plan_open push may come: none yet, or work was done since the last
         plan_marked, plan_reports = 0, 0  # steps marked done; reports since one last was
         if resumed:
-            earlier = self._earlier_work(chat, changed, touched)
-            acted, worked, repro, checks = earlier.acted, earlier.worked, earlier.repro, earlier.checks
-            handoffs, reviews, end_rounds = earlier.handoffs, earlier.reviews, earlier.end_rounds
+            prior_work = self._earlier_work(chat, changed, touched)
+            acted, worked, repro, checks = prior_work.acted, prior_work.worked, prior_work.repro, prior_work.checks
+            handoffs, reviews, end_rounds = prior_work.handoffs, prior_work.reviews, prior_work.end_rounds
         try:
             self._mcp[chat.id] = await self._mcp_tools()
             if resumed:
@@ -1476,7 +1481,8 @@ class ChatService:
                 if control is not None or not answer.tool_calls or final:
                     # Done, or out of moves: check what changed, then the words.
                     if control is not None and control.name == "answer" and not answer.content.strip():
-                        answer.content = _spoken(_json_call({"name": "answer", "arguments": control.arguments})[1])
+                        answered = _json_call({"name": "answer", "arguments": control.arguments})
+                        answer.content = _spoken(answered[1] if answered else {})
                     answer.tool_calls = []  # an `answer` call (or a forced end) becomes words
                     # First whether the words end the work at all. While its own plan has open
                     # steps they are a report on the way, not the end (Gemma 4 12B wrote one
@@ -1506,14 +1512,14 @@ class ChatService:
                     # "Continuing." with no call has stopped: sent back before anything is checked.
                     if reply is not None and reply.goes_on:
                         answer.detail = {**answer.detail, "announced": "1"}  # said work, did none (see _compact)
-                    checked = False
+                    checked, verified = False, None
                     if reply is not None and reply.goes_on and repro and changed:
                         # A repair: the failing check, run on the changed code, says whether it
                         # is done, not the words. Qwen3 1.7B fixed py-average (PASS), wrote "the
                         # next step is to confirm the fix", was sent back to make a step, and
                         # rewrote the program and its check. Passed: it goes on to the review.
-                        result, changed, checked = await self._verify(chat, answer, request, changed, repro), [], True
-                    fixed = checked and result is not None and not result.problem
+                        verified, changed, checked = await self._verify(chat, answer, request, changed, repro), [], True
+                    fixed = checked and verified is not None and not verified.problem
                     goes_on = reply is not None and reply.goes_on and not fixed
                     if goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
                         pushed["goes_on"] = pushed.get("goes_on", 0) + 1
@@ -1524,18 +1530,18 @@ class ChatService:
                         continue
                     read = answer
                     if not checked:
-                        result = await self._verify(chat, answer, request, changed, repro)
+                        verified = await self._verify(chat, answer, request, changed, repro)
                     changed = []  # checked: only later changes need another check
-                    if result is not None and result.problem:
+                    if verified is not None and verified.problem:
                         if not final and handoffs < MAX_HANDOFFS:
                             # The check failed: not done yet. The model debugs it with the tools.
                             handoffs += 1
-                            self._handoff(chat, result)
+                            self._handoff(chat, verified)
                             continue
-                        self._stuck(chat, "check_failed", result.answer)  # the words must say so
-                    if result is not None:
+                        self._stuck(chat, "check_failed", verified.answer)  # the words must say so
+                    if verified is not None:
                         answer = self._next_answer(chat)
-                    if result is not None or not answer.content.strip():
+                    if verified is not None or not answer.content.strip():
                         copies = pushed.get("copied", 0) < PUSH_LIMITS["copied"]
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none", copies=copies)
                         if answer.repeat:
@@ -1614,11 +1620,11 @@ class ChatService:
                         continue
                     key = f"{call.name}:{_normalized(call.arguments)}"
                     if key in done:
-                        earlier = done[key]
+                        before = done[key]
                         said = (
-                            REPEATED_WRITE.format(path=written[key], earlier=earlier)
+                            REPEATED_WRITE.format(path=written[key], earlier=before)
                             if key in written
-                            else REPEATED.format(earlier=earlier)
+                            else REPEATED.format(earlier=before)
                         )
                         self._finish(chat, answer, call, "error", said)
                         repeats += 1
@@ -1710,7 +1716,7 @@ class ChatService:
             self.bus.publish("chats", chats=self.list())
 
     def _record_change(
-        self, chat: Chat, call: ToolCall, changed: list[Path], touched: dict[Path, str | None]
+        self, chat: Chat, call: ToolCall, changed: builtins.list[Path], touched: dict[Path, str | None]
     ) -> None:
         """An applied change: the file to check, and its text before the task (to review)."""
         assert call.change is not None
@@ -1728,7 +1734,7 @@ class ChatService:
                 # Without the text before, the file is reviewed whole, as a new one.
                 touched[written] = record.before if record is not None else None
 
-    def _earlier_work(self, chat: Chat, changed: list[Path], touched: dict[Path, str | None]) -> _Earlier:
+    def _earlier_work(self, chat: Chat, changed: builtins.list[Path], touched: dict[Path, str | None]) -> _Earlier:
         """What a resumed task did before it stopped, from its messages: the files it changed
         (still to check and review), the repair it is in, its handoffs and review rounds."""
         earlier = _Earlier()
@@ -1760,7 +1766,7 @@ class ChatService:
         return earlier
 
     @staticmethod
-    def _current(chat: Chat) -> list[Message]:
+    def _current(chat: Chat) -> builtins.list[Message]:
         """The running task's messages: from the user's last request on."""
         start = max((i for i, m in enumerate(chat.messages) if m.role == "user"), default=0)
         return chat.messages[start:]
@@ -1807,22 +1813,22 @@ class ChatService:
         messages = chat.messages
         end = len(messages) - (1 if messages and messages[-1].status == "streaming" else 0)  # not the answer being made
         context = self._context()
-        measured = [m for m in messages[:end] if m.role == "assistant" and m.stats]
+        measured = [m.stats for m in messages[:end] if m.role == "assistant" and m.stats is not None]
         if not force:
-            if not context or not measured or measured[-1].stats.context_used < SHORTEN_AT * context:
+            if not context or not measured or measured[-1].context_used < SHORTEN_AT * context:
                 return False
         starts = [i for i in range(end) if messages[i].role == "user"]
         if not starts:
             return False
         start = starts[-1]
         prior = max((i for i in range(end) if messages[i].kind == "checkpoint"), default=-1)
-        now = measured[-1].stats.context_used if measured else 0
+        now = measured[-1].context_used if measured else 0
         if not force and prior >= 0 and start <= prior + 1 and now < SHORTEN_ALWAYS * context:
             # A checkpoint of this task already (in it, or put right before its request): one
             # more only once enough was added since, measured after that one; an earlier
             # task's sizes say nothing of this one.
-            since = next((m for m in messages[prior:end] if m.role == "assistant" and m.stats), None)
-            if since is not None and now - since.stats.context_used < SHORTEN_GAIN * context:
+            since = next((m.stats for m in messages[prior:end] if m.role == "assistant" and m.stats is not None), None)
+            if since is not None and now - since.context_used < SHORTEN_GAIN * context:
                 return False  # little added since the last one: shortening again gains nothing
         at = end - KEEP_WHOLE
         if at <= max(prior, start) + 1:
@@ -1837,7 +1843,7 @@ class ChatService:
         return True
 
     def _breaks_check(
-        self, chat: Chat, call: ToolCall, repro: tuple[Path, str] | None, checks: dict[str, list[str]]
+        self, chat: Chat, call: ToolCall, repro: tuple[Path, str] | None, checks: dict[str, builtins.list[str]]
     ) -> str | None:
         """The failed check line a write or edit of the model's would change, or None."""
         policy = self._policy_for(chat.id)
@@ -2024,13 +2030,15 @@ class ChatService:
             except (PathError, ValueError, AttributeError):
                 return
         text = _read_text(path) if path is not None and path.is_file() else None
-        if text is not None:
+        if path is not None and text is not None:
             self._seen.setdefault(chat.id, {})[path] = _digest(text)
 
     def _named_folder(self, chat: Chat, request: str) -> Path | None:
         """The first existing folder the request names (a named file's folder), not home."""
         policy = self._policy_for(chat.id)
-        for named in guided.named_paths(request) if policy is not None else []:
+        if policy is None:
+            return None
+        for named in guided.named_paths(request):
             try:
                 path = policy.locate(named)
             except PathError:
@@ -2202,13 +2210,13 @@ class ChatService:
         answer.tool_calls = []
         answer.kind = "question"
         answer.content = str(args.get("question") or "").strip() or answer.content.strip()
-        options = args.get("options") if isinstance(args.get("options"), list) else []
+        options = args["options"] if isinstance(args.get("options"), list) else []
         answer.options = [str(o).strip() for o in options if str(o).strip()][:4]
         self._save(chat)
         self._publish_message(chat, answer)
 
     async def _verify(
-        self, chat: Chat, answer: Message, request: str, changed: list[Path], repro: tuple[Path, str] | None = None
+        self, chat: Chat, answer: Message, request: str, changed: builtins.list[Path], repro: tuple[Path, str] | None = None
     ) -> CheckResult | None:
         """Check a project whose code the task changed, the same way a built project is
         checked. A repair is checked with the command that showed its problem. None when
@@ -2220,6 +2228,7 @@ class ChatService:
         code = [p for p in dict.fromkeys(changed) if p.suffix in facts.CODE_SUFFIXES or p.name in _manifests()]
         if policy is None or base_url is None or not code:
             return None
+        root: Path | None
         if repro is not None and any(p.is_relative_to(repro[0]) for p in code):
             root, command = repro
             relative = [p.relative_to(root).as_posix() for p in code if p.is_relative_to(root)]
@@ -2623,7 +2632,7 @@ class ChatService:
 
             # Exact fixes: no model needed.
             package = toolchains.missing_package(chain, output, root) if chain and chain.install else None
-            if package and package not in installs:
+            if chain and package and package not in installs:
                 installs.add(package)
                 install = await self._tool(
                     chat, answer, "run_command", command=toolchains.install_command(chain, root, package), cwd=folder
@@ -2654,7 +2663,7 @@ class ChatService:
             # The diagnosis shows between the failure and the fix, from the moment the model
             # starts on it (on a slow machine that takes minutes), with what it is given.
             files = await asyncio.to_thread(_diagnosis_files, root, written, output)
-            known = await asyncio.to_thread(lambda out=output: facts.outline(root) + facts.definitions(out, root))
+            known = await asyncio.to_thread(_known_facts, root, output)
             note = Message(role="note", kind="diagnosis", status="streaming", detail={
                 "round": str(round_ + 1), "rounds": str(guided.FIX_ROUNDS), "command": command,
                 "error": _tail(output, 15), "facts": known.strip(), "files": ", ".join(files), "tried": str(len(tried)),
@@ -2685,8 +2694,8 @@ class ChatService:
                 note.detail |= {"outcome": "no_fix"}
                 self._publish_message(chat, note)
                 return CheckResult(answer, "no_fix", command, output)  # gave up, or it cannot be applied
+            path = _inside(folder, remedy.path)
             if content is not None:
-                path = _inside(folder, remedy.path)
                 try:
                     located = policy.locate(path)
                     current = _read_text(located)
@@ -2919,7 +2928,7 @@ class ChatService:
         return code, output
 
     async def _built(
-        self, chat: Chat, result: CheckResult, changed: list[Path], touched: dict[Path, str | None]
+        self, chat: Chat, result: CheckResult, changed: builtins.list[Path], touched: dict[Path, str | None]
     ) -> str:
         """After an app-led build that passed its check: its files count as the task's
         changes (to check and review if the work goes on), then the user's end hooks run.
@@ -3314,7 +3323,7 @@ def _tag_calls(text: str) -> list[tuple[int, int, str, dict]]:
     position = 0
     while (opening := _TAG_OPEN.search(text, position)) is not None:
         start, position = opening.start(), opening.end()
-        name = opening.group(1).lower().replace("-", "_")
+        name = str(opening.group(1)).lower().replace("-", "_")
         if name == "answer" or name not in _KNOWN_TOOLS:
             continue
         arguments: dict = {m.group(1): m.group(2) if m.group(2) is not None else m.group(3) for m in _TAG_ATTRIBUTE.finditer(opening.group(2))}
@@ -3338,10 +3347,13 @@ def _tag_calls(text: str) -> list[tuple[int, int, str, dict]]:
         whole = not text[:start].strip() and not text[end:].strip()
         if any(a <= start < b for a, b in code) and not whole:
             continue
-        if body and (fitted := _tag_arguments(name, arguments, body)) is None:
-            position = end  # left as text, with what is inside it
-            continue
-        found.append((start, end, name, fitted if body else arguments))
+        if body:
+            fitted = _tag_arguments(name, arguments, body)
+            if fitted is None:
+                position = end  # left as text, with what is inside it
+                continue
+            arguments = fitted
+        found.append((start, end, name, arguments))
         position = end
     return found
 
@@ -3366,6 +3378,11 @@ def _tag_arguments(name: str, arguments: dict, body: str) -> dict | None:
     if kind == "array" and isinstance(value, list):
         return arguments | {missing[0]: value}
     return None
+
+
+def _known_facts(root: Path, output: str) -> str:
+    """What the code defines that a failure's output names, after the project's outline."""
+    return facts.outline(root) + facts.definitions(output, root)
 
 
 def _json_call(value: str | object) -> tuple[str, dict] | None:

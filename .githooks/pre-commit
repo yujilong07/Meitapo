@@ -36,7 +36,22 @@ if git diff --cached --name-only -z --diff-filter=ACMR -- '*.py' | grep -qz .; t
     fi
 fi
 
-# 4. The interface type-checks, if it changed.
+# 4. The types agree, if Meitapo's own code changed (the whole package: a change in one
+#    module can break another; a few seconds with mypy's cache).
+if git diff --cached --name-only --diff-filter=ACMRD -- 'src/*.py' | grep -q .; then
+    if [ -x .venv/bin/mypy ]; then
+        if ! .venv/bin/mypy >/tmp/meitapo-mypy.$$ 2>&1; then
+            grep -v 'annotation-unchecked' /tmp/meitapo-mypy.$$ | tail -n 30
+            echo "pre-commit: the types do not agree (above)"
+            failed=1
+        fi
+        rm -f /tmp/meitapo-mypy.$$
+    else
+        echo "pre-commit: mypy is not installed (.venv/bin/pip install -e \".[dev]\"); types not checked"
+    fi
+fi
+
+# 5. The interface type-checks, if it changed.
 if git diff --cached --name-only --diff-filter=ACMR -- frontend/src | grep -q .; then
     if command -v npm >/dev/null 2>&1; then
         npm="npm"

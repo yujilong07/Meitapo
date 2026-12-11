@@ -256,7 +256,7 @@ class Connection:
                             server=self.server.name,
                             name=item["name"],
                             description=str(item.get("description") or item.get("title") or ""),
-                            schema=item.get("inputSchema") if isinstance(item.get("inputSchema"), dict) else {},
+                            schema=item["inputSchema"] if isinstance(item.get("inputSchema"), dict) else {},
                         )
                     )
             cursor = page.get("nextCursor")

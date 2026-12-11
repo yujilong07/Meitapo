@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 import uvicorn
 
@@ -33,6 +34,9 @@ from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
 from meitapo.paths import data_dir
 from meitapo.settings import Settings, load_settings, update_settings
+
+if TYPE_CHECKING:
+    import webview
 
 STATIC_DIR = Path(__file__).parent / "static"
 # Present only in a source checkout: <repo>/frontend
@@ -194,7 +198,7 @@ class FolderPicker:
     with `new Function`, which the page's content policy rightly forbids, so the bridge
     never appeared and the interface fell back to a bare text prompt."""
 
-    window = None  # set once the window exists
+    window: webview.Window | None = None  # set once the window exists
 
     def __call__(self, start: str = "") -> str | None:
         import webview
@@ -223,7 +227,7 @@ class FolderPicker:
         return str(chosen[0]) if chosen else None
 
 
-def _gui() -> str | None:
+def _gui() -> Literal["gtk"] | None:
     """On Linux use GTK + WebKitGTK when present: it is lighter than Qt WebEngine,
     and pywebview would otherwise try Qt first on KDE and print an error."""
     if sys.platform.startswith("linux") and importlib.util.find_spec("gi") is not None:

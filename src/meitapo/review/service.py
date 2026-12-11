@@ -12,6 +12,7 @@ be undone.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import logging
 import time
 import uuid
@@ -210,7 +211,7 @@ class ReviewService:
         repo, files = await asyncio.to_thread(self.read, folder, target)
         return self.begin(repo, target, files)
 
-    def read(self, folder: str, target: Target) -> tuple[Path, list]:
+    def read(self, folder: str, target: Target) -> tuple[Path, builtins.list]:
         """The repository and its changed files; no state is touched (safe in a thread)."""
         if self._base_url() is None:
             raise SourceError("the model is not ready yet", "model.not_ready")
@@ -224,7 +225,7 @@ class ReviewService:
             raise SourceError("there are no changes to review", "review.no_changes")
         return repo, files
 
-    def begin(self, repo: Path, target: Target, files: list) -> Review:
+    def begin(self, repo: Path, target: Target, files: builtins.list) -> Review:
         """Record the review and start reviewing it (on the event loop)."""
         policy = self._policy()
         review = Review(

@@ -567,9 +567,9 @@ class ModelRuntime:
         )
         self.deps.trials.save(record)
         self._set(build_trial=record)
-        engine = self._usable_engine()
+        usable = self._usable_engine()
         assert self._profile is not None
-        self._set(engine_installed=engine is not None, hardware=_summary(self._profile), choices=self._choices(self._profile))
+        self._set(engine_installed=usable is not None, hardware=_summary(self._profile), choices=self._choices(self._profile))
         self._launch(ref)
 
     def _measure_build(self, engine: EngineInstall, ref: ModelRef) -> BuildSpeed | None:

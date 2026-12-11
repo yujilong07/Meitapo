@@ -93,6 +93,7 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
 ```bash
 .venv/bin/pytest                          # tests (Flatpak sandbox: via flatpak-spawn --host)
 .venv/bin/ruff check src tests            # linter (also on staged files before a commit)
+.venv/bin/mypy                            # types (also before a commit that changes src)
 .venv/bin/meitapo                         # the desktop app
 npm --prefix frontend run check|build     # type-check / build the interface
 .venv/bin/meitapo hw                      # detect this machine

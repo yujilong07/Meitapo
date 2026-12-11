@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -56,7 +57,7 @@ ANSWER_TOKENS = 1600
 BLOCKING = ("P0", "P1", "P2")
 KINDS = ("syntax", "import", "stub", "logic", "safety", "rule", "other")
 
-SCHEMA = {
+SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "requirements": {
@@ -335,7 +336,7 @@ def _contract_items(value: object, contract: tuple[str, ...]) -> list[dict]:
     judged: dict[int, dict] = {}
     for entry in _items(value, ("item", "status", "where")):
         try:
-            n = int(entry.get("item"))
+            n = int(entry["item"])  # every entry has its keys (_items)
         except (TypeError, ValueError):
             continue
         if 1 <= n <= len(contract) and n not in judged:

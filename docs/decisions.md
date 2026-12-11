@@ -1338,3 +1338,19 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Not handled yet: Qwen3-Coder's `repetition_penalty` 1.05 (no setting for it).
 - Rejected: leaving them out until measured (the owner would have to edit the catalog to
   try them); trusting the size score (it would change three recommendations unmeasured).
+
+## 62. Lint and types are checked before every commit (2026-12-11)
+- The project had neither. mypy found 59 errors in 20,000 lines; ruff, about twenty
+  findings. Most were names used for two things (a `result` that was a check in one branch
+  and could be None in another; `earlier` both the resumed work and a string) or
+  annotations that meant a method named `list` instead of the builtin.
+- Rules (pyproject.toml): ruff's rules that find bugs and dead code (default + B, UP, C4,
+  PIE, RUF), not a style guide; mypy's default checks plus `possibly-undefined` (a name
+  bound in one branch and read in another). Both pinned (`ruff==0.17.6`, `mypy==2.4.1`):
+  a new version adds findings, and a commit should not fail because a tool updated.
+- The pre-commit hook lints the staged files and type-checks the package when `src`
+  changed (seconds). The tests stay before the hand-off, not in the hook.
+- `mypy --strict` (226 errors) is not on: most are missing annotations in old code,
+  which the strict mode would demand everywhere at once. Each module can opt in later.
+- Learned on the way: a rename that mypy accepted broke the agent loop (95 tests failed);
+  types do not replace the suite.

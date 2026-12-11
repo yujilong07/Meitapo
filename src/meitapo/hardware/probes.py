@@ -218,8 +218,7 @@ def _classify_linux_gpu(
     if vendor is GpuVendor.INTEL:
         # Intel integrated graphics always sits at PCI 00:02.0.
         integrated = slot.endswith("00:02.0")
-        backends = (Backend.VULKAN,) if driver in ("i915", "xe") else ()
-        return integrated, backends, ()
+        return integrated, (Backend.VULKAN,) if driver in ("i915", "xe") else (), ()
     return True, (), ()
 
 

@@ -8,6 +8,7 @@ Imported files stay where they are; the registry only points at them.
 
 from __future__ import annotations
 
+import builtins
 import shutil
 import threading
 from pathlib import Path
@@ -96,7 +97,7 @@ class ModelStore:
                 return model
         return None
 
-    def _save(self, models: list[InstalledModel]) -> None:
+    def _save(self, models: builtins.list[InstalledModel]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = self.registry_path.with_suffix(".tmp")
         tmp.write_text(_Registry(models=models).model_dump_json(indent=2))
@@ -145,14 +146,14 @@ class ModelStore:
         )  # fmt: skip
         return self._add(InstalledModel(spec=spec, quant=quant, files=files, source="local", managed=False))
 
-    def sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[list[InstalledModel], list[Skipped]]:
+    def sync_ollama(self, found: tuple[OllamaModel, ...]) -> tuple[builtins.list[InstalledModel], builtins.list[Skipped]]:
         """Register the user's Ollama models where they lie, and forget those Ollama no
         longer has. Returns what was added, and the models that cannot run (and why)."""
         return self.sync_found("ollama", tuple(m.found() for m in found))
 
     def sync_found(
         self, app: str, found: tuple[Found, ...], catalog: Catalog | None = None
-    ) -> tuple[list[InstalledModel], list[Skipped]]:
+    ) -> tuple[builtins.list[InstalledModel], builtins.list[Skipped]]:
         """Register the models another app keeps here (models/apps.py, models/ollama.py)
         where they lie, and forget those whose files are gone. A model from a repo the
         catalog downloads from takes the catalog's id, name and roles."""
@@ -161,7 +162,7 @@ class ModelStore:
 
     def _sync_found(
         self, app: str, found: tuple[Found, ...], catalog: Catalog | None
-    ) -> tuple[list[InstalledModel], list[Skipped]]:
+    ) -> tuple[builtins.list[InstalledModel], builtins.list[Skipped]]:
         models = self.list()
         kept = [m for m in models if not m.source.startswith(f"{app}:") or all(f.is_file() for f in m.files)]
         known = {m.path.resolve() for m in kept}

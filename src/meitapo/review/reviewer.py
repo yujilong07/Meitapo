@@ -121,8 +121,9 @@ async def review_file(
     for item in (items if isinstance(items, list) else [])[:MAX_FINDINGS]:
         if not isinstance(item, dict):
             continue
-        severity = item.get("severity") if item.get("severity") in SEVERITIES else "suggestion"
-        line = item.get("line") if isinstance(item.get("line"), int) and item.get("line") > 0 else None
+        severity = str(item["severity"]) if item.get("severity") in SEVERITIES else "suggestion"
+        line = item.get("line")
+        line = line if isinstance(line, int) and line > 0 else None
         findings.append(
             ModelFinding(
                 severity=severity,

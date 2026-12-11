@@ -121,7 +121,7 @@ def run_pull(args: argparse.Namespace) -> int:
             repo, identity = _resolve(catalog, model)
             existing = store.find(identity.id, quant) if identity else None
             if existing:
-                print(f"{identity.id} {quant}: already installed")
+                print(f"{existing.id} {quant}: already installed")
                 _fill_sampling(store, client, existing)
                 continue
             remote = find_quant(_quants(client, repo), quant)
@@ -161,7 +161,7 @@ def run_import(args: argparse.Namespace) -> int:
     if bad:
         raise CliError(f"unknown roles: {bad}")
     try:
-        installed = ModelStore().import_file(args.path, model_id=args.id, roles=roles)  # type: ignore[arg-type]
+        installed = ModelStore().import_file(args.path, model_id=args.id, roles=roles)
     except (FileNotFoundError, GgufError) as exc:
         raise CliError(str(exc)) from exc
     spec = installed.spec

@@ -330,7 +330,7 @@ async def read_reply(client: httpx.AsyncClient, base_url: str, request: str, rep
         # stopped the work instead: sent back as announced work, a real need for the user is
         # asked with ask_user.
         return Waiting(False, (), True)
-    options = data.get("options") if data["waits"] and isinstance(data.get("options"), list) else []
+    options = data["options"] if data["waits"] and isinstance(data.get("options"), list) else []
     goes_on = data.get("goes_on") is True and not data["waits"]
     return Waiting(data["waits"], tuple(str(o).strip() for o in options if str(o).strip())[:4], goes_on)
 
