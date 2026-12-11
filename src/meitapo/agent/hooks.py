@@ -24,7 +24,6 @@ from __future__ import annotations
 import fnmatch
 import os
 import shlex
-import subprocess
 from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -40,14 +39,16 @@ TIMEOUT = 300  # seconds: a test suite may take a while
 COMMAND_CHARS = 1000
 MATCH_CHARS = 200
 OUTPUT_LINES = 40  # of a failure, for the model
-MAX_END_ROUNDS = 3  # a task sent back by task_end hooks; then it reports
+MAX_END_ROUNDS = 3  # times task_end hooks send a task back; then it reports
 FILE = "{file}"
+# cmd expands these even inside double quotes: a file name holding one is not passed.
+CMD_EXPANDS = ("%", "!")
 
 
 class Hook(BaseModel):
     """One hook, as the settings keep it (read one by one, leniently: settings.py)."""
 
-    model_config = ConfigDict(frozen=True, extra="ignore")
+    model_config = ConfigDict(frozen=True, extra="forbid")  # a field it does not know: not run
 
     event: Event
     command: str
@@ -66,6 +67,8 @@ def hook_error(hook: Hook) -> str | None:
         return "bad_folder"
     if FILE in command and hook.event != "after_write":
         return "file_needs_write"
+    if not _file_unquoted(command):
+        return "file_in_quotes"
     if hook.event == "after_write" and not hook.match.strip():
         return "needs_match"
     if hook.event == "before_command" and permissions.pattern_error(hook.match) is not None:
@@ -77,7 +80,7 @@ def after_write(hooks: Sequence[Hook], path: Path) -> list[Hook]:
     """The `after_write` hooks for a file written at `path`: in their folder, the pattern
     matching its path from there (`src/*.py`) or, without a slash, its name (`*.py`)."""
     out = []
-    for hook in hooks:
+    for hook in _usable(hooks):
         if hook.event != "after_write" or not _inside(path, hook.folder):
             continue
         relative = PurePosixPath(path.relative_to(hook.folder).as_posix())
@@ -90,29 +93,36 @@ def after_write(hooks: Sequence[Hook], path: Path) -> list[Hook]:
 
 def before_command(hooks: Sequence[Hook], command: str, cwd: Path, home: Path) -> list[Hook]:
     """The `before_command` hooks a command run in `cwd` sets off: it holds the pattern's
-    command anywhere in the line, however written (as a deny rule matches)."""
-    out = []
-    for hook in hooks:
-        if hook.event != "before_command" or not _inside(cwd, hook.folder):
-            continue
-        if permissions.holds(command, cwd, hook.match, home):
-            out.append(hook)
-    return out
+    command anywhere in the line, however written, in the hook's folder or one a `cd` of
+    the line leads to (as a deny rule for that folder matches)."""
+    return [
+        hook
+        for hook in _usable(hooks)
+        if hook.event == "before_command" and permissions.holds(command, cwd, hook.match, home, hook.folder)
+    ]
 
 
 def at_end(hooks: Sequence[Hook], changed: Iterable[Path]) -> list[Hook]:
     """The `task_end` hooks of the folders the task changed files in."""
     paths = list(changed)
-    return [h for h in hooks if h.event == "task_end" and any(_inside(p, h.folder) for p in paths)]
+    return [h for h in _usable(hooks) if h.event == "task_end" and any(_inside(p, h.folder) for p in paths)]
 
 
-def command_line(hook: Hook, file: Path | None = None, posix: bool = os.name == "posix") -> str:
+def command_line(hook: Hook, file: Path | None = None, posix: bool = os.name == "posix") -> str | None:
     """The hook's command, `{file}` replaced by the written file, quoted for the shell the
-    runner uses (bash; cmd on Windows): a name with spaces or `;` stays one argument."""
+    runner uses (bash; cmd on Windows), so a name the model chose stays one argument and
+    never adds code. None: the name cannot be passed so (cmd expands `%` and `!` even in
+    quotes; Windows names cannot hold `"`)."""
     if file is None:
         return hook.command
-    quoted = shlex.quote(str(file)) if posix else subprocess.list2cmdline([str(file)])
-    return hook.command.replace(FILE, quoted)
+    name = str(file)
+    if posix:
+        quoted = shlex.quote(name)
+    elif any(c in name for c in CMD_EXPANDS):
+        return None
+    else:
+        quoted = f'"{name}"'  # cmd reads & | < > ^ inside double quotes as text
+    return _unwrapped(hook.command).replace(FILE, quoted)
 
 
 def with_hook(hooks: Sequence[Hook], new: Hook) -> tuple[Hook, ...]:
@@ -140,6 +150,40 @@ def result(hook: Hook, command: str, code: int | None, output: str, about: str =
 
 def failed(code: int | None) -> bool:
     return code != 0
+
+
+def _usable(hooks: Sequence[Hook]) -> list[Hook]:
+    """Only hooks that pass the checks run (the settings file may be edited by hand)."""
+    return [hook for hook in hooks if hook_error(hook) is None]
+
+
+def _unwrapped(command: str) -> str:
+    """`"{file}"` and `'{file}'` as `{file}`: the path is quoted when it is put in."""
+    return command.replace(f'"{FILE}"', FILE).replace(f"'{FILE}'", FILE)
+
+
+def _file_unquoted(command: str) -> bool:
+    """Every `{file}` is outside quotes (or quoted whole on its own): inside a quoted string
+    the path's own quoting would be text, and the shell would read what the name holds."""
+    text, quote, i = _unwrapped(command), "", 0
+    while i < len(text):
+        if text.startswith(FILE, i):
+            if quote:
+                return False
+            i += len(FILE)
+            continue
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"':
+                i += 1
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 1
+        i += 1
+    return True
 
 
 def _inside(path: Path, folder: str) -> bool:

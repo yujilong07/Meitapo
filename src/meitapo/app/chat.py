@@ -187,7 +187,7 @@ STUCK_REASONS = {
     "review_failed": "the review still finds problems after the rounds of fixes it allows",
     "hook_failed": "the user's checks still fail after the rounds of fixes they allow",
 }
-HOOK_REFUSED = "Not run: {said} Fix what it reports, then run the command again."
+HOOK_REFUSED = "Not run: {said}\n\nFix what it reports, then run the command again."
 HOOK_END = (
     "The work is not finished: the user's checks for the end of a task failed.\n\n{failure}\n\n"
     "Fix what they report. They run again when you finish."
@@ -699,6 +699,7 @@ class _Earlier:
     checks: dict[str, list[str]] = field(default_factory=dict)  # check lines the repair points at
     handoffs: int = 0
     reviews: int = 0
+    end_rounds: int = 0  # times the user's end hooks sent the task back
 
 
 class ChatService:
@@ -1354,7 +1355,7 @@ class ChatService:
         if resumed:
             earlier = self._earlier_work(chat, changed, touched)
             acted, worked, repro, checks = earlier.acted, earlier.worked, earlier.repro, earlier.checks
-            handoffs, reviews = earlier.handoffs, earlier.reviews
+            handoffs, reviews, end_rounds = earlier.handoffs, earlier.reviews, earlier.end_rounds
         try:
             self._mcp[chat.id] = await self._mcp_tools()
             if resumed:
@@ -1370,8 +1371,8 @@ class ChatService:
                         failure = await self._built(chat, result, changed, touched)
                         if not failure:
                             return
-                        end_rounds += 1  # the user's end checks fail: the model fixes it
-                        self._hooks_failed(chat, result.answer, failure, end_rounds)
+                        end_rounds += 1  # the user's checks fail: the model fixes it
+                        stuck = self._hooks_failed(chat, result.answer, failure, end_rounds)
                     else:
                         handoffs += 1  # built, but broken: the model debugs it with the tools
                         self._handoff(chat, result)
@@ -1466,7 +1467,7 @@ class ChatService:
                         if not failure:
                             return
                         end_rounds += 1
-                        self._hooks_failed(chat, result.answer, failure, end_rounds)
+                        stuck = self._hooks_failed(chat, result.answer, failure, end_rounds) or stuck
                         continue
                     handoffs += 1
                     self._handoff(chat, result)
@@ -1572,11 +1573,7 @@ class ChatService:
                         failure = await self._end_hooks(chat, answer, touched)
                         if failure:
                             end_rounds += 1
-                            if end_rounds < userhooks.MAX_END_ROUNDS:
-                                self._hooks_failed(chat, answer, failure, end_rounds)
-                                continue
-                            stuck = "hook_failed"
-                            self._stuck(chat, stuck, after=answer, failure=failure)
+                            stuck = self._hooks_failed(chat, answer, failure, end_rounds) or stuck
                             continue
                     if self._supervise_on and touched and not final and not waits:
                         # The supervisor: a fresh look at the work. What blocks goes back to
@@ -1746,6 +1743,8 @@ class ChatService:
                         earlier.checks = {}
             elif message.kind == "supervisor" and message.detail.get("round"):
                 earlier.reviews += 1
+            elif message.kind == "hook":
+                earlier.end_rounds += 1
             for call in message.tool_calls:
                 if call.name in CONTROL_TOOLS or call.name in (taskplan.TOOL, userhooks.TOOL):
                     continue
@@ -2840,31 +2839,38 @@ class ChatService:
             after = (await self._run_hook(chat, answer, hook, userhooks.command_line(hook, path), after, shown))[0]
 
     async def _run_hook(
-        self, chat: Chat, answer: Message, hook: userhooks.Hook, line: str, next_to: ToolCall | None,
+        self, chat: Chat, answer: Message, hook: userhooks.Hook, line: str | None, next_to: ToolCall | None,
         about: str = "", before: bool = False,
     ) -> tuple[ToolCall, bool, str]:
         """Run one hook as a step of the app's, beside `next_to` (after it, or `before`;
-        None: after the last step). Returns its step, whether it failed, and what the model
-        is told."""
+        None: after the last step). `line` None: the file's name cannot be passed safely.
+        Returns its step, whether it failed, and what the model is told."""
         policy = self._policy_for(chat.id)
         folder = Path(hook.folder)
         shown = policy.show(folder) if policy is not None else hook.folder
         call = ToolCall(
             id=_id(), name=userhooks.TOOL, app=True, approved="always",
-            arguments=json.dumps({"event": hook.event, "command": line}, ensure_ascii=False),
+            arguments=json.dumps({"event": hook.event, "command": line or hook.command}, ensure_ascii=False),
             detail={"event": hook.event, "match": hook.match, "about": about},
-            command=CommandView(command=line, cwd=shown),
+            command=CommandView(command=line or hook.command, cwd=shown),
         )  # fmt: skip
         if next_to is None:
             answer.tool_calls.append(call)
         else:
             at = next(i for i, c in enumerate(answer.tool_calls) if c is next_to)
             answer.tool_calls.insert(at if before else at + 1, call)
-        if not folder.is_dir():
-            said = f"The user's check `{line}` did not run: its folder {shown} does not exist."
-            call.command = call.command.model_copy(update={"status": "done", "output": said})  # type: ignore[union-attr]
+        skipped = "unsafe_name" if line is None else "no_folder" if not folder.is_dir() else ""
+        if skipped:  # nothing to fix in the work: the step says why it did not run (the UI, by code)
+            why = {
+                "unsafe_name": f"the name of {about} holds a character the shell would expand",
+                "no_folder": f"its folder {shown} does not exist",
+            }[skipped]
+            said = f"The user's check `{line or hook.command}` did not run: {why}."
+            call.detail = {**call.detail, "skipped": skipped}
+            call.command = call.command.model_copy(update={"status": "done"})  # type: ignore[union-attr]
             self._finish(chat, answer, call, "error", said)
-            return call, False, said  # nothing to fix in the work
+            return call, False, said
+        assert line is not None
         try:
             code, output = await self._execute(
                 chat, answer, call, Command(command=line, cwd=folder, shown_cwd=shown), timeout=userhooks.TIMEOUT
@@ -2916,9 +2922,13 @@ class ChatService:
     ) -> str:
         """After an app-led build that passed its check: its files count as the task's
         changes (to check and review if the work goes on), then the user's end hooks run.
-        What they report, or ""."""
+        What still fails, or "": no model read the build's write hooks, so those that still
+        fail (each command's last run: the file as it is now) are said too."""
+        latest: dict[str, ToolCall] = {}
         for message in self._current(chat):
             for call in message.tool_calls:
+                if call.name == userhooks.TOOL and call.detail.get("event") == "after_write":
+                    latest[call.arguments] = call
                 if call.app and call.change is not None and call.change.status == "applied":
                     try:
                         path = Path(self.changes.get(call.change.id).path)
@@ -2926,13 +2936,24 @@ class ChatService:
                         continue
                     if path not in changed:
                         self._record_change(chat, call, changed, touched)
-        return await self._end_hooks(chat, result.answer, touched) if touched else ""
+        failures = [
+            c.output for c in latest.values()
+            if c.status == "error" and c.command is not None and c.command.exit_code is not None
+        ]  # fmt: skip
+        if touched:
+            failures.append(await self._end_hooks(chat, result.answer, touched))
+        return "\n\n".join(f for f in failures if f)
 
-    def _hooks_failed(self, chat: Chat, answer: Message, failure: str, round_: int) -> None:
-        """The user's end hooks failed: the task goes back to the model with what they said."""
-        self._add_note(chat, answer, Message(
-            role="note", kind="hook", content=HOOK_END.format(failure=failure), detail={"round": str(round_)},
-        ))  # fmt: skip
+    def _hooks_failed(self, chat: Chat, answer: Message, failure: str, round_: int) -> str:
+        """The user's end hooks failed: the task goes back to the model with what they said,
+        at most MAX_END_ROUNDS times; then it must report (returns the stuck reason)."""
+        if round_ <= userhooks.MAX_END_ROUNDS:
+            self._add_note(chat, answer, Message(
+                role="note", kind="hook", content=HOOK_END.format(failure=failure), detail={"round": str(round_)},
+            ))  # fmt: skip
+            return ""
+        self._stuck(chat, "hook_failed", after=answer, failure=failure)
+        return "hook_failed"
 
     async def _end_hooks(self, chat: Chat, answer: Message, touched: Iterable[Path]) -> str:
         """The user's `task_end` hooks for the folders the task changed; what failed, or ""."""

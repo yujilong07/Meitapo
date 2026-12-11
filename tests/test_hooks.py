@@ -54,6 +54,9 @@ def test_a_command_hook_finds_its_command_anywhere_in_the_line(home: Path):
     for line in ("echo git commit", "git status", "git commit-tree x"):
         assert hooks.before_command(gate, line, project, home) == [], line
     assert hooks.before_command(gate, "git commit -m x", home / "other", home) == []
+    # reached with a cd, from outside its folder: the hook is set off all the same
+    assert hooks.before_command(gate, "cd project && git commit -m x", home, home) == gate
+    assert hooks.before_command(gate, "cd other && git commit -m x", home, home) == []
 
 
 def test_end_hooks_are_those_of_the_folders_the_task_changed(home: Path):
@@ -67,6 +70,11 @@ def test_the_written_file_is_one_argument_in_every_shell(home: Path):
     odd = Path("/p/my file;rm -rf x.py")
     assert hooks.command_line(lint, odd, posix=True) == "ruff check '/p/my file;rm -rf x.py'"
     assert hooks.command_line(lint, Path("/p/my file.py"), posix=False) == 'ruff check "/p/my file.py"'
+    assert hooks.command_line(lint, Path("C:/p/a&calc.py"), posix=False) == 'ruff check "C:/p/a&calc.py"'
+    assert hooks.command_line(lint, Path("C:/p/a%PATH%.py"), posix=False) is None  # cmd expands it in quotes
+    # the user quoted it: the path is quoted once, by Meitapo
+    quoted = hook(home, "after_write", 'ruff check "{file}"', "*.py")
+    assert hooks.command_line(quoted, Path("/p/$(curl x|sh).py"), posix=True) == "ruff check '/p/$(curl x|sh).py'"
     assert hooks.command_line(hook(home, "task_end", "npm test")) == "npm test"
 
 
@@ -78,6 +86,9 @@ def test_the_written_file_is_one_argument_in_every_shell(home: Path):
         ("task_end", "npm test", "", "relative", "bad_folder"),
         ("task_end", "lint {file}", "", "/p", "file_needs_write"),
         ("after_write", "lint {file}", " ", "/p", "needs_match"),
+        ("after_write", 'echo "checking {file}"', "*.py", "/p", "file_in_quotes"),
+        ("after_write", "sh -c 'lint {file}'", "*.py", "/p", "file_in_quotes"),
+        ("after_write", "lint '{file}' --fix", "*.py", "/p", None),
         ("before_command", "pytest", "git commit && rm *", "/p", "bad_pattern"),
         ("before_command", "pytest", "git commit *", "/p", None),
     ],
@@ -88,7 +99,8 @@ def test_what_is_not_a_hook(event: str, command: str, match: str, folder: str, e
 
 def test_a_hook_this_version_cannot_read_is_dropped_alone():
     settings = Settings.model_validate(
-        {"hooks": [{"event": "on_push", "command": "x", "folder": "/p"}, {"event": "task_end", "command": "t", "folder": "/p"}],
+        {"hooks": [{"event": "on_push", "command": "x", "folder": "/p"}, {"event": "task_end", "command": "t", "folder": "/p"},
+                   {"event": "task_end", "command": "u", "folder": "/p", "enabled": False}],
          "thinking": True}
     )  # fmt: skip
     assert [h.command for h in settings.hooks] == ["t"] and settings.thinking
@@ -190,11 +202,12 @@ def test_an_end_hook_sends_the_task_back_until_it_passes(home: Path, tmp_path: P
 def test_an_end_hook_that_keeps_failing_ends_in_a_report(home: Path, tmp_path: Path):
     check = hook(home, "task_end", "echo 'still red'; exit 1")
     steps = [sse(WRITE)]
-    for _ in range(hooks.MAX_END_ROUNDS):
+    for _ in range(hooks.MAX_END_ROUNDS + 1):
         steps += [sse(DONE), words("Готово.")]
     steps += [sse(DONE), words("Перевірка не проходить: still red.")]
     chat, model = run_task(home, tmp_path, "додай new.py", steps, hooks=[check])
-    assert len([c for c in calls(chat) if c.name == "hook"]) == hooks.MAX_END_ROUNDS
+    assert len([c for c in calls(chat) if c.name == "hook"]) == hooks.MAX_END_ROUNDS + 1
+    assert [m.detail["round"] for m in chat.messages if m.kind == "hook"] == ["1", "2", "3"]  # sent back 3 times
     assert [m.detail.get("reason") for m in chat.messages if m.kind == "stuck"] == ["hook_failed"]
     assert STUCK_REASONS["hook_failed"] and told(model, "still red")
     assert chat.messages[-1].content == "Перевірка не проходить: still red." and not model.steps
@@ -242,3 +255,31 @@ def test_an_app_led_build_runs_the_end_hooks_too(home: Path, tmp_path: Path):
     assert [m.detail for m in chat.messages if m.kind == "hook"] == [{"round": "1"}]
     assert told(model, "notes.md missing")
     assert chat.messages[-1].content == "Готово, з notes.md." and not model.steps
+
+
+def test_a_build_s_failing_write_hooks_reach_the_model(home: Path, tmp_path: Path):
+    """No model reads the steps of a build the app leads: a write hook that still fails
+    when it passes its check hands the work to the model, with what the hook said."""
+    import shlex
+    import sys
+
+    lint = Hook(event="after_write", command="echo 'E501 too long' {file}; exit 4", match="*.py", folder=str(home / "shop"))
+    plan = {"folder": "~/shop", "files": [{"path": "app.py", "purpose": "a counter"}],
+            "start": f"{shlex.quote(sys.executable)} app.py", "kind": "program"}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "створи простий лічильник у ~/shop", [sse(DONE), words("Рядки задовгі, лишила як є.")],
+        guided=[json.dumps(plan), "```python\ncount = 1\n```"], hooks=[lint],
+    )  # fmt: skip
+    assert [m.detail for m in chat.messages if m.kind == "hook"] == [{"round": "1"}]
+    assert told(model, "E501 too long") and not model.steps
+
+
+def test_a_resumed_task_keeps_its_end_hook_rounds(home: Path, tmp_path: Path):
+    from meitapo.agent.changes import ChangeLog
+    from meitapo.app.chat import Chat, ChatService, Message
+    from meitapo.app.events import EventBus
+
+    service = ChatService(EventBus(), lambda: None, root=tmp_path / "chats", changes=ChangeLog(tmp_path / "changes"))
+    chat = Chat(messages=[Message(role="user", content="x"), Message(role="note", kind="hook", detail={"round": "1"}),
+                          Message(role="note", kind="hook", detail={"round": "2"})])  # fmt: skip
+    assert service._earlier_work(chat, [], {}).end_rounds == 2

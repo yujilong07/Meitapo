@@ -1305,14 +1305,19 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - What a hook prints reaches the model as facts and what to do: after a write in the
   hook's result (the file stays written: a hook is a check, not an approval); before a
   command as its refusal; at the end as a note that sends the task back, at most 3
-  rounds, then the model reports (`stuck: hook_failed`). End hooks run before the
+  times, then the model reports (`stuck: hook_failed`). End hooks run before the
   supervisor: no review of work the user's own check refuses. An app-led build that
   passes its check ends the task by itself, so the end hooks run there too; a failure
-  hands its files to the model as the task's changes.
+  hands its files to the model as the task's changes, with any write hook of the build
+  that still fails (no model read those steps).
 - Each run is a step of the app's (`ToolCall` named `hook`, `approved="always"`), shown
   like a command with its output live, and stopped with the task. A hook has 5 minutes
   (a test suite), not the 2 of a model's command. `{file}` is quoted for the shell the
-  runner uses (bash; cmd on Windows), so a file name can never add a command.
+  runner uses (bash; cmd on Windows), so a file name the model chose can never add a
+  command: it must stand outside quotes (`"{file}"` is taken as `{file}`), and on Windows
+  a name holding `%` or `!` (cmd expands them even in quotes) is not passed: the step
+  says so. A hook a settings file holds that fails these checks, or has a field this
+  version does not know, never runs.
 - A hook that formats the file (`ruff format {file}`) changes it after the write: "undo"
   then refuses, saying the file was edited since (`change.edited_since`), as for any
   later edit.

@@ -197,10 +197,12 @@ def judge(
     return Verdict("ask", suggest=tuple(p for p, _ in kept), places=tuple(w for _, w in kept))
 
 
-def holds(command: str, cwd: Path, pattern: str, home: Path) -> bool:
-    """`command`, run in `cwd`, holds `pattern`'s command anywhere in its line, read as a
-    deny rule reads it (agent/hooks.py: a hook before `git commit *`)."""
-    return bool(_denied(command, _split(command), cwd, [CommandRule(pattern=pattern, effect="deny")], home))
+def holds(command: str, cwd: Path, pattern: str, home: Path, folder: str = "") -> bool:
+    """`command`, run in `cwd`, holds `pattern`'s command anywhere in its line, in `folder`
+    (or any folder a `cd` of the line leads to): read as a deny rule for that folder reads
+    it (agent/hooks.py: a hook before `git commit *`)."""
+    rule = CommandRule(pattern=pattern, effect="deny", folder=folder)
+    return bool(_denied(command, _split(command), cwd, [rule], home))
 
 
 def _widest(offers: Sequence[tuple[str, Path]]) -> list[tuple[str, Path]]:

@@ -225,7 +225,8 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   step named `hook` with its output live, and stop with the task. What they print goes
   to the model as facts: after a write in the hook's result (the file stays written);
   before a command as the refusal (`HOOK_REFUSED`); at the end as a `hook` note that
-  sends the task back, at most `MAX_END_ROUNDS` times, then `stuck: hook_failed`.
+  sends the task back, at most `MAX_END_ROUNDS` times, then `stuck: hook_failed`. A
+  `cd` in the line counts: `cd shop && git commit` sets off a hook for ~/shop.
 - **What the window sees of a call** (decision 46): who allowed it (`ToolCall.approved`,
   or the rule in `CommandView.rules`), what a read or search found as numbers
   (`ToolResult.counts`), how long a command ran, and a running command's output as it

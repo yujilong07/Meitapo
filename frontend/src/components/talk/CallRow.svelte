@@ -152,7 +152,7 @@
     if (call.status === "running" || awaiting) return "";
     if (c && call.name === "trial_run") return [t(c.exit_code === 0 ? "act.trial.ok" : "act.trial.bad"), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (c?.status === "timeout") return t("act.timeout");
-    if (c && call.name === "hook" && c.exit_code == null) return t("act.hook.no_folder");
+    if (c && call.name === "hook" && call.detail?.skipped) return tx(`act.hook.skipped.${call.detail.skipped}`);
     if (c && call.name === "hook") return [t(c.exit_code === 0 ? "act.hook.ok" : "act.hook.bad"), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (c) return [tf("act.exit", { code: String(c.exit_code ?? "?") }), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (call.change) return "";

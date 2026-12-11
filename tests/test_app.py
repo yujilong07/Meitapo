@@ -1136,6 +1136,7 @@ def test_hooks_are_checked_and_kept_one_at_a_time(tmp_path: Path):
             ({"event": "task_end", "command": "lint {file}", "folder": str(folder)}, "hook.file_needs_write"),
             ({"event": "before_command", "command": "pytest", "match": "a; b", "folder": str(folder)}, "hook.bad_pattern"),
             ({"event": "after_write", "command": "x", "folder": str(folder)}, "hook.needs_match"),
+            ({"event": "after_write", "command": 'echo "{file}x"', "match": "*", "folder": str(folder)}, "hook.file_in_quotes"),
             ({"event": "task_end", "command": "x", "folder": "relative/x"}, "folder.not_folder"),
             ({"event": "task_end", "command": "x", "folder": str(folder / "missing")}, "folder.not_folder"),
         ]:
