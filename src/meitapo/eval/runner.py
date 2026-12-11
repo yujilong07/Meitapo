@@ -36,6 +36,21 @@ CHECK_TIMEOUT = 120  # seconds for a scenario's check command
 DEVICES = ("/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr")
 _PATH_IN_COMMAND = re.compile(r"(?:^|[\s='\"(])((?:~|/)[^\s'\";|&<>)]*)")
 _PARENT = re.compile(r"(?:^|[\s/='\"])\.\.(?:/|\s|$)")
+# Division in a program the command carries (`python3 -c "... / 3600"`, `a //2`): slashes
+# then a number, or alone before a number or "(". `rm -rf /` and `cd / &&` stay paths.
+_DIVISION = re.compile(r"/+\d*[,;)\]]*")
+_OPERAND = re.compile(r"\s*[\d(]")
+
+
+def _paths(command: str) -> list[str]:
+    """What a command names as paths (see _PATH_IN_COMMAND), division left out."""
+    found = []
+    for match in _PATH_IN_COMMAND.finditer(command):
+        path = match.group(1)
+        if _DIVISION.fullmatch(path) and (path.strip("/") or _OPERAND.match(command, match.end(1))):
+            continue
+        found.append(path)
+    return found
 
 
 def work_root() -> Path:
@@ -117,7 +132,7 @@ def confined(workdir: Path, shown: str) -> Callable[[ToolCall], Decision]:
             return "approve" if inside(call.change.path) else "reject"
         if call.command is not None:
             command = call.command.command
-            paths = [p for p in _PATH_IN_COMMAND.findall(command) if p not in DEVICES]
+            paths = [p for p in _paths(command) if p not in DEVICES]
             if not inside(call.command.cwd) or any(not inside(p) for p in paths):
                 return "reject"
             if _PARENT.search(command) or re.search(r"\bsudo\b", command):

@@ -54,6 +54,12 @@ def test_an_unattended_run_stays_in_its_folder(tmp_path: Path):
     assert decide(command("cat ../../secret")) == "reject"
     assert decide(command("sudo make install")) == "reject"
     assert decide(command("make", cwd="~/elsewhere")) == "reject"
+    # Division in a program is not a path (deskflow-mini: Qwen3.5 9B was refused 5 times
+    # for `.total_seconds() / 3600`); the root folder still is.
+    assert decide(command('python3 -c "print((b - a).total_seconds() / 3600, n //2, x / (y + 1))"')) == "approve"
+    assert decide(command("rm -rf /")) == "reject"
+    assert decide(command("cd / && ls")) == "reject"
+    assert decide(command("cat /etc/passwd")) == "reject"
     access = ToolCall(id="2", name="read_file", arguments="{}", access=AccessView(folder="~/Documents", allow_always=True))
     assert decide(access) == "reject"
 
