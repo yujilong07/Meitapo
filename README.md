@@ -8,8 +8,11 @@ offline desktop GUI that shows every step.
 Meitapo adapts to the hardware it runs on, from a 2017 laptop with no usable
 GPU to multi-GPU workstations and Apple Silicon.
 
-> Status: early. The desktop app sets itself up and chats with a local model;
-> file access, web search and the agent's tools come next (roadmap below).
+> Status: early, working. The desktop app sets itself up, chats, and works on tasks
+> in a project folder: it reads and edits files (each write a diff you approve, with
+> undo), runs commands and web requests you approve, and checks its own work. How far
+> a given model gets on a larger project is measured, not promised: `meitapo eval`
+> (the `deskflow-mini` scenario scores nine business rules).
 
 ## Quick start
 
@@ -95,8 +98,9 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    store: any GGUF model on Hugging Face, judged for this machine before it is downloaded;
    ✅ a GGUF file the user already has, added from the store where it lies; ✅ Ollama's,
    LM Studio's and Hugging Face's cache models found and used where they lie
-3. Desktop app (✅ window, automatic setup, chat), then the agent core: tool
-   calls constrained by JSON schema, file access with permissions, diffs and undo;
+3. ✅ Desktop app (window, automatic setup, chat) and the agent core: ✅ tool
+   calls constrained by JSON schema, ✅ file access with permissions, diffs and undo,
+   ✅ MCP servers the user adds;
    ✅ a task plan that outlives the context; ✅ hooks the user sets (a check after a
    write, before a command, at the end of a task); the working habits the models get
    are in docs/practices.md
