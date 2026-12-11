@@ -1322,3 +1322,19 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   then refuses, saying the file was edited since (`change.edited_since`), as for any
   later edit.
 
+
+## 61. Models trained for code join the store, ranked last until measured (2026-12-11)
+- The owner asked to compare models trained for code with Gemma 4 12B on deskflow-mini.
+  Qwen3-Coder 30B-A3B (`qwen3moe`) and Devstral Small 2 24B (`mistral3`) were added from
+  their GGUF headers (parameters, layers, KV heads, exact file and expert sizes) and their
+  authors' sampling settings.
+- Each has `quality = 1.0`. This is not a quality estimate (decision 56 rejects those): it
+  puts an unmeasured model below every other in the planner, so no recommendation changes
+  (27 of 27 fixture plans are the same) while the store offers it to anyone who wants it.
+  Without it, the size score picked Devstral for the RTX 3060 desktop and the MacBook,
+  on no evidence, and before `mistral3` was seen loading in the bundled llama.cpp.
+- The number is replaced, or removed, by a measurement: deskflow-mini runs of each model
+  against Gemma 4 12B on the same machine.
+- Not handled yet: Qwen3-Coder's `repetition_penalty` 1.05 (no setting for it).
+- Rejected: leaving them out until measured (the owner would have to edit the catalog to
+  try them); trusting the size score (it would change three recommendations unmeasured).
