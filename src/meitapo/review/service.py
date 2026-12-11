@@ -284,7 +284,7 @@ class ReviewService:
                                 )  # fmt: skip
                             )
                         file.state = "done"
-                    except Exception as exc:  # noqa: BLE001 - one file's failure ends that file, not the review
+                    except Exception as exc:  # one file's failure ends that file, not the review
                         if not isinstance(exc, (httpx.HTTPError, reviewer.ReviewError)):
                             log.exception("reviewing %s failed", file.path)
                         file.state = "error"
@@ -296,7 +296,7 @@ class ReviewService:
             review.status = "done"
         except asyncio.CancelledError:
             review.status = "stopped"
-        except Exception as exc:  # noqa: BLE001 - a review never stays "running" with nothing running
+        except Exception as exc:  # a review never stays "running" with nothing running
             if not isinstance(exc, (httpx.HTTPError, reviewer.ReviewError)):
                 log.exception("review %s failed", review.id)
             review.status = "error"

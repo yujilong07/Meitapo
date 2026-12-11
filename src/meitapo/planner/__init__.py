@@ -18,6 +18,7 @@ from meitapo.planner.planner import (
 )
 
 __all__ = [
+    "SHARES",
     "Assignment",
     "GuardMode",
     "NoFeasiblePlan",
@@ -26,7 +27,6 @@ __all__ = [
     "ReviewerChoice",
     "ReviewerMode",
     "RuntimePlan",
-    "SHARES",
     "SpeedPreference",
     "assign",
     "choose_reviewer",

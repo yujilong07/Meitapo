@@ -94,9 +94,9 @@ def parse_diff(text: str) -> list[FileDiff]:
             current.status, current.old_path = "renamed", _unquote(line[len("rename from ") :])
         elif hunk is None and line.startswith("rename to "):
             current.path = _unquote(line[len("rename to ") :])
-        elif line.startswith("Binary files ") or line.startswith("GIT binary patch"):
+        elif line.startswith(("Binary files ", "GIT binary patch")):
             current.binary = True
-        elif hunk is None and (line.startswith("--- ") or line.startswith("+++ ")):
+        elif hunk is None and line.startswith(("--- ", "+++ ")):
             # The names here are whole (the header's two names can be split wrongly when
             # a name has " b/" in it); the new one wins, the old one names a deleted file.
             name = _unquote(line[4:].rstrip("\t"))

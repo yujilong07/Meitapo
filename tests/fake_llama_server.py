@@ -48,7 +48,7 @@ def main(argv: list[str]) -> int:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             ready = time.monotonic() >= loaded_at
             body = b'{"status":"ok"}' if ready else b'{"status":"loading"}'
             self.send_response(200 if ready else 503)
@@ -56,7 +56,7 @@ def main(argv: list[str]) -> int:
             self.end_headers()
             self.wfile.write(body)
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
             thinking = (request.get("chat_template_kwargs") or {}).get("enable_thinking", False)
             self.send_response(200)

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sys
 import threading
 import time
@@ -74,7 +73,7 @@ def test_a_server_that_ended_says_why(connected: Connection):
 
 
 def test_a_program_that_is_not_there_or_never_answers_is_an_error(tmp_path: Path):
-    with pytest.raises(McpError, match="could not start|not running"):
+    with pytest.raises(McpError, match=r"could not start|not running"):
         Connection(McpServer(name="x", command=("no-such-program-here",)), tmp_path / "x.log").start(5)
     hanging = Connection(server("fake", "--hang"), tmp_path / "h.log")
     with pytest.raises(McpError, match="initialize timed out"):
@@ -374,7 +373,7 @@ class _Starting(McpHub):
     """A hub whose servers take long to start."""
 
     def __init__(self, tmp_path: Path) -> None:
-        super().__init__(lambda: [], tmp_path / "logs")
+        super().__init__(list, tmp_path / "logs")
 
     def tools(self, wait: float = 10) -> list[McpTool]:
         time.sleep(2)  # still starting when the user stops

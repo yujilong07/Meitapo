@@ -242,7 +242,7 @@ def test_a_name_that_answers_a_local_address_when_connecting_is_never_sent_to(mo
     seen: list[str] = []
 
     class Local(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
+        def do_GET(self):
             seen.append(self.path)
             self.send_response(200)
             self.end_headers()
@@ -271,7 +271,7 @@ def test_pages_go_through_the_proxy_the_system_names(monkeypatch):
     asked: list[str] = []
 
     class Proxy(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802 - a proxy is asked for the whole address
+        def do_GET(self):  # a proxy is asked for the whole address
             asked.append(self.path)
             body = b"through the proxy"
             self.send_response(200)

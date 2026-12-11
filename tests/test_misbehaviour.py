@@ -155,6 +155,7 @@ never come back unnoticed. No real model and no network: the whole file runs in 
 
 from __future__ import annotations
 
+import itertools
 import json
 import shlex
 import sys
@@ -720,7 +721,7 @@ def test_what_a_tool_tag_calls(text: str, made: list):
 def test_calls_written_inside_each_other_are_one():
     inner = '<tool_call>{"name": "list_dir", "arguments": {"path": "x"}}</tool_call>'
     spans = [(a, b) for a, b, _, _ in chat_module._written_calls(f"<read_file>\n{inner}\nok</read_file> tail")]
-    assert all(end <= start for (_, end), (start, _) in zip(spans, spans[1:]))
+    assert all(end <= start for (_, end), (start, _) in itertools.pairwise(spans))
 
 
 @pytest.mark.parametrize(

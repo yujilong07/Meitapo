@@ -24,7 +24,19 @@ if git diff --cached --name-only -z --diff-filter=ACMR -- '*.py' | grep -qz .; t
     fi
 fi
 
-# 3. The interface type-checks, if it changed.
+# 3. Staged Python files pass the linter (the rules: pyproject.toml, [tool.ruff]).
+if git diff --cached --name-only -z --diff-filter=ACMR -- '*.py' | grep -qz .; then
+    if [ -x .venv/bin/ruff ]; then
+        if ! git diff --cached --name-only -z --diff-filter=ACMR -- '*.py' | xargs -0 .venv/bin/ruff check -q --force-exclude; then
+            echo "pre-commit: the linter found problems (above)"
+            failed=1
+        fi
+    else
+        echo "pre-commit: ruff is not installed (.venv/bin/pip install -e \".[dev]\"); not linted"
+    fi
+fi
+
+# 4. The interface type-checks, if it changed.
 if git diff --cached --name-only --diff-filter=ACMR -- frontend/src | grep -q .; then
     if command -v npm >/dev/null 2>&1; then
         npm="npm"

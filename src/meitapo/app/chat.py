@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -516,7 +517,7 @@ def history(
     # misses, per chat. Deciding per task would keep the cache but leave words that
     # narrated work with no call as the model's own turns for good (decision 38).
     works = bool(chat.project) or any(m.tool_calls for m in chat.messages[:current])
-    for begin, end in zip(starts, starts[1:]):
+    for begin, end in itertools.pairwise(starts):
         task = chat.messages[begin:end]
         out += _compact(task, language, short=begin < checkpoint, first=begin == starts[0], works=works)
     task = chat.messages[current:]
@@ -1440,7 +1441,7 @@ class ChatService:
                     push = "after_failure"
                 elif control is not None and control.name == "build_project" and not guided.names_place(request):
                     push = "ask_where"
-                elif (control is None and not answer.tool_calls or control is not None and control.name == "answer") and (
+                elif ((control is None and not answer.tool_calls) or (control is not None and control.name == "answer")) and (
                     not worked and guided.wants_repair(request)
                 ):
                     push = "not_done"
@@ -1489,7 +1490,7 @@ class ChatService:
                     on_the_way = (
                         bool(taskplan.open_steps(checklist)) and not final and plan_armed and plan_reports < PLAN_REPORTS
                     )
-                    if final or on_the_way and not guided.may_ask(answer.content):
+                    if final or (on_the_way and not guided.may_ask(answer.content)):
                         reply = None
                     else:
                         reply = await self._reply_of(chat, answer, request)
@@ -2653,7 +2654,7 @@ class ChatService:
             # The diagnosis shows between the failure and the fix, from the moment the model
             # starts on it (on a slow machine that takes minutes), with what it is given.
             files = await asyncio.to_thread(_diagnosis_files, root, written, output)
-            known = await asyncio.to_thread(lambda: facts.outline(root) + facts.definitions(output, root))
+            known = await asyncio.to_thread(lambda out=output: facts.outline(root) + facts.definitions(out, root))
             note = Message(role="note", kind="diagnosis", status="streaming", detail={
                 "round": str(round_ + 1), "rounds": str(guided.FIX_ROUNDS), "command": command,
                 "error": _tail(output, 15), "facts": known.strip(), "files": ", ".join(files), "tried": str(len(tried)),
@@ -2907,7 +2908,7 @@ class ChatService:
             update: dict = {"status": "stopped"}
             try:  # its last lines (the error the user stopped it for), once it is stopped
                 update["output"] = (await asyncio.wait_for(job, STOP_WAIT))[1]
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except (TimeoutError, asyncio.CancelledError):
                 pass  # the output shown so far stays
             update["seconds"] = round(time.monotonic() - started, 1)
             call.command = call.command.model_copy(update=update)
@@ -3262,7 +3263,7 @@ def _clean(text: str) -> str:
     calls = _written_calls(text)
     # What is around the calls (a full stop right after one went with it).
     ends = [b + (text[b : b + 1] in (".", ",")) for _, b, _, _ in calls]
-    outside = "".join(text[a:b] for a, b in zip([0, *ends], [*(c[0] for c in calls), len(text)]))
+    outside = "".join(text[a:b] for a, b in zip([0, *ends], [*(c[0] for c in calls), len(text)], strict=True))
     if calls:
         if outside.strip():
             text = outside

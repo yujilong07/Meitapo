@@ -184,5 +184,5 @@ def test_filler_prompt_is_long_and_varied():
     text = filler_prompt(1024)
     sentences = text.split(". ")
     assert 55 <= len(sentences) <= 65
-    assert len(set(s.split(":", 1)[1] for s in sentences)) > 40  # not one sentence repeated
+    assert len({s.split(":", 1)[1] for s in sentences}) > 40  # not one sentence repeated
     assert filler_prompt(1024, salt=1) != text

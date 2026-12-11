@@ -638,9 +638,9 @@ def test_creating_files_is_guided_step_by_step(home: Path, tmp_path: Path):
     async def scenario() -> Chat:
         chat = service.create()
         service.send(chat.id, "створи простий crud на flask у ~/shop")
-        for call_index in range(2):  # the file, then the trial run
+        for _call in range(2):  # the file, then the trial run
             for _ in range(300):
-                waiting = [k for k in service._approvals]
+                waiting = list(service._approvals)
                 if waiting:
                     break
                 await asyncio.sleep(0.01)

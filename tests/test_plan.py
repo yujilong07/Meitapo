@@ -40,7 +40,7 @@ def test_a_plan_sent_as_a_string_inside_the_json_is_read():
 
 @pytest.mark.parametrize("arguments", ["{", "{}", '{"plan": []}', '{"plan": [{"step": " "}]}', '{"plan": "nope"}'])
 def test_no_usable_plan_is_an_error_that_says_the_form(arguments: str):
-    with pytest.raises(plan.PlanError, match='"plan" as a list|not JSON'):
+    with pytest.raises(plan.PlanError, match=r'"plan" as a list|not JSON'):
         plan.parse(arguments)
 
 

@@ -323,7 +323,7 @@ async def review(
     )
     found.dismissed = [
         f for f in found.findings
-        if f.get("kind") == "syntax" and _names(f.get("file"), parsed) or _misquoted(f, texts or {})
+        if (f.get("kind") == "syntax" and _names(f.get("file"), parsed)) or _misquoted(f, texts or {})
     ]  # fmt: skip
     found.findings = [f for f in found.findings if f not in found.dismissed]
     return found

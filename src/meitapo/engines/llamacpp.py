@@ -450,7 +450,7 @@ def _flatten_around_server(staging: Path) -> str:
 
 
 def _is_library(name: str) -> bool:
-    return name.endswith(".dll") or ".so" in name or name.endswith(".dylib")
+    return name.endswith((".dll", ".dylib")) or ".so" in name
 
 
 def _make_executable(path: Path) -> None:
