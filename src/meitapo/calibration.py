@@ -79,6 +79,8 @@ class BenchResult(BaseModel):
     # Share of the weights a token reads that lie on the GPU (a split's layers, less the
     # experts kept in RAM). None for results recorded before it was kept.
     gpu_share: float | None = None
+    # Weight bytes kept in RAM (a split); None for results recorded before it was kept.
+    ram_weight_bytes: int | None = None
     flags: EngineFlags = EngineFlags()  # the settings it ran with
     measured_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -133,6 +135,10 @@ class Calibration(BaseModel):
     # What a model split between the pools adds per token; None until a split was measured
     # with both pools measured alone.
     split_token_seconds: float | None = None
+    # A split's prompt: the GPU reads all of it (llama.cpp copies the layers kept in RAM to
+    # it, batch by batch), so a prompt token costs the GPU's time plus this many seconds
+    # per GB kept in RAM. None until a split was measured with the GPU measured alone.
+    split_prompt_seconds_per_gb: float | None = None
     # Active bytes per token of the biggest model measured on each pool.
     cpu_source_bytes: int = 0
     gpu_source_bytes: int = 0
@@ -188,6 +194,14 @@ def _fit(results: tuple[BenchResult, ...]) -> dict[str, object]:
             for r in splits if r.gpu_share is not None
         ]  # fmt: skip
         update["split_token_seconds"] = max(0.0, statistics.median(beyond))
+    gpu_rate = update.get("gpu_prefill_rate")
+    copied = [r for r in splits if r.ram_weight_bytes]
+    if copied and isinstance(gpu_rate, float) and gpu_rate > 0:
+        per_gb = [
+            (1 / r.prefill_tps - r.active_params_b / gpu_rate) / (r.ram_weight_bytes / 1e9)
+            for r in copied if r.ram_weight_bytes and r.prefill_tps > 0
+        ]  # fmt: skip
+        update["split_prompt_seconds_per_gb"] = max(0.0, statistics.median(per_gb))
     return update
 
 

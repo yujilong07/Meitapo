@@ -40,6 +40,7 @@ from meitapo.catalog.estimate import (
     kv_cache_bytes,
     kv_read_bytes,
     model_quant_quality,
+    ram_weight_bytes,
     weight_bytes,
 )
 from meitapo.catalog.quant import KV_QUALITY, KV_TYPES
@@ -300,6 +301,8 @@ class _Budget:
     gpu_speed: PoolSpeed | None
     cpu_speed: PoolSpeed
     split_seconds: float = 0.0  # what a model split between the pools adds per token (measured)
+    # A split's prompt token: the GPU's time plus this per GB kept in RAM (measured; None: unknown).
+    split_prompt_seconds_per_gb: float | None = None
 
     @property
     def has_gpu(self) -> bool:
@@ -458,6 +461,7 @@ def _budget(
         gpu_speed=gpu_speed(group, calibration),
         cpu_speed=cpu,
         split_seconds=(calibration.split_token_seconds or 0.0) if calibration else 0.0,
+        split_prompt_seconds_per_gb=calibration.split_prompt_seconds_per_gb if calibration else None,
     )
 
 
@@ -466,27 +470,31 @@ def _budget(
 
 
 def _speeds(
-    budget: _Budget, active: float, kv_working: float, active_params_b: float, gpu_weights: float, gpu_kv: float
-) -> tuple[float, float, float | None]:
+    budget: _Budget, active: float, kv_working: float, active_params_b: float, gpu_weights: float, gpu_kv: float,
+    ram_weights: int = 0,
+) -> tuple[float, float, float | None]:  # fmt: skip
     """(generation tok/s at the working context, generation tok/s with no
     context, prompt tok/s or None) with `gpu_weights` of the weights read per token
     and `gpu_kv` of the KV cache on the accelerator, the rest on the CPU. Each part is
     processed where it lives, one after the other, and a token that crosses between
-    them pays the measured split cost."""
+    them pays the measured split cost. A split's prompt is read by the GPU whole: the
+    engine copies the `ram_weights` bytes kept in RAM to it, batch by batch (Gemma 4 12B
+    with 3 of 48 layers in RAM read 1,047 tok/s, where a CPU share would allow ~290)."""
     pools = [(gpu_weights, gpu_kv, budget.gpu_speed), (1 - gpu_weights, 1 - gpu_kv, budget.cpu_speed)]
     working = [(weights, kv, pool) for weights, kv, pool in pools if (weights > 0 or kv > 0) and pool is not None]
     decode = decode_empty = budget.split_seconds if len(working) == 2 else 0.0
-    prefill = 0.0
-    prefill_known = True
     for weights, kv, pool in working:
         decode += pool.decode_seconds(weights * active, kv * kv_working)
         decode_empty += pool.decode_seconds(weights * active, 0.0)
-        seconds = pool.prefill_seconds(weights * active_params_b)
-        if seconds is None:
-            prefill_known = False
-        else:
-            prefill += seconds
-    return 1 / decode, 1 / decode_empty, (1 / prefill if prefill_known and prefill > 0 else None)
+    prefill: float | None
+    if len(working) == 2:
+        assert budget.gpu_speed is not None
+        whole = budget.gpu_speed.prefill_seconds(active_params_b)
+        copy = budget.split_prompt_seconds_per_gb
+        prefill = whole + ram_weights / 1e9 * copy if whole is not None and copy is not None else None
+    else:
+        prefill = working[0][2].prefill_seconds(active_params_b) if working else None
+    return 1 / decode, 1 / decode_empty, (1 / prefill if prefill else None)
 
 
 def _fit(
@@ -509,8 +517,9 @@ def _fit(
         """`cpu_experts`: layers whose experts are kept on the CPU."""
         gpu_weights = gpu_read_share(model, quant, gpu_layers, cpu_experts)
         decode, decode_empty, prefill = _speeds(
-            budget, active, kv_working, model.active_b, gpu_weights, gpu_layers / layers
-        )
+            budget, active, kv_working, model.active_b, gpu_weights, gpu_layers / layers,
+            ram_weight_bytes(model, quant, gpu_layers, cpu_experts),
+        )  # fmt: skip
         return Assignment(
             model_id=model.id,
             model_name=model.name,

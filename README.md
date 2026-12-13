@@ -58,7 +58,9 @@ models, llama.cpp builds, chats, settings, logs and speed calibration.
    some layers' MoE experts in RAM (`--n-cpu-moe`), or CPU only.
 5. **Estimate speed** at 4K tokens of context in use (an agent mid-task):
    generation = weights read at weight bandwidth + KV cache read at
-   attention bandwidth; prompt processing = compute rate / active params.
+   attention bandwidth; prompt processing = compute rate / active params (a
+   split's prompt is read on the GPU whole, plus the time to copy the layers kept
+   in RAM to it).
    The app measures all three the first time a model runs on a machine
    (`meitapo bench` does it by hand); a model of another size, and the first
    model split between GPU and CPU, are measured once more: a token's fixed cost

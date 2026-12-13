@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import httpx
 
 from meitapo.calibration import BenchResult, EngineFlags
-from meitapo.catalog.estimate import active_bytes_per_token, gpu_read_share, kv_read_bytes
+from meitapo.catalog.estimate import active_bytes_per_token, gpu_read_share, kv_read_bytes, ram_weight_bytes
 from meitapo.catalog.spec import ModelSpec
 from meitapo.planner import Assignment
 
@@ -114,6 +114,7 @@ def bench_result(
         threads=threads,
         active_bytes_per_token=active_bytes_per_token(spec, a.quant),
         gpu_share=gpu_read_share(spec, a.quant, a.gpu_layers, a.cpu_expert_layers),
+        ram_weight_bytes=ram_weight_bytes(spec, a.quant, a.gpu_layers, a.cpu_expert_layers),
         active_params_b=spec.active_b,
         kv_cache_type=a.kv_cache_type,
         # What each token between the two measured contexts added to the reads: the

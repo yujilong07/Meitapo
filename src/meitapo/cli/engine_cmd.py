@@ -320,6 +320,8 @@ def run_bench(args: argparse.Namespace) -> int:
     if result.placement == "split" and calibration.calibrates(result):
         cost = (calibration.split_token_seconds or 0.0) * 1000
         print(f"Saved. Splitting a model between GPU and CPU costs {cost:.1f} ms per token here; plans count it.")
+        if (copy := calibration.split_prompt_seconds_per_gb) is not None:
+            print(f"  A prompt is read on the GPU: each GB kept in RAM adds {copy * 1000:.2f} ms per prompt token.")
     elif result.placement == "split":
         print("Saved. A split is costed once the CPU and the GPU were each measured alone.")
     elif not calibration.calibrates(result):

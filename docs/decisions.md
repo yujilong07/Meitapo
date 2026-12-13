@@ -1478,3 +1478,17 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   `max_tokens` (a model that loops would run until the context ends with no check
   between). The write still shows nothing while it runs (`writing...`); streaming
   the guided writes is the next step.
+
+## 68. A split's prompt is read by the GPU (2026-12-13)
+- A model split between the GPU and RAM was estimated to read a prompt at each pool's
+  speed in turn: Gemma 4 12B with 3 of 48 layers in RAM at ~290 tok/s. It measured
+  1,047; Qwen3.5 9B whole on the GPU measured 1,693. llama.cpp runs a prompt batch's
+  matrix products on the GPU even for the layers kept in RAM, copying their weights to
+  it batch by batch (op offload, batches of 32 tokens and more).
+- Now a split's prompt token costs the GPU's time for the whole model plus the copy:
+  seconds per GB kept in RAM (`estimate.ram_weight_bytes`: the layers off the GPU and
+  the experts kept in RAM), fitted from measured splits once the GPU was measured alone
+  (`Calibration.split_prompt_seconds_per_gb`; the laptop: 0.39 ms per GB, about 5 GB/s
+  per 512-token batch). Until a split was measured the prompt speed is shown as
+  unknown, not guessed; the first split a user runs is measured (decision 65).
+- It only changes what the user is shown (the plan picks by generation speed).

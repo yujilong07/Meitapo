@@ -63,6 +63,18 @@ def gpu_read_share(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_lay
     return share
 
 
+def ram_weight_bytes(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_layers: int = 0) -> int:
+    """Weight bytes kept in RAM: the layers off the GPU, and the experts of the
+    `cpu_expert_layers` layers whose experts stay in RAM (MoE). A prompt's batches copy
+    them to the GPU, whose speed reads it (llama.cpp's op offload)."""
+    weights = weight_bytes(model, quant)
+    kept = weights * (model.layers - gpu_layers) / model.layers
+    experts = expert_bytes(model, quant)
+    if cpu_expert_layers and experts is not None:
+        kept += experts * cpu_expert_layers / model.layers
+    return int(kept)
+
+
 def _kv_widths(model: ModelSpec) -> tuple[int, int]:
     """K and V elements one token adds to (full layers, sliding-window layers)."""
     full = 2 * model.full_attention_layers * model.kv_heads * model.head_dim

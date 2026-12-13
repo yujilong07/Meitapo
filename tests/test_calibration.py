@@ -9,7 +9,7 @@ from conftest import load_profile
 
 from meitapo.calibration import BenchResult, Calibration, CalibrationStore, fingerprint
 from meitapo.catalog import Catalog
-from meitapo.catalog.estimate import active_bytes_per_token, kv_read_bytes
+from meitapo.catalog.estimate import active_bytes_per_token, kv_read_bytes, ram_weight_bytes
 from meitapo.engines.bench import filler_prompt, measure
 from meitapo.hardware.types import GiB
 from meitapo.catalog.spec import ModelSpec
@@ -178,16 +178,22 @@ def test_measured_speeds_drive_the_plan(catalog: Catalog):
     assert "estimate.calibrated" in {n.code for n in result.notes}
 
 
-def test_measured_costs_drive_the_trade_between_context_and_speed():
-    gemma = ModelSpec(
-        id="g", name="G", family="gemma", params_b=11.9, layers=48, kv_heads=1, head_dim=512, context_max=262144,
-        quants=("Q4_0",), file_size_gb={"Q4_0": 6.98}, swa_layers=40, swa_window=1024, swa_kv_heads=8,
-        swa_head_dim=256, roles=("main",),
-    )  # fmt: skip
+GEMMA = ModelSpec(
+    id="g", name="G", family="gemma", params_b=11.9, layers=48, kv_heads=1, head_dim=512, context_max=262144,
+    quants=("Q4_0",), file_size_gb={"Q4_0": 6.98}, swa_layers=40, swa_window=1024, swa_kv_heads=8,
+    swa_head_dim=256, roles=("main",),
+)  # fmt: skip
+
+
+def _free_laptop():
     laptop = load_profile("laptop_rtx4060_intel_16gb")  # recorded with a model loaded: its GPU is free here
-    laptop = laptop.model_copy(update={"gpus": tuple(
+    return laptop.model_copy(update={"gpus": tuple(
         g.model_copy(update={"vram_free_bytes": g.vram_bytes}) for g in laptop.gpus
     )})  # fmt: skip
+
+
+def test_measured_costs_drive_the_trade_between_context_and_speed():
+    gemma, laptop = GEMMA, _free_laptop()
     measured = _calibrated(*LAPTOP)
     # The estimates match what was measured there: Gemma whole 32.0 tok/s, 45 of 48 layers 23.5.
     whole = assign(laptop, Catalog([gemma]), "g", "Q4_0", Preferences(max_context=16_384), measured)
@@ -202,6 +208,30 @@ def test_measured_costs_drive_the_trade_between_context_and_speed():
     costly = _calibrated(*LAPTOP[:3], _timed("split", 7e9, 1 / (parts + 0.005), gpu_share=0.9))
     kept = assign(laptop, Catalog([gemma]), "g", "Q4_0", Preferences(), costly)
     assert (kept.placement, kept.context) == (Placement.GPU, 16_384)
+
+
+def test_a_split_prompt_is_read_by_the_gpu_whole():
+    """Gemma 4 12B with 3 of 48 layers in RAM read prompts at 1,047 tok/s where Qwen3.5 9B
+    whole on the GPU read 1,693: llama.cpp copies the layers kept in RAM to the GPU batch
+    by batch. Counting those layers at the CPU's speed estimated ~290."""
+    gpu = LAPTOP[1].model_copy(update={"active_params_b": 8.954, "prefill_tps": 1692.8})
+    cpu = LAPTOP[2].model_copy(update={"active_params_b": 1.72, "prefill_tps": 158.2})
+    split = LAPTOP[3].model_copy(update={
+        "active_params_b": 11.907, "prefill_tps": 1046.6, "ram_weight_bytes": int(6.976e9 * 3 / 48),
+    })  # fmt: skip
+    measured = _calibrated(LAPTOP[0], gpu, cpu, split)
+    per_gb = measured.split_prompt_seconds_per_gb
+    assert per_gb == pytest.approx(0.39e-3, rel=0.05)  # ~5 GB/s per 512-token batch
+    wide = assign(_free_laptop(), Catalog([GEMMA]), "g", "Q4_0", Preferences(), measured)
+    assert wide.placement is Placement.SPLIT
+    in_ram = ram_weight_bytes(GEMMA, "Q4_0", wide.gpu_layers)
+    gpu_rate = measured.gpu_prefill_rate or 0
+    assert wide.est_prefill_tps == pytest.approx(1 / (GEMMA.active_b / gpu_rate + in_ram / 1e9 * per_gb))
+    assert (wide.est_prefill_tps or 0) > 900
+    # Not measured yet (no split, or one from before RAM bytes were kept): unknown, not a guess.
+    for calibration in (_calibrated(LAPTOP[0], gpu, cpu), _calibrated(LAPTOP[0], gpu, cpu, LAPTOP[3])):
+        unknown = assign(_free_laptop(), Catalog([GEMMA]), "g", "Q4_0", Preferences(), calibration)
+        assert unknown.placement is Placement.SPLIT and unknown.est_prefill_tps is None
 
 
 def test_uncalibrated_plans_say_so(catalog: Catalog):
