@@ -280,7 +280,8 @@ def assign(
     best = _best(options, 0.0)
     if best is None:
         raise NoFeasiblePlan(f"{model_id} {quant} does not fit in {_gib(budget.ram)} of free RAM")
-    return _grow_context(model, best.assignment, budget, prefs, taken=False)
+    working = _grow_context(model, best.assignment, budget, prefs, taken=False, top=prefs.agent_context)
+    return _grow_context(model, working, budget, prefs, taken=False)
 
 
 # --------------------------------------------------------------------------
@@ -715,7 +716,7 @@ def _grow_context(
     # A smaller cache type halves the cache for 1% by the score (KV_QUALITY): Qwen3.5 9B
     # on an 8 GB card holds 64K with q8_0 where f16 stopped at 32K.
     kv_types = sorted(KV_TYPES, key=lambda t: (t != current.kv_cache_type, -KV_QUALITY[t]))
-    for context in _context_ladder(model, _limit(top, prefs), current.context * 2):
+    for context in _context_ladder(model, _limit(top, prefs), current.context + 1):
         for kv_type in kv_types:
             bigger = _fit(model, current.quant, context, kv_type, trial)
             if bigger is None:

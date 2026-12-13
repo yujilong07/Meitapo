@@ -1407,6 +1407,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   main model. It used to try every context up to the maximum and break a tie between two
   comfortable speeds by context: gpt-oss 20B on a 12 GB card took 64K with more experts
   in RAM (~27 tok/s) over 32K (~35 tok/s).
+- A chosen model grows in the plan's two steps: first to `agent_context`, then past it.
+  Growing from the model's maximum alone skipped 32K for Qwen3 1.7B (40,960 at most:
+  halving tried 40,960 and 20,480), which then kept 16K. Any longer context is tried,
+  not only a doubled one.
 - Growing may switch the cache to q8_0 (1% by the score, half the memory). Before, the
   type chosen at 16K stayed: Qwen3.5 9B on the owner's 8 GB laptop kept 32K with f16
   where 64K with q8_0 fits whole on the GPU; it now gets 64K. Gemma 4 12B there stays at

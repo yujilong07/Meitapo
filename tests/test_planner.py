@@ -201,6 +201,18 @@ def test_a_longer_context_may_take_a_smaller_cache_type(catalog: Catalog):
     assert (a.placement, a.context, a.kv_cache_type) == (Placement.GPU, 65_536, "q8_0")
 
 
+def test_a_chosen_model_whose_maximum_is_not_a_power_of_two_gets_the_agent_context(catalog: Catalog):
+    # Seen: Qwen3 1.7B (40,960 tokens at most) chosen on a free 8 GB GPU kept 16K: halving
+    # from its maximum tried 40,960 and 20,480, never 32,768, and 40,960 was not worth it.
+    header = Catalog([catalog.get("qwen3-1.7b").model_copy(update={"context_max": 40_960})])  # its GGUF's
+    laptop = load_profile("laptop_rtx4060_intel_16gb")  # recorded with a model loaded: its GPU is free here
+    laptop = laptop.model_copy(update={"gpus": tuple(
+        g.model_copy(update={"vram_free_bytes": g.vram_bytes}) for g in laptop.gpus
+    )})  # fmt: skip
+    a = assign(laptop, header, "qwen3-1.7b", "Q4_K_M")
+    assert (a.placement, a.context) == (Placement.GPU, Preferences().agent_context)
+
+
 def test_ram_pays_for_a_longer_context_only_within_the_models_share(catalog: Catalog):
     # Seen: a context grown into all free RAM got the model killed when the browser grew.
     # Unified memory (the GPU's memory is RAM) grows the context within the share set
