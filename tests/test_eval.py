@@ -8,8 +8,8 @@ import httpx
 import pytest
 from scripted import Model, call, sse, words
 
-from meitapo.app.chat import AccessView, Chat, CommandView, Message, ToolCall
-from meitapo.eval.runner import Rounds, confined, judge, prepare, report, run_check, run_scenario
+from meitapo.app.chat import AccessView, Chat, CommandView, Message, Stats, ToolCall
+from meitapo.eval.runner import Rounds, confined, judge, prepare, report, run_check, run_scenario, signals
 from meitapo.eval.scenarios import load_scenarios
 
 SCENARIOS = load_scenarios()
@@ -91,6 +91,16 @@ def test_a_scenario_runs_through_the_app_and_is_scored(tmp_path: Path):
     assert "~/.cache/meitapo-eval/question-greet/app.py" in model.stepped[0]["messages"][1]["content"]
     assert result.signals.calls == 1  # the app opened the file the request names
     assert Path(result.chat).is_file()
+
+    # The speed is read from the steps the model streamed (the server's own timing).
+    timed = Chat(messages=[
+        Message(role="assistant", content="a", stats=Stats(generated_tokens=10, decode_tps=20.0)),
+        Message(role="assistant", content="b", stats=Stats(generated_tokens=10, decode_tps=30.0)),
+        Message(role="assistant", content="c", stats=Stats(generated_tokens=10, decode_tps=25.0)),
+        Message(role="assistant", content="d"),
+    ])  # fmt: skip
+    assert signals(timed).decode_tps == 25.0 and "25.0 tok/s" in signals(timed).summary()
+    assert signals(Chat(messages=[Message(role="assistant", content="e")])).decode_tps is None
 
     rounds = Rounds(tmp_path / "rounds")
     current = rounds.current()

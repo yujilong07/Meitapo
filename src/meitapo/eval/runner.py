@@ -14,6 +14,7 @@ import json
 import re
 import shlex
 import shutil
+import statistics
 import subprocess
 import time
 from collections import Counter
@@ -75,9 +76,12 @@ class Signals(BaseModel):
     no_answer: bool = False  # ended saying nothing
     errors: list[str] = []  # messages that failed (model server errors)
     generated_tokens: int = 0
+    decode_tps: float | None = None  # median generation speed of its streamed steps, measured
 
     def summary(self) -> str:
         parts = [f"{self.steps} steps", f"{self.failed_calls}/{self.calls} calls failed"]
+        if self.decode_tps:
+            parts.append(f"{self.decode_tps:.1f} tok/s")
         parts += [f"{reason}×{count}" for reason, count in sorted(self.pushes.items())]
         parts += [f"stuck:{reason}" for reason in self.stuck]
         parts += [f"handoff:{reason}" for reason in self.handoffs]
@@ -199,6 +203,7 @@ def signals(chat: Chat) -> Signals:
         no_answer=last is not None and last.kind == "no_answer",
         errors=[m.error or "" for m in answers if m.status == "error"],
         generated_tokens=sum(m.stats.generated_tokens for m in answers if m.stats),
+        decode_tps=statistics.median(speeds) if (speeds := [m.stats.decode_tps for m in answers if m.stats and m.stats.decode_tps]) else None,
     )
 
 

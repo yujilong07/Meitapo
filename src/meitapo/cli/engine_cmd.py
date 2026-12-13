@@ -154,6 +154,8 @@ def resolve_target(args: argparse.Namespace) -> tuple[InstalledModel, Assignment
         model = matches[0]
         try:
             prefs = Preferences(speed=SpeedPreference(args.speed))
+            if getattr(args, "context", None):  # eval --context: what the work gets
+                prefs = prefs.model_copy(update={"agent_context": args.context})
             return model, assign(profile, catalog, model.id, model.quant, prefs, calibration_for(profile))
         except NoFeasiblePlan as exc:
             raise CliError(str(exc)) from exc

@@ -42,6 +42,11 @@ def register(commands: argparse._SubParsersAction) -> None:
         "itself), or an installed model id (default: auto)",
     )  # fmt: skip
     add_speed_argument(run)
+    run.add_argument(
+        "--context", type=int,
+        help="the context the work gets (the plan's agent context, default 32768), with --model; "
+        "its rounds are kept apart",
+    )  # fmt: skip
     run.add_argument("--only", help="comma-separated scenario ids")
     run.add_argument("--new-round", action="store_true", help="start over: run every scenario again")
     run.add_argument("--report", action="store_true", help="show the current round's results and exit")
@@ -63,11 +68,13 @@ def run_eval(args: argparse.Namespace) -> int:
             print(f"  {scenario.id:<16} {scenario.title}" + (f"  [needs {', '.join(missing)}]" if missing else ""))
         return 0
 
+    if args.context and not args.model:
+        raise CliError("--context needs --model")
     model, assignment = resolve_target(args)
     profile = load_profile(None)
     store = ModelStore()
     choice = _reviewer_choice(args.reviewer, profile, store, assignment, SpeedPreference(args.speed))
-    label = f"{assignment.model_id}-{model.quant}"
+    label = f"{assignment.model_id}-{model.quant}" + (f"-ctx{args.context}" if args.context else "")
     if choice is not None:  # another pipeline: its own rounds
         label += f"+{choice.assignment.model_id}-{choice.assignment.quant}"
     rounds = Rounds(data_dir() / "eval" / label)
