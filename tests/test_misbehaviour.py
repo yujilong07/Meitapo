@@ -162,6 +162,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     a block per file, past the length limit        whole file is that file; a write that fails
     (deskflow-mini, Gemma 4 12B; nothing written,  ends as an error, never left "writing..."
     the card left "writing...")
+    writes a file longer than the 3,000 tokens a   an answer cut at the limit goes on where it
+    write got (deskflow-mini, Gemma 4 12B: 0 of 9  stopped; the model's context is the limit,
+    where the runs around it scored 7)             or a loop
 """
 
 from __future__ import annotations
@@ -1783,14 +1786,36 @@ def test_writes_the_whole_project_when_asked_for_one_file(home: Path, tmp_path: 
     assert (home / "desk" / "deskflow" / "__init__.py").read_text() == "from .models import Resource\n"
     assert kinds(chat, "stuck") == []
 
-    # Cut before the file's block closed: the build fails, and the card says so. (The
-    # request's own build gets no plan, `cut()`; the model then calls build_project.)
+    # Cut before the file's block closed, and no room left to go on: the build fails, and
+    # the card says so. (The request's own build gets no plan, `cut()`; the model then
+    # calls build_project.)
     build = call("build_project", {"request": "Python-пакет deskflow у ~/desk2"})
+    full = httpx.Response(400, json={"error": {"type": "exceed_context_size_error", "message": "exceeds"}})
     chat, _ = run_task(
         home, tmp_path, "У теці ~/desk2 зроби пакет",
         steps=[sse(build), words("Не вдалося.")],
-        guided=[cut(), json.dumps({**plan, "folder": "~/desk2"}), cut(content="```python\nfrom .mod", used=3000)],
+        guided=[cut(), json.dumps({**plan, "folder": "~/desk2"}), cut(content="```python\nfrom .mod", used=3000), full],
     )  # fmt: skip
     assert kinds(chat, "stuck") == ["build_failed"]
     writes = [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"]
-    assert [c.status for c in writes] == ["error"] and "cut off" in writes[0].output
+    assert [c.status for c in writes] == ["error"] and "did not fit in the model's context" in writes[0].output
+
+
+def test_writes_a_file_longer_than_one_answer(home: Path, tmp_path: Path):
+    """deskflow-mini (Gemma 4 12B, 32K): its service ran past the 3,000 tokens a write got,
+    the build stopped as failed, and the round scored 0 of 9 where the same model scored 7
+    in the runs before and after. An answer cut at the limit goes on where it stopped: the
+    model's context is the limit."""
+    plan = {"folder": "~/desk", "start": "", "kind": "library", "files": [
+        {"path": "deskflow/service.py", "purpose": "the rules"},
+    ]}  # fmt: skip
+    begun = "```python\nclass Service:\n    def price(self):\n"
+    chat, model = run_task(
+        home, tmp_path, "У теці ~/desk створи Python-пакет deskflow",
+        steps=[], guided=[json.dumps(plan), cut(content=begun, used=3000), "        return 1\n```\n"],
+    )  # fmt: skip
+    written = home / "desk" / "deskflow" / "service.py"
+    assert written.read_text() == "class Service:\n    def price(self):\n        return 1\n"
+    assert kinds(chat, "stuck") == []
+    went_on = [r for r in model.requests if r["messages"][-1]["role"] == "assistant"]
+    assert [r["messages"][-1]["content"] for r in went_on] == [begun]  # continued, not asked again

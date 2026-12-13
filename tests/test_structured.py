@@ -62,3 +62,42 @@ def test_a_server_error_is_an_error():
 
     with pytest.raises(structured.StructuredError, match="HTTP 500"):
         asyncio.run(go())
+
+
+def go_on(replies: list[dict | httpx.Response]) -> tuple[str, list[dict]]:
+    sent: list[dict] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        reply = replies.pop(0)
+        return reply if isinstance(reply, httpx.Response) else httpx.Response(200, json=reply)
+
+    async def go() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+            return await structured.ask_json(client, "http://model", [{"role": "user", "content": "file"}], 3000, go_on=True)
+
+    return asyncio.run(go()), sent
+
+
+def test_a_long_answer_goes_on_where_it_was_cut():
+    # llama-server sends the whole message back (the prefilled part, then the new text).
+    text, sent = go_on([cut(content="```python\nA"), cut(content="```python\nAB"), done("```python\nABC\n```")])
+    assert text == "```python\nABC\n```"
+    # A server that sends only the new text is continued the same way.
+    assert go_on([cut(content="```python\nA"), cut(content="B"), done("C\n```")])[0] == text
+    # Each request continues the answer so far (the server prefills it), not a new one.
+    assert [r["messages"][-1] for r in sent[1:]] == [
+        {"role": "assistant", "content": "```python\nA"},
+        {"role": "assistant", "content": "```python\nAB"},
+    ]
+
+
+def test_an_answer_ends_when_the_context_is_full_or_it_goes_round():
+    full = httpx.Response(400, json={"error": {"type": "exceed_context_size_error"}})
+    with pytest.raises(structured.StructuredError, match="did not fit in the model's context"):
+        go_on([cut(content="```python\nA"), full])
+    unit = "    assert service.book(desk, start, end) is not None  # the same booking again\n"
+    with pytest.raises(structured.StructuredError, match="went round in a loop"):
+        go_on([cut(content="```python\n" + unit * 2), cut(content=unit * 8)])
+    with pytest.raises(structured.StructuredError, match="did not go on"):
+        go_on([cut(content="```python\nA"), cut(content="")])

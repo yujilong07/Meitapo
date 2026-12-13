@@ -41,6 +41,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
+from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, mcp, permissions
@@ -117,10 +118,7 @@ LOOP_CALL = (
     "Not run: this call's arguments started repeating the same text over and over, so the reply was cut "
     "there and nothing was done. Write each part once."
 )
-# A text going round with no sentence end (see _repeating): its last LOOP_WINDOW characters
-# found LOOP_TIMES times in it, checked each LOOP_EVERY characters it grows.
-LOOP_WINDOW = 240
-LOOP_TIMES = 3
+# A streamed text is checked for going round (agent/loops.py) each LOOP_EVERY characters it grows.
 LOOP_EVERY = 256
 EARLIER_WORDS = 1200
 SHORTENED = (
@@ -2357,7 +2355,7 @@ class ChatService:
                                         raise _Repeat("copied")
                                     cut = _looping(answer.content) if ended else None
                                     if cut is None and _grew_past(answer.content, delta["content"]):
-                                        cut = _repeating(answer.content)
+                                        cut = repeating(answer.content)
                                     if cut is not None:
                                         answer.content = answer.content[:cut].rstrip()
                                         raise _Looped
@@ -2369,7 +2367,7 @@ class ChatService:
                                     answer.reasoning += delta["reasoning_content"]
                                     pending_reasoning.append(delta["reasoning_content"])
                                     if _grew_past(answer.reasoning, delta["reasoning_content"]):
-                                        cut = _repeating(answer.reasoning)
+                                        cut = repeating(answer.reasoning)
                                         if cut is not None:
                                             answer.reasoning = answer.reasoning[:cut].rstrip()
                                             raise _Looped
@@ -2385,7 +2383,7 @@ class ChatService:
                                     piece = function.get("arguments") or ""
                                     call.arguments += piece
                                     if piece and _grew_past(call.arguments, piece):
-                                        cut = _repeating(call.arguments, whole=True)
+                                        cut = repeating(call.arguments, whole=True)
                                         if cut is not None:
                                             call.arguments = call.arguments[:cut]  # not run: LOOP_CALL
                                             raise _Looped
@@ -3652,29 +3650,6 @@ def _grew_past(text: str, piece: str) -> bool:
     """Whether the piece just added took `text` past a multiple of LOOP_EVERY characters
     (so a long stream is checked now and then, not at every piece)."""
     return len(text) // LOOP_EVERY != (len(text) - len(piece)) // LOOP_EVERY
-
-
-def _repeating(text: str, whole: bool = False) -> int | None:
-    """Where a growing text started going round, judged by its characters, not sentences:
-    its last LOOP_WINDOW characters are in it LOOP_TIMES times. Qwen3 1.7B wrote "то якщо
-    він існує, то якщо він не існує, …" with no sentence end, which `_looping` waits for:
-    59,000 characters, 20 minutes on one step, until the context ended. The text is kept up
-    to the end of the window's first appearance. None if it is not going round.
-
-    `whole`: only when what lies between the repeats repeats too, unit after unit, at the
-    end. For code: tests build the same objects in each test (Qwen3.5 9B's test file for
-    deskflow-mini was cut three times as a loop, at 1,356 characters once)."""
-    if len(text) < LOOP_WINDOW * LOOP_TIMES:
-        return None
-    window = text[-LOOP_WINDOW:]
-    if text.count(window) < LOOP_TIMES:
-        return None
-    if whole:
-        before = text.rfind(window, 0, len(text) - 1)  # the repeat before the last one
-        unit = text[before + LOOP_WINDOW - len(text) :] if before >= 0 else ""
-        if not unit or not text.endswith(unit * LOOP_TIMES):
-            return None
-    return text.find(window) + LOOP_WINDOW
 
 
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")

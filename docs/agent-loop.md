@@ -82,7 +82,9 @@ questions are answered in words, as the model would answer them on its own.
 
 - **New project** (decided by the words *and* the disk: a named folder of code means
   existing work, `_wants_build`): the guided build (`agent/guided.py`) plans the files,
-  writes them one at a time, then checks the result (below).
+  writes them one at a time, then checks the result (below). A file longer than one
+  answer goes on where it was cut (`structured.ask_json(go_on=True)`): the model's
+  context is the limit, or a loop (`agent/loops.py`).
 - **Named folders and files** are opened by the app before the model's first step
   (`_look`, `MAX_LOOKS`). A project's own folder is shown as its map (`project_outline`:
   the code files and what each defines), not as its top level.

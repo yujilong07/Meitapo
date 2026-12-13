@@ -1457,3 +1457,24 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   plan's memory estimate (7.39 GiB at 16K against a 7.1 GiB budget), while it ran whole
   there at 16K: the estimate or the 512 MiB GPU reserve is too large. Both need their own
   measurements.
+
+## 66. A file longer than one answer goes on where it was cut (2026-12-13)
+- The guided build asked for each file with 3,000 tokens and failed the build when an
+  answer was cut there. deskflow-mini with Gemma 4 12B scored 7, 0 and 7 of 9 in three
+  runs (at 16K, 32K and 64K; its build used under 3K of context): in the second, its
+  service ran past 3,000 tokens, nothing was built, and the task ended stuck. A file that long is ordinary (a service with nine rules).
+- Now an answer cut at the limit is continued: the request is sent again with the
+  answer so far as the assistant's message, which llama-server continues (it prefills
+  the assistant's last message by default), and the prompt is cached. It ends when the
+  answer ends, when the server says the context is full (the model's context is the
+  limit, not a number), or when the text goes round (`agent/loops.py`, moved there from
+  the chat so the agent layer can use it). llama-server b13024 sends the whole message
+  back (the prefilled part, then the new text); both forms are read.
+- Checked: on the laptop a file asked with 200 tokens per request came back whole in
+  three (37 lines that compile); two deskflow-mini runs at 32K built the project (5 of
+  9 rules each), one of them after its service was cut at 3,000 tokens and continued
+  for 2,729 more.
+- Rejected: a bigger number (a longer file fails the same way); the whole context as
+  `max_tokens` (a model that loops would run until the context ends with no check
+  between). The write still shows nothing while it runs (`writing...`); streaming
+  the guided writes is the next step.

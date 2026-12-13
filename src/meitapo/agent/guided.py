@@ -170,10 +170,10 @@ class GuidedError(RuntimeError):
 
 async def _complete(
     client: httpx.AsyncClient, base_url: str, messages: list[dict], max_tokens: int, schema: dict | None = None,
-    usable: Callable[[str], bool] | None = None,
+    usable: Callable[[str], bool] | None = None, go_on: bool = False,
 ) -> str:  # fmt: skip
     try:
-        return await structured.ask_json(client, base_url, messages, max_tokens, schema, usable=usable)
+        return await structured.ask_json(client, base_url, messages, max_tokens, schema, usable=usable, go_on=go_on)
     except structured.StructuredError as exc:
         raise GuidedError(str(exc)) from exc
 
@@ -482,8 +482,9 @@ async def write_file(
                 f"Write the complete content of {file.path} ({file.purpose}).",
             },
         ],
-        max_tokens=3000,
+        max_tokens=3000,  # a request's share: a longer file goes on (structured.ask_json)
         usable=_has_block,
+        go_on=True,
     )
     return strip_fences(text, file.path)
 
@@ -507,6 +508,7 @@ async def repair_file(client: httpx.AsyncClient, base_url: str, file: PlannedFil
             {"role": "user", "content": f"File {file.path}:\n```\n{content}```\nProblem: {problem}\nFix it."},
         ],
         max_tokens=3000,
+        go_on=True,
     )
     return strip_fences(text, file.path)
 

@@ -48,9 +48,12 @@ def cut(content: str = "", reasoning: str = "", used: int = 0) -> dict:
 
 
 class Model:
-    """`guided` replies are the answer's text, or a whole response body (a dict, see `cut`)."""
+    """`guided` replies are the answer's text, a whole response body (a dict, see `cut`), or
+    the server's response itself (an error)."""
 
-    def __init__(self, steps: Iterable[bytes], guided: Iterable[str | dict] = (), contracts: Iterable[str] = ()) -> None:
+    def __init__(
+        self, steps: Iterable[bytes], guided: Iterable[str | dict | httpx.Response] = (), contracts: Iterable[str] = ()
+    ) -> None:
         self.steps, self.guided = list(steps), list(guided)
         # The task contract's request (agent/contract.py) is answered from here, apart from the
         # other narrow questions; none scripted: no usable contract, the work goes on without.
@@ -69,9 +72,11 @@ class Model:
             return step if isinstance(step, httpx.Response) else httpx.Response(200, content=step)
         schema = body.get("response_format", {}).get("json_schema", {}).get("schema", {})
         if "done_when" in schema.get("properties", {}):
-            reply: str | dict = self.contracts.pop(0) if self.contracts else "{}"
+            reply: str | dict | httpx.Response = self.contracts.pop(0) if self.contracts else "{}"
         else:
             reply = self.guided.pop(0)
+        if isinstance(reply, httpx.Response):
+            return reply
         if isinstance(reply, dict):
             return httpx.Response(200, json=reply)
         return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
@@ -83,7 +88,7 @@ class Model:
 
 
 def run_task(
-    home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str | dict] = (),
+    home: Path, tmp_path: Path, request: str, steps: Iterable[bytes], guided: Iterable[str | dict | httpx.Response] = (),
     trusted: Iterable[tuple[str, str]] = (("project", "auto"),),
     internet: Callable[[httpx.Request], httpx.Response] | None = None, decide: Decision = "approve",
     earlier: Iterable[Message] = (), about: str = "", chat: Callable[[ChatService], Chat] | None = None,
