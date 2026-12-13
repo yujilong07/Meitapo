@@ -60,7 +60,9 @@ models, llama.cpp builds, chats, settings, logs and speed calibration.
    generation = weights read at weight bandwidth + KV cache read at
    attention bandwidth; prompt processing = compute rate / active params.
    The app measures all three the first time a model runs on a machine
-   (`meitapo bench` does it by hand).
+   (`meitapo bench` does it by hand); a model of another size, and the first
+   model split between GPU and CPU, are measured once more: a token's fixed cost
+   and what a split adds are measured too, not guessed.
 6. **Choose** the strongest main model that reaches the speed target, then a
    small *guard* model for checking risky actions, then a *reviewer* from a
    different model family — each only if memory and speed allow. Otherwise

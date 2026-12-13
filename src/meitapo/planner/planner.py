@@ -36,6 +36,7 @@ from meitapo.catalog.estimate import (
     active_bytes_per_token,
     expert_bytes,
     compute_overhead_bytes,
+    gpu_read_share,
     kv_cache_bytes,
     kv_read_bytes,
     model_quant_quality,
@@ -298,6 +299,7 @@ class _Budget:
     backend: Backend | None
     gpu_speed: PoolSpeed | None
     cpu_speed: PoolSpeed
+    split_seconds: float = 0.0  # what a model split between the pools adds per token (measured)
 
     @property
     def has_gpu(self) -> bool:
@@ -415,7 +417,7 @@ def _budget(
         # threads, where fewer cores scaled linearly estimated 2.5), so it is not scaled;
         # what a smaller part costs there is the layers that leave the GPU.
         part = threads_for(profile.cpu.physical_cores, prefs.share) / max(1, profile.cpu.physical_cores)
-        cpu = PoolSpeed(cpu.weight_gbs, cpu.attention_gbs, cpu.prefill_rate * part)
+        cpu = replace(cpu, prefill_rate=cpu.prefill_rate * part)
 
     if profile.unified_memory:
         gpu = next((g for g in profile.gpus if g.usable and g.vram_bytes), None)
@@ -455,6 +457,7 @@ def _budget(
         backend=backend,
         gpu_speed=gpu_speed(group, calibration),
         cpu_speed=cpu,
+        split_seconds=(calibration.split_token_seconds or 0.0) if calibration else 0.0,
     )
 
 
@@ -468,13 +471,14 @@ def _speeds(
     """(generation tok/s at the working context, generation tok/s with no
     context, prompt tok/s or None) with `gpu_weights` of the weights read per token
     and `gpu_kv` of the KV cache on the accelerator, the rest on the CPU. Each part is
-    processed where it lives, one after the other."""
+    processed where it lives, one after the other, and a token that crosses between
+    them pays the measured split cost."""
     pools = [(gpu_weights, gpu_kv, budget.gpu_speed), (1 - gpu_weights, 1 - gpu_kv, budget.cpu_speed)]
-    decode = decode_empty = prefill = 0.0
+    working = [(weights, kv, pool) for weights, kv, pool in pools if (weights > 0 or kv > 0) and pool is not None]
+    decode = decode_empty = budget.split_seconds if len(working) == 2 else 0.0
+    prefill = 0.0
     prefill_known = True
-    for weights, kv, pool in pools:
-        if (weights <= 0 and kv <= 0) or pool is None:
-            continue
+    for weights, kv, pool in working:
         decode += pool.decode_seconds(weights * active, kv * kv_working)
         decode_empty += pool.decode_seconds(weights * active, 0.0)
         seconds = pool.prefill_seconds(weights * active_params_b)
@@ -501,13 +505,12 @@ def _fit(
     active = active_bytes_per_token(model, quant)
     layers = model.layers
 
-    def make(
-        placement: Placement, gpu_layers: int, gpu_bytes: int, cpu_bytes: int, cpu_experts: int = 0, cpu_read: float = 0.0
-    ) -> Assignment:
-        """`cpu_read`: bytes a token reads from experts kept on the CPU."""
-        share = gpu_layers / layers
-        gpu_weights = share - cpu_read / active
-        decode, decode_empty, prefill = _speeds(budget, active, kv_working, model.active_b, gpu_weights, share)
+    def make(placement: Placement, gpu_layers: int, gpu_bytes: int, cpu_bytes: int, cpu_experts: int = 0) -> Assignment:
+        """`cpu_experts`: layers whose experts are kept on the CPU."""
+        gpu_weights = gpu_read_share(model, quant, gpu_layers, cpu_experts)
+        decode, decode_empty, prefill = _speeds(
+            budget, active, kv_working, model.active_b, gpu_weights, gpu_layers / layers
+        )
         return Assignment(
             model_id=model.id,
             model_name=model.name,
@@ -550,8 +553,7 @@ def _fit(
                     gpu_part = int(fixed + held * per_layer_experts)
                     cpu_part = int(kept * per_layer_experts) + overhead
                     if budget.fits(gpu_part, cpu_part):
-                        cpu_read = kept * per_layer_experts * model.expert_used_share
-                        options.append(make(Placement.SPLIT, layers, gpu_part, cpu_part, kept, cpu_read))
+                        options.append(make(Placement.SPLIT, layers, gpu_part, cpu_part, kept))
     on_cpu = weights + kv_cache + overhead
     if budget.fits(0, on_cpu):
         options.append(make(Placement.CPU, 0, 0, on_cpu))
@@ -612,9 +614,14 @@ def _candidates(
     for model in models:
         for quant in model.quants:
             for context in _context_ladder(model, top_context, min_context):
-                for kv_type in KV_TYPES:
-                    assignment = _fit(model, quant, context, kv_type, budget, working_context)
-                    if assignment is not None:
+                fits = [_fit(model, quant, context, kv, budget, working_context) for kv in KV_TYPES]
+                fitted = [a for a in fits if a is not None]
+                # A better cache type (f16 over q8_0: 1% by the score) never wins by moving
+                # layers off the GPU: the score's gentle speed factor let f16 at 22 tok/s
+                # beat q8_0 whole at 30. Only the fastest placement's types are offered.
+                fastest = max((a.est_decode_tps for a in fitted), default=0.0)
+                for assignment in fitted:
+                    if assignment.est_decode_tps >= fastest:
                         score = _score(model, assignment, preferred_context, speed_target)
                         found.append(_Candidate(model, assignment, score))
     return found

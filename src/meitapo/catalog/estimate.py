@@ -52,6 +52,17 @@ def active_bytes_per_token(model: ModelSpec, quant: str) -> int:
     return int(weights * model.active_b / model.params_b)
 
 
+def gpu_read_share(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_layers: int = 0) -> float:
+    """Share of the weight bytes a token reads that lie on the GPU: its layers' share, less
+    the active experts of the `cpu_expert_layers` layers whose experts stay in RAM (MoE)."""
+    share = gpu_layers / model.layers
+    experts = expert_bytes(model, quant)
+    if cpu_expert_layers and experts is not None and model.expert_used_share is not None:
+        read_in_ram = cpu_expert_layers * experts / model.layers * model.expert_used_share
+        share -= read_in_ram / active_bytes_per_token(model, quant)
+    return share
+
+
 def _kv_widths(model: ModelSpec) -> tuple[int, int]:
     """K and V elements one token adds to (full layers, sliding-window layers)."""
     full = 2 * model.full_attention_layers * model.kv_heads * model.head_dim

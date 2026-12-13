@@ -12,7 +12,8 @@ from meitapo.catalog import Catalog
 from meitapo.catalog.estimate import active_bytes_per_token, kv_read_bytes
 from meitapo.engines.bench import filler_prompt, measure
 from meitapo.hardware.types import GiB
-from meitapo.planner import plan
+from meitapo.catalog.spec import ModelSpec
+from meitapo.planner import Placement, Preferences, assign, plan
 from meitapo.planner.speed import WORKING_CONTEXT, PoolSpeed, cpu_speed
 
 # A machine whose truth we know: weights at 10 GB/s, KV cache at 2 GB/s.
@@ -64,6 +65,62 @@ def test_bigger_models_calibrate_and_splits_do_not():
 
     gpu = cal.with_result(_result(placement="gpu", active=1e9))
     assert gpu.gpu_bandwidth_gbs is not None and gpu.cpu_bandwidth_gbs == cal.cpu_bandwidth_gbs
+
+
+def _timed(placement: str, active: float, tps: float, gpu_share: float | None = None) -> BenchResult:
+    """A result whose tokens take 1/tps seconds with no context in use."""
+    return _result(
+        placement=placement, active=active, short_context=0, short_decode_tps=tps, long_decode_tps=tps,
+        gpu_share=gpu_share,
+    )  # fmt: skip
+
+
+# The owner's laptop (RTX 4060 8 GB, i5-12450H, llama.cpp b13024 CUDA), measured: Qwen3
+# 1.7B and Qwen3.5 9B whole on the GPU, Qwen3 1.7B on the CPU, Gemma 4 12B with 45 of 48
+# layers on the GPU.
+LAPTOP = (
+    _timed("gpu", 1.107e9, 154.1),
+    _timed("gpu", 5.68e9, 37.6),
+    _timed("cpu", 1.107e9, 32.2),
+    _timed("split", 6.976e9, 23.5, gpu_share=45 / 48),
+)
+
+
+def _calibrated(*results: BenchResult) -> Calibration:
+    calibration = Calibration(fingerprint="x")
+    for r in results:
+        calibration = calibration.with_result(r)
+    return calibration
+
+
+def test_models_of_two_sizes_separate_a_fixed_cost_per_token_from_bandwidth():
+    # t0 alone made Qwen3 1.7B read at 171 GB/s and Qwen3.5 9B at 214 on one GPU: ~1.6 ms
+    # of every token is not reading weights.
+    one_size = _calibrated(LAPTOP[0])
+    assert one_size.gpu_token_seconds is None
+    assert one_size.gpu_bandwidth_gbs == pytest.approx(1.107 * 154.1, rel=0.01)
+    both = _calibrated(*LAPTOP[:2])
+    assert both.gpu_token_seconds == pytest.approx(0.0016, rel=0.05)
+    assert both.gpu_bandwidth_gbs == pytest.approx(227, rel=0.02)
+    assert both.calibrates(LAPTOP[0]) and both.calibrates(LAPTOP[1])
+    # A line that is not physical (noise: the bigger model measured faster) is not
+    # trusted: the biggest model's figure stays.
+    noisy = _calibrated(_timed("gpu", 1e9, 10.0), _timed("gpu", 4e9, 11.0))
+    assert noisy.gpu_token_seconds is None and noisy.gpu_bandwidth_gbs == pytest.approx(44.0)
+
+
+def test_a_measured_split_costs_what_its_two_parts_do_not_explain():
+    # On the owner's laptop a split costs nothing beyond its two parts.
+    assert _calibrated(*LAPTOP).split_token_seconds == pytest.approx(0.0, abs=0.0005)
+    # A machine where each token crossing between GPU and CPU costs 5 ms more.
+    pools = _calibrated(*LAPTOP[:3])
+    parts = (pools.gpu_token_seconds or 0) + 7e9 * (0.9 / (pools.gpu_bandwidth_gbs * 1e9) + 0.1 / (pools.cpu_bandwidth_gbs * 1e9))
+    slow = _timed("split", 7e9, 1 / (parts + 0.005), gpu_share=0.9)
+    costed = _calibrated(*LAPTOP[:3], slow)
+    assert costed.split_token_seconds == pytest.approx(0.005, rel=0.01) and costed.calibrates(slow)
+    old = slow.model_copy(update={"gpu_share": None})  # recorded before shares were kept
+    assert _calibrated(*LAPTOP[:3], old).split_token_seconds is None
+    assert _calibrated(LAPTOP[0], slow).split_token_seconds is None  # the CPU never measured alone
 
 
 def test_fingerprint_ignores_free_memory_but_not_hardware():
@@ -119,6 +176,32 @@ def test_measured_speeds_drive_the_plan(catalog: Catalog):
     assert main.est_decode_tps == pytest.approx(expected)
     assert main.est_prefill_tps == pytest.approx(60.0 / model.active_b)
     assert "estimate.calibrated" in {n.code for n in result.notes}
+
+
+def test_measured_costs_drive_the_trade_between_context_and_speed():
+    gemma = ModelSpec(
+        id="g", name="G", family="gemma", params_b=11.9, layers=48, kv_heads=1, head_dim=512, context_max=262144,
+        quants=("Q4_0",), file_size_gb={"Q4_0": 6.98}, swa_layers=40, swa_window=1024, swa_kv_heads=8,
+        swa_head_dim=256, roles=("main",),
+    )  # fmt: skip
+    laptop = load_profile("laptop_rtx4060_intel_16gb")  # recorded with a model loaded: its GPU is free here
+    laptop = laptop.model_copy(update={"gpus": tuple(
+        g.model_copy(update={"vram_free_bytes": g.vram_bytes}) for g in laptop.gpus
+    )})  # fmt: skip
+    measured = _calibrated(*LAPTOP)
+    # The estimates match what was measured there: Gemma whole 32.0 tok/s, 45 of 48 layers 23.5.
+    whole = assign(laptop, Catalog([gemma]), "g", "Q4_0", Preferences(max_context=16_384), measured)
+    assert whole.placement is Placement.GPU and whole.est_decode_tps_empty == pytest.approx(32.0, rel=0.05)
+    # 32K for agent work moves one layer to the CPU: ~9% slower there, so it is taken.
+    wide = assign(laptop, Catalog([gemma]), "g", "Q4_0", Preferences(), measured)
+    assert (wide.placement, wide.context) == (Placement.SPLIT, 32_768)
+    # Where each token crossing between GPU and CPU costs 5 ms more, the same 32K costs
+    # more than AGENT_CONTEXT_COST: the model stays whole on the GPU.
+    pools = _calibrated(*LAPTOP[:3])
+    parts = (pools.gpu_token_seconds or 0) + 7e9 * (0.9 / (pools.gpu_bandwidth_gbs * 1e9) + 0.1 / (pools.cpu_bandwidth_gbs * 1e9))
+    costly = _calibrated(*LAPTOP[:3], _timed("split", 7e9, 1 / (parts + 0.005), gpu_share=0.9))
+    kept = assign(laptop, Catalog([gemma]), "g", "Q4_0", Preferences(), costly)
+    assert (kept.placement, kept.context) == (Placement.GPU, 16_384)
 
 
 def test_uncalibrated_plans_say_so(catalog: Catalog):

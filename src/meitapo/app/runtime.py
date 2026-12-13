@@ -32,7 +32,7 @@ from meitapo.app.events import EventBus
 from meitapo.app.reviewer import Helper, Reviewer, ReviewerError
 from meitapo.calibration import Calibration, CalibrationStore
 from meitapo.catalog import Catalog
-from meitapo.catalog.estimate import compute_overhead_bytes, kv_cache_bytes, weight_bytes
+from meitapo.catalog.estimate import active_bytes_per_token, compute_overhead_bytes, kv_cache_bytes, weight_bytes
 from meitapo.download import ProgressFn
 from meitapo.engines.bench import Speeds, bench_result, measure
 from meitapo.engines.devices import confirmed_profile, device_args, missing_libraries
@@ -485,7 +485,9 @@ class ModelRuntime:
         server = launch.start(assignment)
         # Measured with all of the machine only: a measurement with fewer cores would
         # calibrate it as slower than it is.
-        if prefs.share == 100 and should_measure(self._calibration(profile), assignment):
+        if prefs.share == 100 and should_measure(
+            self._calibration(profile), assignment, active_bytes_per_token(spec, ref.quant)
+        ):
             self._set(phase=Phase.MEASURING, step=f"Measuring {spec.name} on this computer")
             measured = launch.measure(server, assignment)
             calibration = self._calibration(profile)

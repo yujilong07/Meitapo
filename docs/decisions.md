@@ -1422,3 +1422,38 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: a larger fixed maximum (wrong for the next model or machine); bounding the
   context by the time to read it again (prompt speed is not measured on GPUs until the
   first run, and splits read prompts on the GPU, which the estimate does not know).
+
+## 65. A token's fixed cost and a split's cost are measured, not folded into bandwidth (2026-12-13)
+- The calibration took each pool's bandwidth from the biggest model measured on it alone,
+  as if a token were all reading. On the owner's laptop (RTX 4060 8 GB, llama.cpp b13024
+  CUDA) that made the GPU read at 171 GB/s (Qwen3 1.7B) where Qwen3.5 9B reads at 214:
+  ~1.6 ms of every token is fixed (kernel launches, synchronisation). With one small model
+  measured, big models on the GPU were estimated a quarter too slow, so a split, whose CPU
+  part was estimated right, looked cheap next to them: Gemma 4 12B with 45 of 48 layers on
+  the GPU was estimated at 81% of its speed whole (19.9 against 24.6 tok/s); measured, 73%
+  (23.5 against 32.0).
+- Now each pool's figures come from a line through every model measured on it alone,
+  `t0 = fixed + bytes / bandwidth`, once two sizes SIZE_SPREAD (2x) apart were measured
+  and the line is physical (a fixed cost >= 0 and below every token's time, a positive
+  cost per byte); else from the biggest model as before. A split is measured with its
+  GPU share (`gpu_read_share`, the planner's own), and what splits take beyond their two
+  parts is their cost per token (median, >= 0).
+- The app measures once more only to learn these: a model of another size class on a pool
+  measured with one size class only (two at most), and the first split once both pools
+  were measured alone (a split recorded before shares were kept, once again).
+- Measured on the owner's laptop through `meitapo bench`: GPU 227 GB/s and 1.6 ms per
+  token; CPU 36 GB/s; a split costs 0.0 ms beyond its parts. Estimates then: Qwen3.5 9B
+  36.0 tok/s (measured 37.6), Gemma whole 30.9 (32.0), 45 of 48 layers 23.5 (23.5).
+  The split cost stays: on a slower link it is not zero, and it is measured, not assumed.
+- With better estimates, a split's speed came near the comfortable one, and the score's
+  gentle speed factor let an f16 cache with layers on the CPU (22 tok/s) beat q8_0 whole
+  on the GPU (30): the cache type's 1% outweighed the layers. A better cache type is now
+  offered only at the fastest placement for that context. Fixture plans that changed
+  are faster (one or two more layers on the GPU; gpt-oss 20B on a 12 GB card 40 tok/s
+  at 32K over 35 at 64K).
+- Not fixed, found on the way: a split's prompt speed is estimated at ~150-290 tok/s where
+  Gemma measured 1,047 (llama.cpp runs a prompt's matrix products on the GPU even for the
+  layers kept in RAM). And Gemma 4 12B does not fit whole on the laptop's 8 GB by the
+  plan's memory estimate (7.39 GiB at 16K against a 7.1 GiB budget), while it ran whole
+  there at 16K: the estimate or the 512 MiB GPU reserve is too large. Both need their own
+  measurements.

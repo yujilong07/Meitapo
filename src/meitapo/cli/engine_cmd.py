@@ -316,10 +316,17 @@ def run_bench(args: argparse.Namespace) -> int:
     attention = result.attention_bandwidth_gbs
     print(f"  attention bandwidth: {attention:6.1f} GB/s" if attention else "  attention bandwidth: (too noisy to tell)")
     print(f"  prefill rate:        {result.prefill_rate:6.1f} billion params x tok/s")
-    if result.placement == "split":
-        print("A split model mixes CPU and GPU speed, so it was recorded but calibrates neither.")
-    elif calibration.calibrates(result):
-        print(f"Saved. Plans now use these {result.placement.upper()} figures.")
+    pool = result.placement.upper()
+    if result.placement == "split" and calibration.calibrates(result):
+        cost = (calibration.split_token_seconds or 0.0) * 1000
+        print(f"Saved. Splitting a model between GPU and CPU costs {cost:.1f} ms per token here; plans count it.")
+    elif result.placement == "split":
+        print("Saved. A split is costed once the CPU and the GPU were each measured alone.")
+    elif not calibration.calibrates(result):
+        print(f"Saved. Plans keep the {pool} figures from a bigger model's benchmark.")
+    elif (fixed := getattr(calibration, f"{result.placement}_token_seconds")) is not None:
+        bandwidth = getattr(calibration, f"{result.placement}_bandwidth_gbs")
+        print(f"Saved. From models of different sizes: {pool} {bandwidth:.0f} GB/s and {fixed * 1000:.1f} ms per token.")
     else:
-        print(f"Saved. Plans keep the {result.placement.upper()} figures from a bigger model's benchmark.")
+        print(f"Saved. Plans now use these {pool} figures.")
     return 0

@@ -6,6 +6,7 @@ from conftest import load_profile
 
 from meitapo.calibration import Calibration
 from meitapo.catalog import Catalog
+from meitapo.catalog.estimate import active_bytes_per_token
 from meitapo.engines.bench import Speeds, bench_result
 from meitapo.planner import Placement, Preferences, assign
 from meitapo.planner.measuring import cpu_alternative, should_measure, was_measured, worth_checking_cpu
@@ -19,15 +20,30 @@ def _measured(calibration: Calibration, a) -> Calibration:
     return calibration.with_result(bench_result(CATALOG.get(a.model_id), a, SPEEDS, threads=4))
 
 
-def test_a_pool_is_measured_once():
+def _active(a) -> int:
+    return active_bytes_per_token(CATALOG.get(a.model_id), a.quant)
+
+
+def _wants(calibration: Calibration | None, a) -> bool:
+    return should_measure(calibration, a, _active(a))
+
+
+def test_a_pool_is_measured_once_per_size_class_twice_at_most():
+    # A token's fixed cost (kernel launches, thread syncs) and the pool's bandwidth can only
+    # be told apart with models of two sizes: a second size class is measured once.
     cpu_only = load_profile("laptop_cpu_only_8gb")
     a = assign(cpu_only, CATALOG, "qwen3-1.7b", "Q4_K_M")
     assert a.placement is Placement.CPU
-    assert should_measure(None, a)
+    assert _wants(None, a)
     calibration = _measured(Calibration(fingerprint="x"), a)
-    assert not should_measure(calibration, a)
-    other = assign(cpu_only, CATALOG, "qwen3-0.6b", "Q4_K_M")  # another model, the same pool
-    assert not should_measure(calibration, other)
+    assert not _wants(calibration, a)
+    similar = assign(cpu_only, CATALOG, "qwen3.5-2b", "Q4_K_M")  # within SIZE_SPREAD of 1.7B
+    assert not _wants(calibration, similar)
+    smaller = assign(cpu_only, CATALOG, "qwen3-0.6b", "Q4_K_M")  # 2.8x smaller
+    assert _wants(calibration, smaller)
+    calibration = _measured(calibration, smaller)
+    bigger = a.model_copy(update={"model_id": "qwen3-8b"})  # a third size (5 GB): two are enough
+    assert not _wants(calibration, bigger)
 
 
 def test_a_split_model_is_measured_once_per_configuration():
@@ -35,7 +51,22 @@ def test_a_split_model_is_measured_once_per_configuration():
     assert split.placement is Placement.SPLIT
     calibration = _measured(Calibration(fingerprint="x"), split)
     assert was_measured(calibration, split)
-    assert not should_measure(calibration, split)  # it calibrates no pool, but it was measured
+    assert not _wants(calibration, split)  # it calibrates no pool, but it was measured
+
+
+def test_splitting_is_costed_once_both_pools_were_measured_alone():
+    laptop = load_profile("laptop_i7_mx150_nvidia")  # a 2 GB GPU
+    gpu = assign(load_profile("workstation_rtx4090_64gb"), CATALOG, "qwen3-0.6b", "Q4_K_M")
+    cpu = cpu_alternative(laptop, CATALOG, "qwen3-0.6b", "Q4_K_M", Preferences(), None)
+    split = assign(laptop, CATALOG, "qwen3-8b", "Q4_K_M")
+    assert (gpu.placement, cpu.placement, split.placement) == (Placement.GPU, Placement.CPU, Placement.SPLIT)
+    pools = _measured(_measured(Calibration(fingerprint="x"), gpu), cpu)
+    assert _wants(pools, split)
+    costed = _measured(pools, split)
+    assert costed.split_token_seconds is not None and not _wants(costed, split)
+    # Measured before results kept their GPU share: it cannot be costed, so once more.
+    old = pools.model_copy(update={"results": (*pools.results, costed.results[-1].model_copy(update={"gpu_share": None}))})
+    assert _wants(old, split)
 
 
 def test_a_layer_split_measured_is_not_the_experts_split():

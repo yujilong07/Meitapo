@@ -6,9 +6,15 @@ two generation points separates the two costs of a token:
     t0 -> weight bandwidth     = active bytes per token / t0
     k  -> attention bandwidth  = KV bytes per context token / k   (f16-equivalent bytes)
 and prompt speed gives the prefill rate (billion params x tokens/s).
-Those three numbers predict every other model on the same hardware.
-Measurements from bigger models take precedence: they are less distorted
-by fixed per-token overhead.
+Those numbers predict every other model on the same hardware.
+
+A token also costs a fixed time whatever the model's size (launching the GPU's kernels,
+synchronising threads): Qwen3 1.7B and Gemma 4 12B on one laptop GPU read their weights at
+164 and 223 GB/s by t0 alone, because 2 ms of each token is not reading. Once models of
+different sizes ran on a pool, the line  t0 = fixed + bytes / bandwidth  through them
+separates the two; until then the biggest model's t0 is all bandwidth (it is the least
+distorted). A model split between GPU and CPU pays a little more again (each token crosses
+between them): the median of what measured splits took beyond their two parts.
 
 `meitapo bench --tune` also finds the engine settings that are fastest here
 (EngineFlags; flash attention alone changes speed by ~50% on some CPUs, in
@@ -18,6 +24,7 @@ either direction) and keeps them per kind of placement and KV cache.
 from __future__ import annotations
 
 import hashlib
+import statistics
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +53,10 @@ def flags_key(placement: str, kv_cache_type: str) -> str:
     return f"{placement}:{kv_cache_type}"
 
 
+# A pool's fixed cost per token is fitted from models at least this many times apart in size.
+SIZE_SPREAD = 2.0
+
+
 class BenchResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -65,6 +76,9 @@ class BenchResult(BaseModel):
     long_decode_tps: float
     prompt_tokens: int
     prefill_tps: float
+    # Share of the weights a token reads that lie on the GPU (a split's layers, less the
+    # experts kept in RAM). None for results recorded before it was kept.
+    gpu_share: float | None = None
     flags: EngineFlags = EngineFlags()  # the settings it ran with
     measured_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -78,10 +92,19 @@ class BenchResult(BaseModel):
         return k if k > 0 else None  # noise can make the long run look faster
 
     @property
+    def token_seconds(self) -> float:
+        """Seconds per generated token with no context in use (t0)."""
+        return max(1 / self.short_decode_tps - (self._slope or 0.0) * self.short_context, 1e-6)
+
+    @property
     def weight_bandwidth_gbs(self) -> float:
-        k = self._slope or 0.0
-        t0 = 1 / self.short_decode_tps - k * self.short_context
-        return self.active_bytes_per_token / max(t0, 1e-6) / 1e9
+        """All of t0 counted as reading weights (no fixed cost per token)."""
+        return self.active_bytes_per_token / self.token_seconds / 1e9
+
+    @property
+    def on_gpu(self) -> float | None:
+        """Share of the weights read on the GPU (None: a split from before it was kept)."""
+        return {"gpu": 1.0, "cpu": 0.0}.get(self.placement, self.gpu_share)
 
     @property
     def attention_bandwidth_gbs(self) -> float | None:
@@ -103,7 +126,14 @@ class Calibration(BaseModel):
     gpu_bandwidth_gbs: float | None = None
     gpu_attention_gbs: float | None = None
     gpu_prefill_rate: float | None = None
-    # Active bytes per token of the model each pool's figures came from.
+    # Fixed seconds per generated token on each pool, whatever the model's size; None until
+    # models SIZE_SPREAD apart in size ran there (then the bandwidth comes from that line).
+    cpu_token_seconds: float | None = None
+    gpu_token_seconds: float | None = None
+    # What a model split between the pools adds per token; None until a split was measured
+    # with both pools measured alone.
+    split_token_seconds: float | None = None
+    # Active bytes per token of the biggest model measured on each pool.
     cpu_source_bytes: int = 0
     gpu_source_bytes: int = 0
     results: tuple[BenchResult, ...] = ()
@@ -115,24 +145,67 @@ class Calibration(BaseModel):
         return self.flags.get(flags_key(placement, kv_cache_type))
 
     def with_result(self, r: BenchResult) -> Calibration:
-        """Add a result; it calibrates its pool unless a bigger model already did.
-        A split placement mixes both pools, so it is recorded but not used."""
-        update: dict[str, object] = {"results": (*self.results, r)}
-        if r.placement in ("cpu", "gpu"):
-            pool = r.placement
-            if r.active_bytes_per_token >= getattr(self, f"{pool}_source_bytes"):
-                update |= {
-                    f"{pool}_bandwidth_gbs": r.weight_bandwidth_gbs,
-                    f"{pool}_attention_gbs": r.attention_bandwidth_gbs,
-                    f"{pool}_prefill_rate": r.prefill_rate,
-                    f"{pool}_source_bytes": r.active_bytes_per_token,
-                }
-        return self.model_copy(update=update)
+        """Add a result and fit the pools again from every result (`_fit`)."""
+        results = (*self.results, r)
+        return self.model_copy(update={"results": results, **_fit(results)})
 
     def calibrates(self, r: BenchResult) -> bool:
-        """Whether this result is the one the calibration currently uses."""
+        """Whether the calibration's figures come from this result (among others)."""
+        if r.placement == "split":
+            return r.gpu_share is not None and self.split_token_seconds is not None
         pool = r.placement
-        return pool in ("cpu", "gpu") and getattr(self, f"{pool}_source_bytes") == r.active_bytes_per_token
+        if getattr(self, f"{pool}_token_seconds") is not None:  # a line through every size
+            return True
+        return getattr(self, f"{pool}_source_bytes") == r.active_bytes_per_token
+
+
+def _fit(results: tuple[BenchResult, ...]) -> dict[str, object]:
+    """Each pool's figures from the models measured on it alone, then the split cost."""
+    update: dict[str, object] = {}
+    lines: dict[str, tuple[float, float]] = {}  # pool -> (fixed seconds, seconds per byte)
+    for pool in ("cpu", "gpu"):
+        alone = [r for r in results if r.placement == pool]
+        if not alone:
+            continue
+        # The biggest model (the latest of equal ones) is the least distorted by fixed costs.
+        biggest = max(reversed(alone), key=lambda r: r.active_bytes_per_token)
+        line = _line([(r.active_bytes_per_token, r.token_seconds) for r in alone])
+        fixed, per_byte = line or (0.0, 1 / (biggest.weight_bandwidth_gbs * 1e9))
+        lines[pool] = (fixed, per_byte)
+        update |= {
+            f"{pool}_bandwidth_gbs": 1 / per_byte / 1e9,
+            f"{pool}_token_seconds": fixed if line else None,
+            f"{pool}_attention_gbs": biggest.attention_bandwidth_gbs,
+            f"{pool}_prefill_rate": biggest.prefill_rate,
+            f"{pool}_source_bytes": biggest.active_bytes_per_token,
+        }
+    splits = [r for r in results if r.placement == "split" and r.gpu_share is not None]
+    if splits and len(lines) == 2:
+        (cpu_fixed, cpu_byte), (gpu_fixed, gpu_byte) = lines["cpu"], lines["gpu"]
+        beyond = [
+            r.token_seconds - gpu_fixed - cpu_fixed
+            - r.active_bytes_per_token * (r.gpu_share * gpu_byte + (1 - r.gpu_share) * cpu_byte)
+            for r in splits if r.gpu_share is not None
+        ]  # fmt: skip
+        update["split_token_seconds"] = max(0.0, statistics.median(beyond))
+    return update
+
+
+def _line(points: list[tuple[int, float]]) -> tuple[float, float] | None:
+    """Least squares  seconds = fixed + bytes * per_byte  through (bytes, seconds), when the
+    sizes are SIZE_SPREAD apart and the line is physical (a fixed cost >= 0 and below every
+    measured token, a positive cost per byte); else None."""
+    sizes = [x for x, _ in points]
+    if min(sizes) * SIZE_SPREAD > max(sizes):
+        return None
+    n = len(points)
+    mean_x, mean_y = sum(sizes) / n, sum(y for _, y in points) / n
+    spread = sum((x - mean_x) ** 2 for x in sizes)
+    per_byte = sum((x - mean_x) * (y - mean_y) for x, y in points) / spread
+    fixed = mean_y - per_byte * mean_x
+    if per_byte <= 0 or not 0 <= fixed < min(y for _, y in points):
+        return None
+    return fixed, per_byte
 
 
 def fingerprint(profile: HardwareProfile) -> str:
