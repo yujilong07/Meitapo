@@ -123,7 +123,12 @@ The same way in every language, never per framework:
   missing-dependency patterns, start command, and how to load a library.
 - A library has no program to start: its own modules are loaded as its user would
   (Python: `import` them; not its tests). A program is never imported for this, since its
-  top-level code could wait for input or start a server.
+  top-level code could wait for input or start a server. Then it is used: the model
+  writes a short script from the request and its contract (`guided.usage_script`, the
+  toolchain's `usage`) that calls what the request asks for, written like any file, and
+  the app runs it with its asserts off (`python -O`). It finds code that crashes, not
+  wrong values (the model misreads the request the same way in a check), and it is the
+  model's code, so a fix may change it.
 - `agent/trial.py` starts the program as its user would, in a temporary copy, and uses
   it from the outside (pages, links, forms, OpenAPI). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against

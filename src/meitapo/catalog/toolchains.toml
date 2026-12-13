@@ -10,6 +10,9 @@
 # load      loads a library's own modules as its user would ({modules}: their names),
 #           for a library, which has no program to start; a program is never imported
 #           (its top-level code could wait for input or start a server)
+# usage     a library is also used: the model writes this short script from the request
+#           (it imports the library and calls what the request asks for), `use` runs it
+#           ({file}: its path) with its asserts off: it finds code that crashes, not values
 # install   installs one missing package: {package}
 # missing   patterns of "a dependency is not installed" errors; group 1 is its name
 # packages  import name -> package name, where they differ
@@ -29,6 +32,8 @@ install = "python3 -m venv .venv && .venv/bin/python -m pip install --quiet {pac
 missing = ["No module named '?([\\w.]+)'?"]
 bin = ".venv/bin"
 load = '{python} -c "import {modules}"'
+usage = "usage_check.py"
+use = "{python} -O {file}"  # -O: asserts off (Qwen3.5 9B wrote them though told not to)
 
 [toolchain.packages]
 flask_sqlalchemy = "Flask-SQLAlchemy"

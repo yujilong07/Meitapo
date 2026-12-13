@@ -574,6 +574,52 @@ def library_modules(paths: Iterable[str]) -> list[str]:
     )  # fmt: skip
 
 
+USAGE_SCHEMA = {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"]}
+
+
+async def usage_script(
+    client: httpx.AsyncClient, base_url: str, request: str, done_when: tuple[str, ...], written: dict[str, str],
+    path: str, command: str,
+) -> str:  # fmt: skip
+    """A short script that uses the finished library as its user would, from the request:
+    loading a library runs none of its functions (deskflow-mini, Qwen3.5 9B: a method
+    called `tzinfo.utcnanoseconds()`, which does not exist; it imported fine and failed
+    every rule). It finds code that crashes, not wrong values: the model that wrote the
+    library misreads the request the same way in a check (the same run's script asserted
+    1 credit for a room the request prices double; the library was right). Empty if the
+    model wrote none."""
+    contract = "".join(f"\n{n}. {item}" for n, item in enumerate(done_when, 1))
+    text = await _complete(
+        client,
+        base_url,
+        [
+            {
+                "role": "system",
+                "content": "You check a finished library by using it as its user would. Answer with `script`: "
+                "one short, complete script that imports the library by the names the request gives and calls "
+                "each thing the request asks for at least once, with inputs the request allows, printing what "
+                "each call returns. Where the request says a call raises an error, catch that error and print "
+                "it; let every other error stop the script. No assert: this finds code that crashes, not wrong "
+                "values. No input, no network, no files outside the project; it ends within seconds.",
+            },
+            {
+                "role": "user",
+                "content": f"Task: {request}\n"
+                + (f"It is done when:{contract}\n" if contract else "")
+                + f"{_written_section(written)}\n"
+                f"Write {path}, run as `{command}` in the project folder.",
+            },
+        ],
+        max_tokens=3000,
+        schema=USAGE_SCHEMA,
+    )
+    try:
+        script = json.loads(text).get("script", "")
+    except (ValueError, AttributeError):
+        raise GuidedError("the usage script was not valid JSON") from None
+    return strip_fences(str(script), path) if str(script).strip() else ""
+
+
 def _module_name(path: str) -> str | None:
     """`routes/notes.py` -> `routes.notes`; None for what cannot be imported by name."""
     if not path.endswith(".py") or path.startswith(("/", "~")):

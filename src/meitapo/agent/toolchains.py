@@ -37,6 +37,8 @@ class Toolchain(BaseModel):
     bin: str = ""
     start: str = ""
     load: str = ""
+    usage: str = ""  # a library's usage script, written by the model from the request
+    use: str = ""  # runs it: {file}
     kind: Kind | None = None
 
 

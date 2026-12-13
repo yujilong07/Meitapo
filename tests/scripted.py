@@ -52,12 +52,15 @@ class Model:
     the server's response itself (an error)."""
 
     def __init__(
-        self, steps: Iterable[bytes], guided: Iterable[str | dict | httpx.Response] = (), contracts: Iterable[str] = ()
+        self, steps: Iterable[bytes], guided: Iterable[str | dict | httpx.Response] = (), contracts: Iterable[str] = (),
+        usages: Iterable[str] = (),
     ) -> None:
         self.steps, self.guided = list(steps), list(guided)
         # The task contract's request (agent/contract.py) is answered from here, apart from the
         # other narrow questions; none scripted: no usable contract, the work goes on without.
         self.contracts = list(contracts)
+        # A library's usage script (guided.usage_script), the same way: none scripted, none written.
+        self.usages = list(usages)
         self.requests: list[dict] = []
         self.hosts: list[str] = []  # which server each request went to (the model, a reviewer)
 
@@ -73,6 +76,8 @@ class Model:
         schema = body.get("response_format", {}).get("json_schema", {}).get("schema", {})
         if "done_when" in schema.get("properties", {}):
             reply: str | dict | httpx.Response = self.contracts.pop(0) if self.contracts else "{}"
+        elif "script" in schema.get("properties", {}):
+            reply = json.dumps({"script": self.usages.pop(0) if self.usages else ""})
         else:
             reply = self.guided.pop(0)
         if isinstance(reply, httpx.Response):
@@ -95,7 +100,7 @@ def run_task(
     instructions: str = "", context: int = 0, supervise: bool = False, rules: list[CommandRule] | None = None,
     mcp_hub: McpHub | None = None, kept_tools: list[tuple[str, str]] | None = None,
     reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None, contracts: Iterable[str] = (),
-    hooks: Iterable[Hook] = (),
+    hooks: Iterable[Hook] = (), usages: Iterable[str] = (),
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
     `chat`: makes the chat to send in (a project's), else a new chat of its own;
@@ -104,8 +109,9 @@ def run_task(
     `rules`: the user's command rules (rules kept from a command card are added to it);
     `mcp_hub`: MCP servers (agent/mcp.py), `kept_tools`: tools the user allows "always" from a card;
     `reviewer`: a stronger model's review session (app/reviewer.py); `contracts`: the
-    task contracts the model gives (JSON), in order; `hooks`: the user's (agent/hooks.py)."""
-    model = Model(steps, guided, contracts)
+    task contracts the model gives (JSON), in order; `hooks`: the user's (agent/hooks.py);
+    `usages`: the usage scripts the model writes for a library it built, in order."""
+    model = Model(steps, guided, contracts, usages)
     rules = rules if rules is not None else []
     policy = Policy(
         home=home,

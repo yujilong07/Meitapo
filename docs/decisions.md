@@ -1479,6 +1479,33 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   between). The write still shows nothing while it runs (`writing...`); streaming
   the guided writes is the next step.
 
+## 67. A library is used, not only loaded (2026-12-13)
+- The guided build checked a library by importing it. deskflow-mini with Qwen3.5 9B at
+  64K imported fine and scored 0 of 9: a method called `dt.tzinfo.utcnanoseconds()`,
+  which does not exist, and every rule went through it. Importing runs no method, so a
+  library could pass with any error inside its functions.
+- Now, once it loads, the model writes a short script from the request and its contract
+  (`guided.usage_script`): it imports the library by the names the request gives and
+  calls each thing it asks for, catching only the errors the request says a call raises.
+  The script is a file of the project, written with the usual approval card (the user
+  sees it and can run it again), and the app runs it (the toolchain's `usage`/`use`,
+  data like `load`). A failure goes through the same debugging as any other.
+- It finds code that crashes, not wrong values. The first design asserted what the
+  request states and kept a failing assert, like a user's test. The first real run
+  (Qwen3.5 9B) showed why not: its script asserted 1 credit for 30 minutes of a 12-seat
+  room, which the request prices double; the library was right, the script wrong, and
+  the model spent the run fixing its own script. The model that wrote the code misreads
+  the request the same way in a check. So the script runs with its asserts off (Python's
+  `-O`, in the toolchain's `use`: the next run's model wrote asserts though told not to,
+  one of them wrong again), and its lines are not kept: it is the model's code. Values
+  are judged by the supervisor, against the contract, with a fresh context.
+- That run shows the use: the script hit `NameError: timezone` inside a method that
+  importing never ran; the app's debugging fixed one cause, the model the rest.
+- The cost is one request per library build. A model that writes no script, or one the
+  user refuses, leaves the library checked by loading it, and the card says so.
+- Rejected: a test framework (pytest is not in the standard library; a project need not
+  have one), and a script outside the project (the user could not see or keep it).
+
 ## 68. A split's prompt is read by the GPU (2026-12-13)
 - A model split between the GPU and RAM was estimated to read a prompt at each pool's
   speed in turn: Gemma 4 12B with 3 of 48 layers in RAM at ~290 tok/s. It measured

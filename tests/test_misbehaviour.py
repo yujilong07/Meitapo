@@ -155,6 +155,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     class from the wrong module (deskflow-mini:    its modules); a wrong import of its own code,
     `from .models import BookingService`; Gemma    relative too, is corrected exactly
     4 12B), and nothing was run to see it
+    builds a library that imports fine and fails   a library is also used: the model writes a
+    when used (deskflow-mini, Qwen3.5 9B: a        short script from the request that calls it
+    method calls `tzinfo.utcnanoseconds()`)        (asserts off: python -O), the app runs and
+                                                   debugs it; the script is the model's code
     writes tests that build the same objects in    a write is cut as a loop only when it repeats
     each test, and the write was cut as a loop     whole, unit after unit; code that repeats its
     three times (deskflow-mini, Qwen3.5 9B)        setup is code
@@ -1768,6 +1772,59 @@ def test_builds_a_library_that_does_not_import(home: Path, tmp_path: Path):
     assert len([m for m in chat.messages if m.kind == "import_fix"]) == 1  # no model needed for it
     assert (home / "desk" / "deskflow" / "__init__.py").read_text() == "from .models import Resource\nfrom .service import BookingService\n"
     assert kinds(chat, "stuck") == [] and kinds(chat, "handoff") == []
+
+
+def test_builds_a_library_that_loads_but_fails_when_used(home: Path, tmp_path: Path):
+    """deskflow-mini (Qwen3.5 9B, 64K): the package imported fine and failed every rule
+    (RULES 0/9): a method called `dt.tzinfo.utcnanoseconds()`, which does not exist, and
+    loading a library runs none of its methods. It is also used, by a short script the
+    model writes from the request; a failure there is debugged like any other. The
+    script is the model's code, not the user's check: in the next run Qwen's script
+    asserted 1 credit for a room the request prices double, the library was right."""
+    plan = {"folder": "~/desk", "start": "", "kind": "library", "files": [{"path": "deskflow/__init__.py", "purpose": "all"}]}
+    broken = "def offset(dt):\n    return dt.tzinfo.utcnanoseconds()\n"
+    script = (
+        "from datetime import datetime, timezone\n\nfrom deskflow import offset\n\n"
+        "print(offset(datetime(2026, 1, 1, tzinfo=timezone.utc)))\n"
+    )
+    fix = {
+        "cause": "tzinfo has no utcnanoseconds", "action": "edit_file", "path": "deskflow/__init__.py",
+        "old": "    return dt.tzinfo.utcnanoseconds()", "new": "    return int(dt.utcoffset().total_seconds())",
+        "content": "", "command": "",
+    }  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "У теці ~/desk створи Python-пакет deskflow",
+        steps=[], guided=[json.dumps(plan), broken, json.dumps(fix)], usages=[script],
+    )  # fmt: skip
+    runs = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    used = [c.status for c in runs if "usage_check.py" in c.arguments]
+    assert used == ["error", "done"]  # failed, fixed, passed
+    assert "utcnanoseconds" in runs[1].output and len(kinds(chat, "diagnosis")) == 1
+    asked = next(r for r in model.requests if "script" in json.dumps(r.get("response_format", {})))
+    assert "utcnanoseconds" in json.dumps(asked["messages"])  # it was shown the library it uses
+    assert "utcoffset" in (home / "desk" / "deskflow" / "__init__.py").read_text()
+    assert kinds(chat, "stuck") == [] and kinds(chat, "handoff") == []
+
+    # Its own wrong expectations: an assert does not run (python -O, Qwen3.5 9B wrote them
+    # though told not to), and a check it raises itself is fixed in the script, not kept
+    # as the user's check would be.
+    right = "def price(minutes, seats):\n    return minutes // 30 * (2 if seats > 6 else 1)\n"
+    wrong = (
+        "from deskflow import price\n\nassert price(30, 12) == 1\n"
+        "if price(60, 12) != 2:\n    raise AssertionError('expected 2')\n"
+    )
+    fix = {
+        "cause": "a room for 12 costs double", "action": "edit_file", "path": "usage_check.py",
+        "old": "    raise AssertionError('expected 2')", "new": "    print(price(60, 12))", "content": "", "command": "",
+    }  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "У теці ~/desk2 створи Python-пакет deskflow",
+        steps=[], guided=[json.dumps({**plan, "folder": "~/desk2"}), right, json.dumps(fix)], usages=[wrong],
+    )  # fmt: skip
+    runs = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command" and "usage_check" in c.arguments]
+    assert [c.status for c in runs] == ["error", "done"] and kinds(chat, "handoff") == []
+    assert "expected 2" in runs[0].output and " -O " in json.loads(runs[0].arguments)["command"]
+    assert (home / "desk2" / "deskflow" / "__init__.py").read_text() == right
 
 
 def test_writes_the_whole_project_when_asked_for_one_file(home: Path, tmp_path: Path):

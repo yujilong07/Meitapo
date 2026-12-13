@@ -2555,6 +2555,35 @@ class ChatService:
         await self._run_one(chat, answer, call)
         return content if call.status == "done" else None
 
+    async def _usage_script(
+        self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
+        plan: guided.Plan, chain: toolchains.Toolchain, written: dict[str, str],
+    ) -> bool:  # fmt: skip
+        """Write a library's usage script (guided.usage_script) as a card like any write.
+        False only when the user said no; a script the model could not write is said on
+        its card, and the library stays checked by loading it."""
+        path = guided.target_path(plan, guided.PlannedFile(chain.usage, "a script that uses the library"))
+        call = ToolCall(id=_id(), name="write_file", arguments=json.dumps({"path": path}, ensure_ascii=False), app=True)
+        answer.tool_calls.append(call)
+        self._publish_message(chat, answer)  # a "writing..." card while the model works
+        contract = self._contract_shown(chat)
+        command = chain.use.replace("{python}", "python").replace("{file}", chain.usage)
+        try:
+            script = await guided.usage_script(
+                client, base_url, request, contract.done_when if contract else (), written, chain.usage, command
+            )  # fmt: skip
+        except (guided.GuidedError, httpx.HTTPError) as exc:
+            self._finish(chat, answer, call, "error", f"Error: {exc}.")
+            return True
+        if not script.strip():
+            self._finish(chat, answer, call, "error", "Error: the model wrote no script.")
+            return True
+        call.arguments = json.dumps({"path": path, "content": script}, ensure_ascii=False)
+        await self._run_one(chat, answer, call)
+        if call.status == "done":
+            written[chain.usage] = script
+        return call.status != "rejected"
+
     async def _guided_check(
         self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
         plan: guided.Plan, written: dict[str, str],
@@ -2594,6 +2623,7 @@ class ChatService:
         installs: set[str] = set()
         tried: list[str] = []  # the model's earlier attempts and how they ended, for the next diagnosis
         refused = 0  # fixes refused (no change, or a changed check): the first gets another round
+        used = False  # a library's usage script was asked for (once)
         for round_ in range(guided.FIX_ROUNDS + 1):
             failed: ToolCall | None = None
             outcome: trial.TrialResult | None = None
@@ -2610,7 +2640,9 @@ class ChatService:
                 if call.status == "rejected" or (call.command and call.command.status == "timeout"):
                     return CheckResult(answer)
                 failed = call if _failed(call) else None
-            modules = guided.library_modules(written) if kind == "library" and chain and chain.load else []
+            usage = chain.usage if chain and chain.use else ""
+            own = [path for path in written if path != usage]
+            modules = guided.library_modules(own) if kind == "library" and chain and chain.load else []
             if failed is None and chain and modules:
                 # A library has no program to start: it is loaded as its user would load it
                 # (deskflow-mini: an __init__ importing a class from the wrong module passed
@@ -2620,6 +2652,19 @@ class ChatService:
                 if call.status == "rejected" or (call.command and call.command.status == "timeout"):
                     return CheckResult(answer)
                 failed = call if _failed(call) else None
+            if failed is None and chain and modules and usage and (usage in written or not used):
+                # Loading runs none of its functions: it is also used, by a script the model
+                # writes from the request (deskflow-mini, Qwen3.5 9B: a method calling an
+                # attribute that does not exist imported fine and failed every rule).
+                used = True
+                if usage not in written and not await self._usage_script(chat, answer, client, base_url, request, plan, chain, written):
+                    return CheckResult(answer)  # the user said no to the script
+                if usage in written:
+                    command = toolchains.local_command(toolchains.fill(chain.use, root, chain, file=usage), root, chain)
+                    call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
+                    if call.status == "rejected" or (call.command and call.command.status == "timeout"):
+                        return CheckResult(answer)
+                    failed = call if _failed(call) else None
             if failed is None and start and kind != "library":
                 outcome = await self._trial(chat, answer, start, root, chain, kind)
                 if outcome is None:
@@ -2713,7 +2758,9 @@ class ChatService:
                     current = _read_text(located)
                 except PathError:
                     located, current = None, None
-                line = _changed_check(located, root, content, guided.failed_checks(output, root))
+                checks = guided.failed_checks(output, root)
+                checks.pop(usage, None)  # the usage script is the model's code, not the user's check
+                line = _changed_check(located, root, content, checks)
                 # Refused: a fix that "passes" by changing the check, and a file written out
                 # unchanged (small models do both). The first refusal gets another round,
                 # told why (the same failure is not a repeat then); the second ends it.
