@@ -45,8 +45,13 @@ def expert_bytes(model: ModelSpec, quant: str) -> int | None:
 def active_bytes_per_token(model: ModelSpec, quant: str) -> int:
     """Weight bytes read to generate one token. MoE models read only the active experts:
     from the file's own expert bytes when known (exact in a mixed file, where the experts
-    are smaller per weight than the rest), else by the share of active parameters."""
+    are smaller per weight than the rest), else by the share of active parameters. A token
+    reads one row of the input embedding, so a model with an output matrix of its own does
+    not read the embedding's bytes (Qwen3.5 9B: 545 MiB of 5,417); one that reuses it as
+    the output reads them there."""
     weights, experts = weight_bytes(model, quant), expert_bytes(model, quant)
+    if model.output_size_gb.get(quant, 0.0) > 0:
+        weights -= int(model.embedding_size_gb.get(quant, 0.0) * 1e9)
     if experts is not None and model.expert_used_share is not None:
         return int(weights - experts + experts * model.expert_used_share)
     return int(weights * model.active_b / model.params_b)
@@ -63,12 +68,61 @@ def gpu_read_share(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_lay
     return share
 
 
-def ram_weight_bytes(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_layers: int = 0) -> int:
-    """Weight bytes kept in RAM: the layers off the GPU, and the experts of the
-    `cpu_expert_layers` layers whose experts stay in RAM (MoE). A prompt's batches copy
-    them to the GPU, whose speed reads it (llama.cpp's op offload)."""
+def _layout(model: ModelSpec, quant: str) -> tuple[int, int, int] | None:
+    """(input embedding, output matrix the GPU holds, the repeating layers) in bytes, from
+    the file's tensor table; None when the header did not tell."""
+    embedding = int(model.embedding_size_gb.get(quant, 0.0) * 1e9)
+    if embedding <= 0:
+        return None
+    own_output = int(model.output_size_gb.get(quant, 0.0) * 1e9)
+    return embedding, own_output or embedding, weight_bytes(model, quant) - embedding - own_output
+
+
+def layer_parts(model: ModelSpec, quant: str) -> tuple[int, int]:
+    """(the output matrix the GPU holds with any layer, all repeating layers' bytes); with
+    no layout from the header the whole file counts as layers."""
+    layout = _layout(model, quant)
+    return (layout[1], layout[2]) if layout is not None else (0, weight_bytes(model, quant))
+
+
+def gpu_weight_bytes(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_layers: int = 0) -> int:
+    """Weight bytes on the GPU with `gpu_layers` of the repeating layers there. llama.cpp
+    keeps the input embedding in RAM and puts the output matrix on the GPU with any layer
+    (a model whose output reuses the embedding gets a copy): Qwen3.5 9B whole holds 4,861
+    MiB of its 5,417 there, Gemma 4 12B all 6,637 of its tensors."""
+    if gpu_layers <= 0:
+        return 0
+    layout = _layout(model, quant)
+    if layout is None:
+        on_gpu = weight_bytes(model, quant) * gpu_layers / model.layers
+    else:
+        _, output, layers = layout
+        on_gpu = output + layers * gpu_layers / model.layers
+    experts = expert_bytes(model, quant)
+    if cpu_expert_layers and experts is not None:
+        on_gpu -= experts * cpu_expert_layers / model.layers
+    return int(on_gpu)
+
+
+def host_weight_bytes(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_layers: int = 0) -> int:
+    """Weight bytes in RAM: all of them with no layer on the GPU, else the input embedding,
+    the layers off the GPU and the experts kept in RAM."""
     weights = weight_bytes(model, quant)
-    kept = weights * (model.layers - gpu_layers) / model.layers
+    layout = _layout(model, quant)
+    if gpu_layers <= 0 or layout is None:
+        return weights - gpu_weight_bytes(model, quant, gpu_layers, cpu_expert_layers)
+    embedding, _, _ = layout
+    return embedding + ram_weight_bytes(model, quant, gpu_layers, cpu_expert_layers)
+
+
+def ram_weight_bytes(model: ModelSpec, quant: str, gpu_layers: int, cpu_expert_layers: int = 0) -> int:
+    """Weight bytes of the layers kept in RAM: the repeating layers off the GPU and the
+    experts of the `cpu_expert_layers` layers whose experts stay in RAM (MoE). A prompt's
+    batches copy them to the GPU, whose speed reads it (llama.cpp's op offload); the input
+    embedding is not copied (a token reads one row of it)."""
+    layout = _layout(model, quant)
+    layers = layout[2] if layout is not None else weight_bytes(model, quant)
+    kept = layers * (model.layers - gpu_layers) / model.layers
     experts = expert_bytes(model, quant)
     if cpu_expert_layers and experts is not None:
         kept += experts * cpu_expert_layers / model.layers

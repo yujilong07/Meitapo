@@ -43,6 +43,9 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
   around a bot check; use sources that allow programs (Brave's API, Wikipedia) and say
   which one answered.
 - **Per-framework fixes pile up and never cover the next case.** Fix the general path.
+- **llama.cpp's `-ngl` counts the output layer**: N of N layers left layer 0 in RAM, and
+  every "whole on the GPU" model ran 9-15% slow until a memory check showed it. Check
+  what the engine does (`llama-fit-params`, `llama-bench`), not what our flags mean to us.
 - **The agent core was tuned on one machine and one model** (a 2017 CPU laptop, Qwen3
   1.7B, coding tasks only). On a stronger machine plain answers came out cut, blank or
   weak, from defects nobody had measured. Users run anything from weak laptops to

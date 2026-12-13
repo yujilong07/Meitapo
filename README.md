@@ -55,7 +55,9 @@ models, llama.cpp builds, chats, settings, logs and speed calibration.
 3. **Budget** free RAM and VRAM, keeping a reserve for the OS and other apps.
 4. **Fit** every model × quantisation × context size × KV-cache type:
    fully on GPU, split by layers between GPU and CPU, every layer on GPU but
-   some layers' MoE experts in RAM (`--n-cpu-moe`), or CPU only.
+   some layers' MoE experts in RAM (`--n-cpu-moe`), or CPU only. Bytes are placed
+   as llama.cpp places them (from the file's tensor table): the input embedding in
+   RAM, the output matrix on the GPU with any layer.
 5. **Estimate speed** at 4K tokens of context in use (an agent mid-task):
    generation = weights read at weight bandwidth + KV cache read at
    attention bandwidth; prompt processing = compute rate / active params (a

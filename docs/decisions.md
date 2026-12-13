@@ -1492,3 +1492,33 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   per 512-token batch). Until a split was measured the prompt speed is shown as
   unknown, not guessed; the first split a user runs is measured (decision 65).
 - It only changes what the user is shown (the plan picks by generation speed).
+
+## 69. Every planned layer on the GPU, and bytes placed as llama.cpp places them (2026-12-13)
+- Found while measuring memory with llama-fit-params: llama.cpp counts the output layer
+  in `--n-gpu-layers` and fills from the last layer down, so `-ngl N` of N layers kept
+  layer 0 and its cache in RAM. Every model "whole on the GPU" was a split, each token
+  crossing to the CPU. llama-bench on the laptop (RTX 4060): Qwen3 1.7B 162.7 -> 182.8
+  tok/s, Gemma 4 12B 30.0 -> 32.8, Qwen3.5 9B 39.0 -> 44.7; through the app Qwen3.5 9B
+  37.6 -> 43.4. Part of why Ollama, which offloads every layer, felt faster.
+- The server now gets the plan's layers and the output layer (`server.engine_layers`).
+- The memory estimate follows llama.cpp's layout, read from the file's tensor table
+  (`ModelSpec.embedding_size_gb`, `output_size_gb`): the input embedding stays in RAM,
+  the output matrix goes to the GPU with any layer (a copy of the embedding when the
+  model reuses it as its output). Against llama-fit-params: Qwen3.5 9B at 64K 6,431 MiB
+  estimated, 6,515 projected (before: 6,978, its 545 MiB embedding counted on the GPU);
+  Qwen3 1.7B at 32K 4,938 and 4,978. A split's GPU part now holds the output matrix
+  (spread over the layers before, a small split of Gemma was ~0.6 GB short).
+- A token reads one row of the input embedding: a model with an output matrix of its own
+  does not read the embedding's bytes. Counted, the GPU line through Qwen3 1.7B and
+  Qwen3.5 9B gave 265 GB/s, above the card's 256; now 232 GB/s and 1.1 ms per token
+  (1.6 before; part of that was the hop to the CPU).
+- Results measured before (`BenchResult.layers_as_planned` false) are kept as history
+  and count for nothing; the figures are fitted again when loaded, so each pool is
+  measured once more on the next launch. An install from before reads its embedding and
+  output once from its file.
+- The earlier claim that the memory estimate was too cautious (Gemma 4 12B "would fit
+  whole" on the laptop) was wrong: whole at 16K it needs 7,605 MiB by llama-fit-params,
+  where CUDA reports 7,690 free, inside the 512 MiB reserve (llama.cpp's own default
+  margin is 1,024). The reserve stays.
+- Rejected: running llama-fit-params when planning (a process per configuration, and a
+  model not downloaded yet has only its header): the tensor table gives the same layout.

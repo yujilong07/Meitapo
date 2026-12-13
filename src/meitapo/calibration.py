@@ -79,8 +79,12 @@ class BenchResult(BaseModel):
     # Share of the weights a token reads that lie on the GPU (a split's layers, less the
     # experts kept in RAM). None for results recorded before it was kept.
     gpu_share: float | None = None
-    # Weight bytes kept in RAM (a split); None for results recorded before it was kept.
+    # Weight bytes of the layers kept in RAM (a split); None for results recorded before it was kept.
     ram_weight_bytes: int | None = None
+    # False for results from before Meitapo counted llama.cpp's output layer in -ngl: they
+    # ran one more layer in RAM than planned (a "gpu" result was a split), so they are kept
+    # as history and count for nothing.
+    layers_as_planned: bool = False
     flags: EngineFlags = EngineFlags()  # the settings it ran with
     measured_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -151,12 +155,22 @@ class Calibration(BaseModel):
         return self.flags.get(flags_key(placement, kv_cache_type))
 
     def with_result(self, r: BenchResult) -> Calibration:
-        """Add a result and fit the pools again from every result (`_fit`)."""
-        results = (*self.results, r)
-        return self.model_copy(update={"results": results, **_fit(results)})
+        """Add a result and fit the pools again from every result that counts (`_fit`)."""
+        return self.model_copy(update={"results": (*self.results, r)}).refit()
+
+    def refit(self) -> Calibration:
+        """The figures fitted again from the results that count, none kept from before."""
+        cleared: dict[str, object] = dict.fromkeys(_FITTED) | {"cpu_source_bytes": 0, "gpu_source_bytes": 0}
+        return self.model_copy(update=cleared | _fit(self.results))
+
+    def counted(self) -> tuple[BenchResult, ...]:
+        """The results the figures come from (`BenchResult.layers_as_planned`)."""
+        return tuple(r for r in self.results if r.layers_as_planned)
 
     def calibrates(self, r: BenchResult) -> bool:
         """Whether the calibration's figures come from this result (among others)."""
+        if not r.layers_as_planned:
+            return False
         if r.placement == "split":
             return r.gpu_share is not None and self.split_token_seconds is not None
         pool = r.placement
@@ -165,8 +179,15 @@ class Calibration(BaseModel):
         return getattr(self, f"{pool}_source_bytes") == r.active_bytes_per_token
 
 
+_FITTED = (
+    "cpu_bandwidth_gbs", "cpu_attention_gbs", "cpu_prefill_rate", "gpu_bandwidth_gbs", "gpu_attention_gbs",
+    "gpu_prefill_rate", "cpu_token_seconds", "gpu_token_seconds", "split_token_seconds", "split_prompt_seconds_per_gb",
+)  # fmt: skip
+
+
 def _fit(results: tuple[BenchResult, ...]) -> dict[str, object]:
     """Each pool's figures from the models measured on it alone, then the split cost."""
+    results = tuple(r for r in results if r.layers_as_planned)
     update: dict[str, object] = {}
     lines: dict[str, tuple[float, float]] = {}  # pool -> (fixed seconds, seconds per byte)
     for pool in ("cpu", "gpu"):
@@ -248,7 +269,8 @@ class CalibrationStore:
             return _File()  # an older or damaged file: start over (bench again to refill)
 
     def load(self, profile: HardwareProfile) -> Calibration | None:
-        return self._read().machines.get(fingerprint(profile))
+        calibration = self._read().machines.get(fingerprint(profile))
+        return calibration.refit() if calibration is not None else None
 
     def add(self, profile: HardwareProfile, result: BenchResult) -> Calibration:
         key = fingerprint(profile)
@@ -264,7 +286,7 @@ class CalibrationStore:
 
     def _update(self, key: str, change: Callable[[Calibration], Calibration]) -> Calibration:
         data = self._read()
-        updated = change(data.machines.get(key, Calibration(fingerprint=key)))
+        updated = change(data.machines.get(key, Calibration(fingerprint=key)).refit())
         data.machines[key] = updated
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")

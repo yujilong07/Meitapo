@@ -313,14 +313,25 @@ def test_quantised_kv_cache_turns_on_flash_attention():
     command = server_command(Path("s"), Path("m"), a, threads=8, port=1, webui=False)
     joined = " ".join(command)
     assert "--cache-type-k q8_0 --cache-type-v q8_0 --flash-attn on" in joined
-    assert "--n-gpu-layers 36" in joined
+    assert "--n-gpu-layers 37" in joined  # 36 layers and the output layer
     assert command[-1] == "--no-webui"
+
+
+def test_every_planned_layer_is_on_the_gpu():
+    """llama.cpp counts the output layer as one more and fills from the last layer down:
+    `-ngl 32` of 32 layers left layer 0 and its cache in RAM, and every token crossed to
+    the CPU (Qwen3.5 9B: 39.0 tok/s, 44.7 with -ngl 33)."""
+    from meitapo.engines.server import engine_layers
+
+    assert engine_layers(_assignment(placement=Placement.GPU, gpu_layers=32)) == 33
+    assert engine_layers(_assignment(placement=Placement.SPLIT, gpu_layers=20)) == 21  # 20 layers, the output
+    assert engine_layers(_assignment(placement=Placement.CPU, gpu_layers=0)) == 0
 
 
 def test_experts_kept_on_the_cpu_reach_the_server_command():
     a = _assignment(placement=Placement.SPLIT, gpu_layers=24, cpu_expert_layers=13)
     joined = " ".join(server_command(Path("s"), Path("m"), a, threads=8, port=1))
-    assert "--n-gpu-layers 24" in joined and "--n-cpu-moe 13" in joined
+    assert "--n-gpu-layers 25" in joined and "--n-cpu-moe 13" in joined
     assert "--n-cpu-moe" not in server_command(Path("s"), Path("m"), _assignment(), threads=8, port=1)
 
 

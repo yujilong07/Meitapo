@@ -34,7 +34,7 @@ def pools(a: Assignment) -> tuple[str, ...]:
 def _results(calibration: Calibration | None, a: Assignment) -> list[BenchResult]:
     """Measurements of this configuration (model, quant, placement, layers on the GPU)."""
     return [
-        r for r in (calibration.results if calibration else ())
+        r for r in (calibration.counted() if calibration else ())
         if r.model_id == a.model_id and r.quant == a.quant and r.placement == a.placement.value
         and r.gpu_layers == a.gpu_layers and r.cpu_expert_layers == a.cpu_expert_layers
     ]  # fmt: skip
@@ -61,7 +61,7 @@ def should_measure(calibration: Calibration | None, a: Assignment, active_bytes:
         return calibration.split_token_seconds is None and not known
     # A second size class only: if the line through two is not physical (noise), a third
     # measurement would not be trusted more.
-    sizes = [r.active_bytes_per_token for r in calibration.results if r.placement == pools(a)[0]]
+    sizes = [r.active_bytes_per_token for r in calibration.counted() if r.placement == pools(a)[0]]
     one_class = max(sizes) < SIZE_SPREAD * min(sizes)
     new_size = all(max(s, active_bytes) >= SIZE_SPREAD * min(s, active_bytes) for s in sizes)
     return one_class and new_size and not was_measured(calibration, a)

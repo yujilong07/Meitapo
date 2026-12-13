@@ -30,7 +30,7 @@ def _result(placement: str = "cpu", active: float = ACTIVE, **overrides) -> Benc
         model_id="m", quant="Q4_K_M", placement=placement, gpu_layers=0, threads=4,
         active_bytes_per_token=int(active), active_params_b=4.0, kv_cache_type="f16", kv_bytes_per_token=KV_PER_TOKEN,
         short_context=50, short_decode_tps=_tps(50), long_context=1500, long_decode_tps=_tps(1500),
-        prompt_tokens=1400, prefill_tps=15.0,
+        prompt_tokens=1400, prefill_tps=15.0, layers_as_planned=True,
     )  # fmt: skip
     return BenchResult(**(values | overrides))
 
@@ -232,6 +232,21 @@ def test_a_split_prompt_is_read_by_the_gpu_whole():
     for calibration in (_calibrated(LAPTOP[0], gpu, cpu), _calibrated(LAPTOP[0], gpu, cpu, LAPTOP[3])):
         unknown = assign(_free_laptop(), Catalog([GEMMA]), "g", "Q4_0", Preferences(), calibration)
         assert unknown.placement is Placement.SPLIT and unknown.est_prefill_tps is None
+
+
+def test_results_from_before_the_output_layer_was_counted_count_for_nothing(tmp_path: Path):
+    """They ran one more layer in RAM than planned (`-ngl` of every layer left layer 0 on the
+    CPU): a "gpu" result was a split. Kept as history; the pools are measured again."""
+    old = [r.model_copy(update={"layers_as_planned": False}) for r in LAPTOP]
+    assert _calibrated(*old).gpu_bandwidth_gbs is None and _calibrated(*old).counted() == ()
+    profile = load_profile("laptop_rtx4060_intel_16gb")
+    store = CalibrationStore(tmp_path / "calibration.json")
+    fitted = Calibration(fingerprint=fingerprint(profile), results=tuple(old), gpu_bandwidth_gbs=213.0, gpu_source_bytes=1)
+    store.path.write_text(json.dumps({"version": 3, "machines": {fitted.fingerprint: json.loads(fitted.model_dump_json())}}))
+    loaded = store.load(profile)
+    assert loaded is not None and loaded.gpu_bandwidth_gbs is None and loaded.gpu_source_bytes == 0
+    assert len(loaded.results) == 4  # history stays
+    assert store.add(profile, LAPTOP[1]).gpu_bandwidth_gbs is not None
 
 
 def test_uncalibrated_plans_say_so(catalog: Catalog):

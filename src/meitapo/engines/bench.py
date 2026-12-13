@@ -115,6 +115,7 @@ def bench_result(
         active_bytes_per_token=active_bytes_per_token(spec, a.quant),
         gpu_share=gpu_read_share(spec, a.quant, a.gpu_layers, a.cpu_expert_layers),
         ram_weight_bytes=ram_weight_bytes(spec, a.quant, a.gpu_layers, a.cpu_expert_layers),
+        layers_as_planned=True,  # launched with engines.server.engine_layers
         active_params_b=spec.active_b,
         kv_cache_type=a.kv_cache_type,
         # What each token between the two measured contexts added to the reads: the

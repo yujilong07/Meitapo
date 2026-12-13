@@ -192,6 +192,26 @@ def test_import_registers_without_copying_and_rm_keeps_the_file(tmp_path: Path):
     assert source.exists()
 
 
+def test_an_earlier_install_reads_its_embedding_and_output_once(tmp_path: Path):
+    """Installed before they were read from the header: the plan could not place them
+    (llama.cpp keeps the embedding in RAM), so the file is read again, once."""
+    import json
+
+    source = tmp_path / "My-Model-IQ4_XS.gguf"
+    source.write_bytes(MODEL)
+    store = ModelStore(tmp_path / "store")
+    placed = store.import_file(source).spec
+    assert placed.embedding_size_gb["IQ4_XS"] > 0
+    registry = json.loads(store.registry_path.read_text())
+    for model in registry["models"]:
+        model["spec"].pop("embedding_size_gb"), model["spec"].pop("output_size_gb")
+    store.registry_path.write_text(json.dumps(registry))
+    assert store.list()[0].spec.embedding_size_gb == placed.embedding_size_gb
+    assert "embedding_size_gb" in json.loads(store.registry_path.read_text())["models"][0]["spec"]  # kept
+    source.write_bytes(b"not a model any more")  # not read again
+    assert store.list()[0].spec.embedding_size_gb == placed.embedding_size_gb
+
+
 def test_import_rejects_missing_parts_and_non_gguf(tmp_path: Path):
     store = ModelStore(tmp_path)
     split = tmp_path / "X-Q4_K_M-00001-of-00002.gguf"

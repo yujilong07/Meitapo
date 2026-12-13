@@ -71,7 +71,7 @@ def current_speed(calibration: Calibration | None, variant: Variant, model_id: s
     """The running build's measured speed on this model (the latest GPU measurement)."""
     if calibration is None or model_id is None:
         return None
-    found = [r for r in calibration.results if r.model_id == model_id and r.gpu_layers > 0]
+    found = [r for r in calibration.counted() if r.model_id == model_id and r.gpu_layers > 0]
     if not found:
         return None
     r = found[-1]

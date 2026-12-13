@@ -109,9 +109,22 @@ def spec_from_gguf(
 
     sizes = [t.size for t in info.tensors]
     expert_size: dict[str, float] = {}
-    if experts and None not in sizes:  # every tensor's size known: the experts' exact share
-        expert_bytes = sum(t.size or 0 for t in info.tensors if "_exps" in t.name)
-        expert_size = {quant: round(file_size * expert_bytes / sum(s or 0 for s in sizes) / 1e9, 3)}
+    embedding_size: dict[str, float] = {}
+    output_size: dict[str, float] = {}
+    if None not in sizes:  # every tensor's size known: exact shares of the file
+        whole = sum(s or 0 for s in sizes)
+
+        def share(nbytes: int) -> float:
+            return round(file_size * nbytes / whole / 1e9, 6)
+
+        if experts:
+            expert_size = {quant: share(sum(t.size or 0 for t in info.tensors if "_exps" in t.name))}
+        named = {t.name: t.size or 0 for t in info.tensors}
+        if "token_embd.weight" in named:
+            # llama.cpp keeps the input embedding in RAM and puts the output matrix on the
+            # GPU (a copy of the embedding when the model has no output.weight of its own).
+            embedding_size = {quant: share(named["token_embd.weight"])}
+            output_size = {quant: share(named.get("output.weight", 0))}
 
     name = md.get("general.name") or md.get("general.basename") or model_id
     sampling = from_gguf(md)
@@ -131,6 +144,8 @@ def spec_from_gguf(
         quants=(quant,),
         file_size_gb={quant: file_size / 1e9},
         expert_size_gb=expert_size,
+        embedding_size_gb=embedding_size,
+        output_size_gb=output_size,
         expert_used_share=experts_used / expert_count if experts and expert_count and experts_used else None,
         gguf_repo=gguf_repo,
         sampling=sampling,

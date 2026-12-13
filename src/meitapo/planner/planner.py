@@ -37,7 +37,10 @@ from meitapo.catalog.estimate import (
     expert_bytes,
     compute_overhead_bytes,
     gpu_read_share,
+    gpu_weight_bytes,
+    host_weight_bytes,
     kv_cache_bytes,
+    layer_parts,
     kv_read_bytes,
     model_quant_quality,
     ram_weight_bytes,
@@ -540,27 +543,32 @@ def _fit(
 
     options = []
     if budget.has_gpu:
-        on_gpu = weights + kv_cache + overhead
-        if budget.fits(on_gpu, HOST_OVERHEAD_BYTES):
-            options.append(make(Placement.GPU, layers, on_gpu, HOST_OVERHEAD_BYTES))
+        # Where llama.cpp puts the bytes (estimate.gpu_weight_bytes): the input embedding
+        # stays in RAM, the output matrix goes to the GPU with any layer.
+        on_gpu = gpu_weight_bytes(model, quant, layers) + kv_cache + overhead
+        in_ram = host_weight_bytes(model, quant, layers) + HOST_OVERHEAD_BYTES
+        if budget.fits(on_gpu, in_ram):
+            options.append(make(Placement.GPU, layers, on_gpu, in_ram))
         elif not budget.unified:
-            per_layer = (weights + kv_cache) / layers
-            n = min(layers - 1, int((budget.gpu - overhead) // per_layer))
+            output, layer_weights = layer_parts(model, quant)
+            per_layer = (layer_weights + kv_cache) / layers
+            n = min(layers - 1, int((budget.gpu - overhead - output) // per_layer))
             if n >= 1:
-                gpu_part = int(n * per_layer) + overhead
-                cpu_part = int((layers - n) * per_layer) + overhead
+                kv_on_gpu = int(kv_cache * n / layers)
+                gpu_part = gpu_weight_bytes(model, quant, n) + kv_on_gpu + overhead
+                cpu_part = host_weight_bytes(model, quant, n) + kv_cache - kv_on_gpu + overhead
                 if budget.fits(gpu_part, cpu_part):
                     options.append(make(Placement.SPLIT, n, gpu_part, cpu_part))
             experts = expert_bytes(model, quant)
             if experts is not None and model.expert_used_share is not None:
                 # Every layer on the GPU but the experts of the first `kept` layers.
                 per_layer_experts = experts / layers
-                fixed = weights - experts + kv_cache + overhead
+                fixed = gpu_weight_bytes(model, quant, layers) - experts + kv_cache + overhead
                 held = min(layers - 1, int((budget.gpu - fixed) // per_layer_experts)) if budget.gpu > fixed else -1
                 if held >= 0:
                     kept = layers - held
-                    gpu_part = int(fixed + held * per_layer_experts)
-                    cpu_part = int(kept * per_layer_experts) + overhead
+                    gpu_part = gpu_weight_bytes(model, quant, layers, kept) + kv_cache + overhead
+                    cpu_part = host_weight_bytes(model, quant, layers, kept) + overhead
                     if budget.fits(gpu_part, cpu_part):
                         options.append(make(Placement.SPLIT, layers, gpu_part, cpu_part, kept))
     on_cpu = weights + kv_cache + overhead

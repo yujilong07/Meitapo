@@ -76,6 +76,11 @@ class ModelSpec(BaseModel):
     # Lets a GPU hold every layer but the experts of some (`--n-cpu-moe`).
     expert_size_gb: dict[str, float] = Field(default_factory=dict)
     expert_used_share: float | None = Field(default=None, gt=0, le=1)  # experts one token uses / all
+    # The input embedding's and the output matrix's bytes in each quant's file, from its
+    # header (0 output: the model reuses the embedding). llama.cpp keeps the embedding in
+    # RAM and puts the output matrix on the GPU with any layer, so these place the bytes.
+    embedding_size_gb: dict[str, float] = Field(default_factory=dict)
+    output_size_gb: dict[str, float] = Field(default_factory=dict)
     quality: float | None = None  # overrides the size-based score below
     gguf_repo: str | None = None  # Hugging Face repo with GGUF files
     # The newer generation's model of about this size: this one is not recommended; installed,
@@ -99,7 +104,8 @@ class ModelSpec(BaseModel):
         unsized = [q for q in self.quants if q not in QUANT_BITS_PER_WEIGHT and q not in self.file_size_gb]
         if unsized:
             raise ValueError(f"{self.id}: quants {unsized} are unknown and have no file_size_gb")
-        stray = [q for q in (*self.file_size_gb, *self.expert_size_gb) if q not in self.quants]
+        sized = (*self.file_size_gb, *self.expert_size_gb, *self.embedding_size_gb, *self.output_size_gb)
+        stray = [q for q in sized if q not in self.quants]
         if stray:
             raise ValueError(f"{self.id}: sizes for quants not offered: {stray}")
         too_big = [q for q, gb in self.expert_size_gb.items() if gb >= self.file_size_gb.get(q, float("inf"))]

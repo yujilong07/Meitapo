@@ -149,6 +149,35 @@ def test_moe_experts_are_measured_in_bytes():
     assert _spec(gguf_bytes(metadata, unknown)).expert_size_gb == {}  # unknown, not guessed
 
 
+def test_the_embedding_and_the_output_are_placed_as_llama_cpp_places_them():
+    """llama.cpp keeps the input embedding in RAM and puts the output matrix on the GPU
+    with any layer, a copy of the embedding when the model has no output of its own: of
+    Qwen3.5 9B's 5,417 MiB it holds 4,860 there (545 MiB embedding, 795 output), of Gemma 4
+    12B's every tensor (its 787 MiB embedding twice). Read from the tensor table."""
+    from meitapo.catalog.estimate import active_bytes_per_token, gpu_weight_bytes, host_weight_bytes, ram_weight_bytes
+
+    arch = "dense"
+    metadata = {
+        "general.architecture": arch, f"{arch}.block_count": 2, f"{arch}.attention.head_count": 4,
+        f"{arch}.attention.head_count_kv": 4, f"{arch}.attention.key_length": 16,
+    }  # fmt: skip
+    f16 = 1
+    layers = [("blk.0.attn_k.weight", (100, 15), f16), ("blk.1.attn_k.weight", (100, 15), f16)]
+    own = _spec(gguf_bytes(metadata, [("token_embd.weight", (100, 10), f16), *layers, ("output.weight", (100, 10), f16)]))
+    assert (own.embedding_size_gb, own.output_size_gb) == ({"Q4_K_M": 0.2}, {"Q4_K_M": 0.2})  # of 1 GB
+    assert gpu_weight_bytes(own, "Q4_K_M", 2) == pytest.approx(0.8e9)  # all but the embedding
+    assert gpu_weight_bytes(own, "Q4_K_M", 1) == pytest.approx(0.5e9)  # the output and one layer
+    assert host_weight_bytes(own, "Q4_K_M", 1) == pytest.approx(0.5e9)  # the embedding and one layer
+    assert ram_weight_bytes(own, "Q4_K_M", 1) == pytest.approx(0.3e9)  # what a prompt copies: the layer
+    assert active_bytes_per_token(own, "Q4_K_M") == pytest.approx(0.8e9)  # one row of the embedding
+    tied = _spec(gguf_bytes(metadata, [("token_embd.weight", (100, 10), f16), *layers]))
+    assert tied.output_size_gb == {"Q4_K_M": 0.0}
+    assert gpu_weight_bytes(tied, "Q4_K_M", 2) == pytest.approx(1e9)  # every byte, the embedding as output
+    assert host_weight_bytes(tied, "Q4_K_M", 2) == pytest.approx(0.25e9)
+    assert active_bytes_per_token(tied, "Q4_K_M") == pytest.approx(1e9)  # read as the output
+    assert gpu_weight_bytes(tied, "Q4_K_M", 0) == 0 and host_weight_bytes(tied, "Q4_K_M", 0) == pytest.approx(1e9)
+
+
 def test_hybrid_model_counts_only_attention_layers():
     arch = "hybrid"
     metadata = {

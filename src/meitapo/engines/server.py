@@ -27,6 +27,15 @@ DEFAULT_HOST = "127.0.0.1"
 LOG_TAIL_LINES = 25
 
 
+def engine_layers(a: Assignment) -> int:
+    """`--n-gpu-layers` for the planned layers on the GPU. llama.cpp counts the output
+    layer as one more and fills from the last layer down, so `-ngl N` of N layers left
+    layer 0 and its cache in RAM: every token crossed to the CPU (Qwen3.5 9B generated
+    39.0 tok/s, 44.7 with -ngl 33; Gemma 4 12B 30.0 and 32.8). The plan's layers and the
+    output layer, or none."""
+    return a.gpu_layers + 1 if a.gpu_layers > 0 else 0
+
+
 def server_command(
     server: Path,
     model_path: Path,
@@ -52,7 +61,7 @@ def server_command(
         "--model", str(model_path),
         "--alias", a.model_id,
         "--ctx-size", str(a.context),
-        "--n-gpu-layers", str(a.gpu_layers),
+        "--n-gpu-layers", str(engine_layers(a)),
         # Generation is memory-bound: one thread per physical core is the sweet spot.
         "--threads", str(threads),
         "--parallel", "1",  # one agent at a time; all of the context goes to it

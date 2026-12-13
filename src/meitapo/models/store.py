@@ -89,7 +89,31 @@ class ModelStore:
     def list(self) -> list[InstalledModel]:
         if not self.registry_path.exists():
             return []
-        return _Registry.model_validate_json(self.registry_path.read_text()).models
+        models = _Registry.model_validate_json(self.registry_path.read_text()).models
+        return self._place(models) if any(_unplaced(m) for m in models) else models
+
+    def _place(self, models: builtins.list[InstalledModel]) -> builtins.list[InstalledModel]:
+        """An install from before the embedding and output matrix were read from its header
+        gets them once, from its file (0 where the file does not tell: not read again)."""
+        with _REGISTRY:
+            placed = []
+            for model in models:
+                if _unplaced(model):
+                    try:
+                        read = _spec_from_files(model.files, model.id, model.quant, model.spec.roles)
+                        embedding, output = read.embedding_size_gb, read.output_size_gb
+                    except (OSError, GgufError, ValueError):
+                        embedding, output = {}, {}
+                    if model.quant not in embedding:
+                        embedding, output = {model.quant: 0.0}, {}  # not told: not read again
+                    sizes = {"embedding_size_gb": embedding, "output_size_gb": output}
+                    model = model.model_copy(update={"spec": model.spec.model_copy(update=sizes)})
+                placed.append(model)
+            try:
+                self._save(placed)
+            except OSError:
+                pass  # read-only: placed again next time
+            return placed
 
     def find(self, model_id: str, quant: str | None = None) -> InstalledModel | None:
         for model in self.list():
@@ -341,6 +365,10 @@ def _split_parts(first: Path) -> tuple[Path, ...]:
     if missing:
         raise FileNotFoundError(f"missing parts of a split model: {missing}")
     return parts
+
+
+def _unplaced(model: InstalledModel) -> bool:
+    return model.quant not in model.spec.embedding_size_gb and all(f.is_file() for f in model.files)
 
 
 def _catalog_entry(catalog: Catalog, repo: str) -> ModelSpec | None:
