@@ -26,6 +26,9 @@ Bugs are not chased one report at a time.
 2. **Scenarios** (`src/meitapo/eval/scenarios/<id>/`): `scenario.toml` (the request,
    what is expected, an outside check, files it must not touch), `project/` (the
    starting files), `fixed/` (a reference solution the check must accept).
+   `py-orderdesk` is the long one: 1,600 lines (~20K tokens) where the failing report
+   is two modules away from both causes, so the work outgrows a 16K context; compare
+   context sizes with `meitapo eval --only py-orderdesk --context N`.
 3. **`meitapo eval`** runs the scenarios with the real model, unattended, in bounded
    sittings (`--minutes`, lowest CPU priority). A round continues across sittings, so a
    laptop that is only on in the daytime can finish it. Results and transcripts go to

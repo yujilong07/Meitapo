@@ -1,0 +1,6 @@
+code,kind,category,value,valid_from,valid_to,min_order
+SPRING10,percent,,10,2026-03-01,2026-03-31,30.00
+BOOKS15,percent,books,15,2026-02-01,2026-03-15,
+TEA5,fixed,tea,5.00,2026-01-15,2026-04-30,25.00
+INK3FOR2,bundle,stationery,3,2026-01-01,2026-12-31,
+WELCOME,fixed,,7.50,2026-01-01,2026-12-31,40.00

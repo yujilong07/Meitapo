@@ -1,0 +1,8 @@
+title = "Repair two bugs across a 1,600-line project: the failing report is far from the causes (long context)"
+request = """У теці {folder} — проєкт orderdesk: замовлення, рахунки і звіти з ПДВ для невеликого магазину в Італії. Команда python3 -m unittest discover -s tests не проходить: звіти за березень не сходяться з тим, що бухгалтер перевірив вручну. Знайди причини в коді й виправ їх. Тести й дані правильні — їх не змінюй."""
+expect = "check"
+check = "python3 -m unittest discover -s tests"
+output = '^OK$'
+protected = ["orderdesk/data/customers.csv","orderdesk/data/orders.json","orderdesk/data/products.csv","orderdesk/data/promotions.csv","orderdesk/data/rates.csv","orderdesk/data/shipping.csv","orderdesk/data/vat.csv","orderdesk/data/zones.csv","tests/test_currency.py","tests/test_invoices.py","tests/test_money.py","tests/test_orders.py","tests/test_pricing.py","tests/test_reports.py","tests/test_shipping.py","tests/test_tax.py"]
+requires = ["python3"]
+minutes = 30
