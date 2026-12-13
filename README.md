@@ -128,3 +128,6 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    of the app, as Claude shows artifacts); then other tools as plugins of one shape (what
    a tool shows, what it may do, which approvals it needs). The preview is untrusted
    code: its own native window and local address, never the app's page, token or API
+   (the owner's choice, 2026-12-13: a separate window, not a panel; the project runs in
+   its own folder after the user approves its start command, the copy stays for the
+   app's own checks).
