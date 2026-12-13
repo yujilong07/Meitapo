@@ -119,3 +119,8 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
 7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine;
    ✅ tasks on a board, ✅ projects with features (then GitHub and Jira)
 8. Images (understanding and generation) and offline voice
+9. Tools inside the app, so the user never has to leave it: first a preview of what
+   the model built (a site or a web service, started for the user and shown in a window
+   of the app, as Claude shows artifacts); then other tools as plugins of one shape (what
+   a tool shows, what it may do, which approvals it needs). The preview is untrusted
+   code: its own native window and local address, never the app's page, token or API
