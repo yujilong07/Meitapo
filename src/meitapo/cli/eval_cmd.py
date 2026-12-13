@@ -44,8 +44,8 @@ def register(commands: argparse._SubParsersAction) -> None:
     add_speed_argument(run)
     run.add_argument(
         "--context", type=int,
-        help="the context the work gets (the plan's agent context, default 32768), with --model; "
-        "its rounds are kept apart",
+        help="the longest context the work gets, taken when it costs little speed (default: the plan's), "
+        "with --model; its rounds are kept apart",
     )  # fmt: skip
     run.add_argument("--only", help="comma-separated scenario ids")
     run.add_argument("--new-round", action="store_true", help="start over: run every scenario again")

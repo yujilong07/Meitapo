@@ -15,9 +15,10 @@ Decisions, in order:
    otherwise the main model judges risky actions, or only rules do.
 4. Reviewer: a model of another family loaded alongside, if one fits and is
    strong enough; otherwise the main model with a fresh context.
-5. Past `agent_context`, only GPU memory left after the helpers grows the context, up
-   to the maximum. RAM is shared with the user's other programs, so leftover RAM never
-   pays for a longer context.
+5. Past `agent_context`, memory left after the helpers grows the context, up to the
+   model's own maximum (its file's header) or the user's limit, when that costs no
+   speed: no layer leaves the GPU, and generating with the whole context in use keeps
+   half the speed. RAM only within the share set aside for models.
 """
 
 from __future__ import annotations
@@ -87,8 +88,11 @@ SPEED_COMFORT_MULTIPLIER = 3.0
 AGENT_CONTEXT_COST = 0.85
 # A download is recommended over an installed model only when it is this much stronger.
 DOWNLOAD_GAIN = 1.25
-# Past the agent context, leftover GPU memory grows it only at this speed or better.
-FREE_GROWTH_COST = 0.95
+# Past the agent context, the context grows only while generating with all of it in use
+# keeps this share of the speed at the working context, or a comfortable speed (the
+# history fills it before it is shortened). A trade-off, not a size: each machine's
+# bandwidths and each model's cache layout decide how long that is.
+FULL_CONTEXT_SPEED = 0.5
 
 GUARD_CONTEXT = 4_096
 GUARD_WORKING_CONTEXT = 1_024  # the guard reads one proposed action, not the whole task
@@ -118,7 +122,8 @@ class Preferences(_Frozen):
     # At 16K a whole-project spec (DeskFlow) left ~5K for the work and the history had to
     # be shortened every few steps. Taken when it costs at most AGENT_CONTEXT_COST of speed.
     agent_context: int = 32_768
-    max_context: int = 65_536
+    # The longest context the main model gets; None: the model's own maximum (its header).
+    max_context: int | None = None
     ram_reserve_bytes: int | None = None  # RAM kept for everything else; None: `ram_reserve`
     gpu_reserve_bytes: int = 512 * MiB  # per GPU, for the desktop and driver
     # The part of the machine models may use, in percent (one of SHARES): of RAM, of each
@@ -255,8 +260,10 @@ def assign(
     prefs: Preferences | None = None,
     calibration: Calibration | None = None,
 ) -> Assignment:
-    """Settings for running one chosen model alone: the fastest placement and
-    the longest context (up to the maximum) that fit in free memory."""
+    """Settings for running one chosen model alone: its best placement at the preferred
+    context, which then grows as the plan's main model does (`_grow_context`). Starting
+    from the longest context instead let one that moved layers to the CPU win a tie
+    whenever both speeds were past the comfortable one."""
     prefs = prefs or Preferences()
     model = catalog.get(model_id)
     if quant not in model.quants:
@@ -265,7 +272,7 @@ def assign(
     options = _candidates(
         [model.model_copy(update={"quants": (quant,)})],
         budget,
-        top_context=prefs.max_context,
+        top_context=_limit(prefs.preferred_context, prefs),
         min_context=min(prefs.min_context, 2_048),
         preferred_context=prefs.preferred_context,
         speed_target=SPEED_TARGET_TPS[prefs.speed],
@@ -561,9 +568,18 @@ class _Candidate:
     score: float
 
 
-def _context_ladder(model: ModelSpec, top: int, floor: int) -> list[int]:
-    """Context sizes to try, largest first: top, top/2, ... down to floor."""
-    context = min(top, model.context_max)
+def _limit(top: int | None, prefs: Preferences) -> int | None:
+    """The longest context to try: `top` (None: the model's maximum), never past the
+    user's limit (`prefs.max_context`)."""
+    if prefs.max_context is None:
+        return top
+    return prefs.max_context if top is None else min(top, prefs.max_context)
+
+
+def _context_ladder(model: ModelSpec, top: int | None, floor: int) -> list[int]:
+    """Context sizes to try, largest first: top (None: the model's maximum), top/2, ...
+    down to floor."""
+    context = model.context_max if top is None else min(top, model.context_max)
     sizes = []
     while context >= floor:
         sizes.append(context)
@@ -585,7 +601,7 @@ def _candidates(
     models: list[ModelSpec],
     budget: _Budget,
     *,
-    top_context: int,
+    top_context: int | None,
     min_context: int,
     preferred_context: int,
     speed_target: float,
@@ -624,7 +640,7 @@ def _choose_main(
     options = _candidates(
         catalog.for_role("main"),
         budget,
-        top_context=prefs.preferred_context,
+        top_context=_limit(prefs.preferred_context, prefs),
         min_context=prefs.min_context,
         preferred_context=prefs.preferred_context,
         speed_target=target,
@@ -685,29 +701,51 @@ def _grow_context(
     - up to `agent_context`, what agent work needs, at up to AGENT_CONTEXT_COST of speed,
       within the memory set aside for models (`budget`: its RAM part is the fixed share,
       never the rest; decision 11);
-    - past it, only GPU memory left after the guard and reviewer, with no layer moved to
-      the CPU and FREE_GROWTH_COST of speed at worst. Never leftover RAM: the user's
-      programs share it, and filling it got the model killed when they grew (on unified
-      memory the GPU's memory is that same RAM).
+    - past it, up to the model's own maximum, as long as it costs no speed: memory left
+      in the budget after the guard and reviewer, with no layer leaving the GPU, and
+      generation with the whole context in use keeps FULL_CONTEXT_SPEED of the speed.
+      The chat's history fills the context before it is shortened, so a context that
+      slows every token when full is not free even when memory is (decision 64).
+    Either may take a smaller cache type (q8_0 for f16) to fit.
     `taken`: `budget` already holds `current` (the plan's), else it is all free.
-    `top`: the longest to try (default `prefs.max_context`)."""
+    `top`: the longest to try (None: the model's maximum), never past `prefs.max_context`."""
     trial = replace(budget)
     if taken:
         trial.release(current)
-    for context in _context_ladder(model, top or prefs.max_context, current.context * 2):
-        bigger = _fit(model, current.quant, context, current.kv_cache_type, trial)
-        if bigger is None:
-            continue
-        needed = context <= prefs.agent_context and bigger.est_decode_tps >= current.est_decode_tps * AGENT_CONTEXT_COST
-        free = not budget.unified and bigger.cpu_bytes <= current.cpu_bytes and (
-            bigger.est_decode_tps >= current.est_decode_tps * FREE_GROWTH_COST
-        )
-        if needed or free:
-            if taken:
-                budget.release(current)
-                budget.take(bigger)
-            return bigger
+    # A smaller cache type halves the cache for 1% by the score (KV_QUALITY): Qwen3.5 9B
+    # on an 8 GB card holds 64K with q8_0 where f16 stopped at 32K.
+    kv_types = sorted(KV_TYPES, key=lambda t: (t != current.kv_cache_type, -KV_QUALITY[t]))
+    for context in _context_ladder(model, _limit(top, prefs), current.context * 2):
+        for kv_type in kv_types:
+            bigger = _fit(model, current.quant, context, kv_type, trial)
+            if bigger is None:
+                continue
+            needed = context <= prefs.agent_context and (
+                bigger.est_decode_tps >= current.est_decode_tps * AGENT_CONTEXT_COST
+            )
+            if needed or (_same_place(bigger, current) and _usable_when_full(model, bigger, trial, prefs)):
+                if taken:
+                    budget.release(current)
+                    budget.take(bigger)
+                return bigger
     return current
+
+
+def _same_place(bigger: Assignment, current: Assignment) -> bool:
+    """Whether a longer context keeps every layer (and expert) where it was."""
+    return (bigger.placement, bigger.gpu_layers, bigger.cpu_expert_layers) == (
+        current.placement, current.gpu_layers, current.cpu_expert_layers
+    )  # fmt: skip
+
+
+def _usable_when_full(model: ModelSpec, a: Assignment, budget: _Budget, prefs: Preferences) -> bool:
+    """Whether generating with all of `a`'s context in use keeps FULL_CONTEXT_SPEED of
+    its speed at the working context, or a comfortable speed anyway (a fast model loses
+    much of its speed and is still quick): each token reads the cache of every token
+    before it, slowly where attention is slow (a CPU) and for models that cache every layer."""
+    full = _fit(model, a.quant, a.context, a.kv_cache_type, budget, working_context=a.context)
+    comfort = SPEED_TARGET_TPS[prefs.speed] * SPEED_COMFORT_MULTIPLIER
+    return full is not None and full.est_decode_tps >= min(a.est_decode_tps * FULL_CONTEXT_SPEED, comfort)
 
 
 def _plan_guard(

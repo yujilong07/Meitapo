@@ -66,6 +66,10 @@ models, llama.cpp builds, chats, settings, logs and speed calibration.
    different model family — each only if memory and speed allow. Otherwise
    the guard falls back to the main model or to rules, and the reviewer to the
    main model with a fresh context.
+7. **Size the context** from the model and the machine, not a fixed number: what
+   agent work needs (32K) when it costs at most 15% of speed, then up to the
+   model's own maximum (its header) while that costs no speed: no layer leaves the
+   GPU, and generating with the whole context in use keeps half the speed.
 
 The planner is a pure function, so it is tested against fixture profiles of
 hardware we do not own (`tests/fixtures/profiles/`).

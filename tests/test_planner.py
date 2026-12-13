@@ -58,7 +58,7 @@ def test_plan_invariants(name: str, catalog: Catalog):
         else:
             assert a.gpu_layers == 0 and a.gpu_bytes == 0 and a.backend is None
 
-    assert prefs.min_context <= result.main.context <= prefs.max_context
+    assert prefs.min_context <= result.main.context <= catalog.get(result.main.model_id).context_max
     assert (result.guard is not None) == (result.guard_mode is GuardMode.DEDICATED)
     assert (result.reviewer is not None) == (result.reviewer_mode is ReviewerMode.CROSS_MODEL)
     if result.reviewer is not None:
@@ -161,18 +161,65 @@ def test_guard_is_never_a_second_copy_of_the_main_model(catalog: Catalog):
             assert result.guard.model_id != result.main.model_id, name
 
 
-def test_spare_ram_never_grows_the_context(catalog: Catalog):
+def _dense(id: str, *, swa_layers: int = 0) -> ModelSpec:
+    """An 8B model with a 256K header; `swa_layers` of its 36 layers keep a 1K window."""
+    return ModelSpec(
+        id=id, name=id, family="test", params_b=8.0, layers=36, kv_heads=8, head_dim=128, context_max=262_144,
+        quants=("Q4_K_M",), swa_layers=swa_layers, swa_window=1024 if swa_layers else None, roles=("main",),
+    )  # fmt: skip
+
+
+BIG_CPU_BOX = HardwareProfile(
+    os="linux",
+    cpu=CpuInfo(name="test", arch="x86_64", physical_cores=16, logical_cores=32),
+    memory=MemoryInfo(total_bytes=256 * GiB, available_bytes=240 * GiB),
+)
+
+
+def test_a_context_past_the_agents_must_stay_usable_when_full():
+    # Each token reads the cache of the whole context, so a context the history fills
+    # can slow every token many times over. Room in memory is not enough: past what agent
+    # work needs, the context grows only while generating with all of it in use keeps
+    # half the speed (or a comfortable one). The model's cache layout and the machine's
+    # bandwidths decide how far that is, not a number of tokens.
+    every_layer, windowed = _dense("every-layer"), _dense("windowed", swa_layers=34)
+    catalog = Catalog([every_layer, windowed])
+    # A CPU reads the cache slowly: a model that caches every layer stays at the agent context.
+    assert assign(BIG_CPU_BOX, catalog, "every-layer", "Q4_K_M").context == Preferences().agent_context
+    # One that keeps a window on most layers reads little more when full: it gets far more.
+    assert assign(BIG_CPU_BOX, catalog, "windowed", "Q4_K_M").context > 2 * Preferences().agent_context
+
+
+def test_a_longer_context_may_take_a_smaller_cache_type(catalog: Catalog):
+    # Seen: Qwen3.5 9B on an 8 GB laptop GPU kept 32K with an f16 cache, chosen at 16K,
+    # where 64K with q8_0 (1% by the score, half the memory) fits whole on the GPU.
+    laptop = load_profile("laptop_rtx4060_intel_16gb")
+    laptop = laptop.model_copy(update={"gpus": tuple(
+        g.model_copy(update={"vram_free_bytes": g.vram_bytes}) for g in laptop.gpus
+    )})  # fmt: skip
+    a = assign(laptop, catalog, "qwen3.5-9b", "Q4_K_M")
+    assert (a.placement, a.context, a.kv_cache_type) == (Placement.GPU, 65_536, "q8_0")
+
+
+def test_ram_pays_for_a_longer_context_only_within_the_models_share(catalog: Catalog):
     # Seen: a context grown into all free RAM got the model killed when the browser grew.
-    # The context agent work needs is paid for within the share set aside for models;
-    # leftover RAM never pays for more.
-    big_cpu_box = HardwareProfile(
-        os="linux",
-        cpu=CpuInfo(name="test", arch="x86_64", physical_cores=16, logical_cores=32),
-        memory=MemoryInfo(total_bytes=256 * GiB, available_bytes=240 * GiB),
-    )
-    assert plan(big_cpu_box, catalog).main.context == Preferences().agent_context
-    mac = plan(load_profile("macbook_m3_max_64gb"), catalog)  # unified: the GPU's memory is RAM
-    assert mac.main.context == Preferences().agent_context
+    # Unified memory (the GPU's memory is RAM) grows the context within the share set
+    # aside for models, never into the reserve.
+    mac = load_profile("macbook_m3_max_64gb")
+    result = plan(mac, catalog, Preferences(speed=SpeedPreference.FAST))
+    assert result.main.context > Preferences().agent_context
+    loaded = sum(a.gpu_bytes + a.cpu_bytes for a in _loaded(result))
+    assert loaded <= result.ram_budget_bytes
+
+
+def test_a_chosen_model_keeps_its_speed_over_a_longer_context(catalog: Catalog):
+    # Seen: assign() tried every context up to the maximum and broke the tie between two
+    # comfortable speeds by context: gpt-oss 20B on a 12 GB card took 64K with more
+    # experts in RAM (~27 tok/s) over 32K at ~35 tok/s.
+    desktop = load_profile("desktop_rtx3060_32gb")
+    chosen = assign(desktop, catalog, "gpt-oss-20b", "MXFP4")
+    short = assign(desktop, catalog, "gpt-oss-20b", "MXFP4", Preferences(max_context=Preferences().preferred_context))
+    assert chosen.est_decode_tps >= short.est_decode_tps * AGENT_CONTEXT_COST
 
 
 def test_a_moe_model_keeps_only_experts_on_the_cpu(catalog: Catalog):
@@ -197,11 +244,13 @@ def test_a_moe_model_that_fits_stays_whole_on_the_gpu(catalog: Catalog):
     assert a.placement is Placement.GPU and a.cpu_expert_layers == 0
 
 
-def test_spare_gpu_memory_grows_the_context(catalog: Catalog):
+def test_spare_gpu_memory_grows_the_context_to_the_models_maximum(catalog: Catalog):
     small = Catalog([catalog.get("gpt-oss-20b")])  # it takes up to 128K
     result = plan(load_profile("workstation_rtx4090_64gb"), small)
     assert result.main.placement == Placement.GPU
-    assert result.main.context == Preferences().max_context
+    assert result.main.context == small.get("gpt-oss-20b").context_max == 131_072
+    limited = plan(load_profile("workstation_rtx4090_64gb"), small, Preferences(max_context=65_536))
+    assert limited.main.context == 65_536  # the user's limit holds
     assert result.main.cpu_bytes == plan(
         load_profile("workstation_rtx4090_64gb"), small, Preferences(max_context=Preferences().preferred_context)
     ).main.cpu_bytes  # the longer context costs no RAM

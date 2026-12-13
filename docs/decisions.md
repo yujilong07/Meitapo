@@ -1379,3 +1379,42 @@ Meitapo, not for one in daily use, and only the user knows which it is.
     (a sentence said three times is a loop there).
 - Rejected: a larger window or more repeats for code (boilerplate grows with the file;
   any fixed number is wrong for some test file).
+
+## 64. The context comes from the model and the machine, not a fixed maximum (2026-12-13)
+- The plan stopped at 64K (`max_context`), a number written down with no measurement
+  behind it, while the models' headers allow 128-256K. On a 24 GB card Gemma 4 12B and
+  Qwen3.5 9B fit 256K whole on the GPU; the cap gave that away for nothing.
+- Memory is not the only cost. Each token reads the cache of every token before it, and
+  the chat's history fills the context before it is shortened (at 70%). Qwen3.5 9B with
+  a full 256K would generate ~4x slower (estimated); on a CPU, attention is slow enough
+  that an 8B model caching every layer halves its speed at 16K.
+- So past what agent work needs (`agent_context`, decision 33), the context grows up to
+  the model's own maximum while it costs no speed:
+  - no layer or expert leaves the GPU (the speed at the working context is unchanged);
+  - generating with the whole context in use keeps half the speed at the working context
+    (`FULL_CONTEXT_SPEED`), or a comfortable speed anyway (a fast model that loses much
+    of its speed is still quick: gpt-oss 20B on an RTX 4090 keeps ~36 of 163 tok/s
+    with 128K in use);
+  - memory from the budget only: a GPU's free memory, and RAM within the share set
+    aside for models. Decision 11 kept leftover RAM (and unified memory) out entirely;
+    the reserve it added keeps the user's programs safe, and a CPU's slow attention now
+    stops the growth where it would hurt. A Mac's unified memory grows the context.
+  How far that is follows from the model's cache layout (sliding windows, layers that
+  keep no cache) and the machine's measured bandwidths, not from a size.
+- `Preferences.max_context` is now the user's limit (None: the model's). `meitapo eval
+  --context N` sets it, so a round measures exactly that context.
+- A chosen model (`assign`) starts from the preferred context and grows like the plan's
+  main model. It used to try every context up to the maximum and break a tie between two
+  comfortable speeds by context: gpt-oss 20B on a 12 GB card took 64K with more experts
+  in RAM (~27 tok/s) over 32K (~35 tok/s).
+- Growing may switch the cache to q8_0 (1% by the score, half the memory). Before, the
+  type chosen at 16K stayed: Qwen3.5 9B on the owner's 8 GB laptop kept 32K with f16
+  where 64K with q8_0 fits whole on the GPU; it now gets 64K. Gemma 4 12B there stays at
+  32K: 64K would move one more layer to the CPU.
+- Fixture plans that changed (27 plans, 5 chosen models on 9 machines): each gained
+  context at the same estimated speed: Gemma 4 31B on an RTX 4090 and on the M3 Max
+  (unified) 32K -> 64K, small models on CPU laptops 16K -> 32K, chosen models on 24 GB
+  cards up to their 128-256K.
+- Rejected: a larger fixed maximum (wrong for the next model or machine); bounding the
+  context by the time to read it again (prompt speed is not measured on GPUs until the
+  first run, and splits read prompts on the GPU, which the estimate does not know).
