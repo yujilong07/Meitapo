@@ -17,6 +17,7 @@ thread; every state change is published to the UI as a "runtime" event.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -38,7 +39,6 @@ from meitapo.download import ProgressFn
 from meitapo.engines.bench import Speeds, bench_result, measure
 from meitapo.engines.devices import confirmed_profile, device_args, missing_libraries
 from meitapo.engines.llamacpp import (
-    EngineError,
     EngineInstall,
     Variant,
     cuda_trial_size,
@@ -83,6 +83,8 @@ from meitapo.planner import (
 from meitapo.planner.measuring import cpu_alternative, pool_measured, pools, should_measure, worth_checking_cpu
 from meitapo.planner.planner import free_for_models, raised_reserve
 from meitapo.settings import ModelRef, load_settings, update_settings
+
+log = logging.getLogger(__name__)
 
 WATCH_INTERVAL = 2.0
 MAIN_SLOT = "main.bin"  # the main model's prompt cache while it makes way for the reviewer
@@ -274,6 +276,8 @@ class ModelRuntime:
         self._launcher: _Launcher | None = None  # how the running main model was started
         self._reviewer: Reviewer | None = None
         self._cache_saved = False  # the main model's prompt cache waits on disk (a review)
+        self._reviewing: Reviewer | None = None  # its session is open: a review runs
+        self._sleeps_watched = False
 
     # -- public -----------------------------------------------------------------
 
@@ -285,6 +289,9 @@ class ModelRuntime:
     def start(self) -> None:
         """Detect, plan, and launch the model if everything is installed."""
         self._spawn(self._prepare)
+        if not self._sleeps_watched:
+            self._sleeps_watched = True
+            threading.Thread(target=self._watch_sleep, name="meitapo-sleep", daemon=True).start()
 
     @contextmanager
     def idle(self) -> Iterator[None]:
@@ -318,9 +325,11 @@ class ModelRuntime:
             yield None
             return
         try:
+            self._reviewing = reviewer
             with reviewer.session() as helper:
                 yield helper
         finally:
+            self._reviewing = None
             self._busy.release()
 
     def choose(self, model_id: str, quant: str) -> None:
@@ -604,49 +613,55 @@ class ModelRuntime:
 
     def _watch(self, server: LlamaServer) -> None:
         """Report a crash of the model process. Killed because memory ran out, it is
-        said so, and this machine keeps more RAM free from then on. After the computer
-        slept, a model on a GPU is started again (decision 70)."""
-        sleep = self.deps.sleep_watch()
-        slept = False
+        said so, and this machine keeps more RAM free from then on."""
         while self._server is server:
             if not server.running:
                 if self._server is server:
                     self._server = None
                     self._report_stopped(server)
                 return
-            slept = slept or sleep.slept() >= SLEPT
-            if slept and self._wake(server):
-                slept = False
             time.sleep(WATCH_INTERVAL)
 
-    def _wake(self, server: LlamaServer) -> bool:
-        """The computer slept: a model in a GPU's memory may hang at its next step, its
-        /health still fine (engines/sleep.py), so it is started again, on the same port.
-        The chats hear it first ("model_restart"): a task that talks to the model goes on
-        after it. False: a worker runs now (it starts or measures a model); next tick."""
-        launch = self._launcher
-        if launch is None or launch.running is None or not lost_in_sleep(launch.running):
-            return True
-        if not self._busy.acquire(blocking=False):
-            return False
-        try:
-            if self._server is not server:
-                return True  # replaced or stopped meanwhile
-            self.bus.publish("model_restart", why="slept")
-            self._set(phase=Phase.LOADING, step="Starting the model again: the computer slept")
-            try:
-                server.restart()
-            except EngineError as exc:
-                self._server = None
-                self._set(
-                    phase=Phase.ERROR, model=None,
-                    error=f"The model did not start again after the computer slept: {exc}",
-                )  # fmt: skip
-                return True
-            self._set(phase=Phase.READY, step="Ready")
-            return True
-        finally:
-            self._busy.release()
+    def _watch_sleep(self) -> None:
+        """After the computer slept, a model in a GPU's memory may hang at its next step,
+        its /health still fine (engines/sleep.py): it is started again (decision 70)."""
+        watch = self.deps.sleep_watch()
+        while self.state.phase is not Phase.STOPPED:
+            time.sleep(WATCH_INTERVAL)
+            if watch.slept() >= SLEPT:
+                try:
+                    self._woke()
+                except Exception:  # the watch goes on; the next sleep is handled again
+                    log.exception("starting the model again after a sleep failed")
+
+    def _woke(self) -> None:
+        """The chats hear it first ("model_restart"): the task that talks to a model stops,
+        a review with it (its reviewer stops, and the main model runs again if it made
+        way), and goes on once the model is ready. Then the main model starts again on the
+        same port, so an address a long check holds stays good; not when it was started
+        after the sleep (by the review's end) or replaced meanwhile."""
+        launch, main, reviewing = self._launcher, self._server, self._reviewing
+        main_on_gpu = launch is not None and launch.running is not None and lost_in_sleep(launch.running)
+        review_on_gpu = reviewing is not None and lost_in_sleep(reviewing.choice.assignment)
+        if not ((main is not None and main_on_gpu) or (reviewing is not None and (main_on_gpu or review_on_gpu))):
+            return  # nothing a sleep could lose
+        self.bus.publish("model_restart", why="slept")
+        with self._busy:  # a worker or a review ends first
+            if main is not None and main_on_gpu and self._server is main:
+                self._set(phase=Phase.LOADING, step="Starting the model again: the computer slept")
+                self._server = None  # an intended stop: its watcher ends quietly
+                try:
+                    main.restart()
+                except Exception as exc:  # any failure is said: never "loading" for good
+                    self._set(
+                        phase=Phase.ERROR, model=None,
+                        error=f"The model did not start again after the computer slept: {exc}",
+                    )  # fmt: skip
+                    return
+                self._server = main
+                threading.Thread(target=self._watch, args=(main,), name="meitapo-watch", daemon=True).start()
+            if self._server is not None:
+                self._set(phase=Phase.READY, step="Ready")
 
     def _report_stopped(self, server: LlamaServer) -> None:
         if killed_for_memory(server.exit_code):

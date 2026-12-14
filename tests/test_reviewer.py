@@ -122,8 +122,10 @@ def test_a_reviewer_that_does_not_start_gives_the_main_model_back(tmp_path: Path
 # -- in the app ---------------------------------------------------------------------------
 
 
-def _with_stronger(tmp_path: Path) -> tuple[ModelRuntime, list[FakeServer]]:
+def _with_stronger(tmp_path: Path, profile: str = "") -> tuple[ModelRuntime, list[FakeServer]]:
     deps, servers = _deps(tmp_path)
+    if profile:
+        deps.detect = lambda: load_profile(profile)
     bigger = tmp_path / "Bigger-Q4_K_M.gguf"
     bigger.write_bytes(dense_model(layers=24))
     deps.store.import_file(bigger)  # "bigger": main and reviewer, six times the layers of "tiny"
@@ -165,6 +167,53 @@ def test_a_review_in_its_place_stops_the_main_model_and_starts_it_again(
 
     assert servers[-1].running and unported(servers[-1].command) == unported(main.command)  # the same model again
     assert runtime.state.error is None  # an intended stop, not a crash
+    runtime.stop()
+
+
+def test_a_sleep_during_a_review_ends_it_first_and_the_main_model_runs_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The lid closed while a stronger model reviewed in the main one's place, both on the
+    GPU: the chats hear it and stop the review; the runtime waits for its session to
+    close (the reviewer stops, the main model starts again), then says it is ready. The
+    main model, started after the sleep, is not started a second time."""
+    import threading
+
+    real = runtime_module.choose_reviewer
+    monkeypatch.setattr(
+        runtime_module, "choose_reviewer",
+        lambda *a, **k: (c := real(*a, **k)) and c.model_copy(update={"alongside": False}),
+    )  # fmt: skip
+    runtime, servers = _with_stronger(tmp_path, "laptop_rtx4060_intel_16gb")
+    assert runtime.state.model.gpu_layers > 0
+    bus = runtime.bus
+    opened, leave = threading.Event(), threading.Event()
+
+    def review() -> None:
+        with runtime.review_session() as helper:
+            assert helper is not None
+            opened.set()
+            leave.wait(5)  # the review's request, hung; the chat's stop ends it
+
+    reviewing = threading.Thread(target=review)
+    reviewing.start()
+    assert opened.wait(5)
+    reviewer = servers[-1]
+    before = len(bus.events)
+    woke = threading.Thread(target=runtime._woke)
+    woke.start()
+    deadline = time.monotonic() + 3
+    while not any(e["type"] == "model_restart" for e in bus.events[before:]) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert woke.is_alive()  # it waits for the review to end
+    leave.set()  # the chat stopped the task: the session closes
+    reviewing.join(5)
+    woke.join(5)
+    assert not woke.is_alive() and not reviewer.running
+    main = servers[-1]
+    assert main is not reviewer and main.running and main.restarts == 0  # started once, after the sleep
+    assert runtime.state.phase is Phase.READY and runtime.base_url == main.base_url
+    assert [e["state"]["phase"] for e in bus.events[before:] if e["type"] == "runtime"][-1:] == ["ready"]
     runtime.stop()
 
 

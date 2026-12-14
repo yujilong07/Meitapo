@@ -266,12 +266,18 @@ class LlamaServer:
             self._process.wait(timeout)
         except subprocess.TimeoutExpired:
             self._process.kill()
-            self._process.wait()
+            try:
+                self._process.wait(timeout)
+            except subprocess.TimeoutExpired:
+                pass  # stuck in the kernel (a GPU driver call): it ends when that call does
 
     def restart(self, timeout: float = 600.0) -> None:
         """Stop it (killed if it does not end) and start it again with the same command and
-        port: a request sent to `base_url` later reaches the new process."""
+        port: a request sent to `base_url` later reaches the new process. EngineError when
+        the old one cannot be ended (it still holds the port and the GPU's memory)."""
         self.stop()
+        if self.running:
+            raise EngineError("the model's old process did not end, even when killed (stuck in the GPU driver)")
         self.start(timeout)
 
     def log_tail(self, lines: int = LOG_TAIL_LINES) -> str:

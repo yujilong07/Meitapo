@@ -1559,36 +1559,45 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   its first token), so the request would never end; the user's stop ends the task, and
   the next request hangs again. The eval did not reach its time limit either: the loop's
   clock stops in sleep.
-- `engines/sleep.py` tells a sleep by two clocks: one that runs in sleep (Linux
-  `CLOCK_BOOTTIME`, the wall clock elsewhere; Windows: `QueryUnbiasedInterruptTime` for
-  the other) and one that stops. The runtime's watcher looks every 2 s; after a sleep of
-  5 s or more, a model with layers in a GPU's own memory is stopped (killed if it does
-  not end) and started again on the same port, so an address a long check holds stays
-  good. A model in RAM, or on Metal (Apple's GPUs use the same RAM), goes on as it was.
-  `/health` cannot tell a hung server, and a probe request would wait behind the hung
-  one: the restart is the test.
-- The chats hear it first (`model_restart`): the task that talks to the model or runs a
+- `engines/sleep.py` tells a sleep by two system clocks, one that runs in sleep and one
+  that stops (Linux `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC`; Windows `GetTickCount64` and
+  `QueryUnbiasedInterruptTime`; macOS `CLOCK_MONOTONIC` and `CLOCK_UPTIME_RAW`), so a
+  clock set forward is no sleep. A thread of the runtime looks every 2 s, whatever runs;
+  after a sleep of 5 s or more, a model with layers in a GPU's own memory is stopped and
+  started again on the same port, so an address a long check holds stays good. A model
+  in RAM, or on Metal (Apple's GPUs use the same RAM), goes on as it was. `/health`
+  cannot tell a hung server, and a probe request would wait behind the hung one: the
+  restart is the test. Any failure to start again ends in an error the user sees; a
+  process stuck in the driver even when killed is said so, never waited for.
+- The chats hear it first (`model_restart`): the task that talks to a model or runs a
   command stops and goes back in the queue, and nothing starts until the model is ready;
-  then it goes on after a note, the same way a stopped task is resumed. A task that waits
-  for the user keeps waiting: the user may have walked away from a question, and the
-  answer goes on to the model started again (an answer within the seconds of the restart
-  fails its request, and the task goes on after the restart too). The user's stop is
-  final, whatever stopped the task before.
+  then it goes on after a note, the same way a stopped task is resumed. A review in
+  progress ends with it: its reviewer stops, the main model runs again if it made way,
+  and only then does the runtime go on (it holds the same lock as the review); a main
+  model started after the sleep is not started twice. A task that waits for the user is
+  not stopped: the user may have walked away from a question, and the answer goes on
+  once the model is back (a step taken during the restart would find no model, and a
+  check would be skipped as if there were nothing to check). The user's stop is final,
+  whatever stopped the task before.
+- A review session stopped while it opens is closed once open, by the user's stop as by
+  the sleep: left open, its reviewer kept the GPU and the main model never ran again
+  (a defect from before, found by the review of this change).
 - Calls the restart cut short say so: the model reads "the computer slept: the task was
   stopped here", never "the user stopped the task", and the card says
-  "stopped: the computer slept".
+  "stopped: the computer slept". An MCP server is told "the task was stopped", true of
+  both.
 - The note to the model says what happened to the work and what to do next, not why.
   The first note explained the sleep and the GPU; Qwen3 1.7B, asked for a story, wrote
   about resuming training after sleep. With the short note it went on with the story
   (2 of 2, and Qwen3.5 9B); the user reads why on the cards.
-- The eval does the same (`run_scenario(restart=...)`), and its time limit counts the
-  time awake.
+- The eval does the same (`run_scenario(restart=...)`): it waits for the cut task to end
+  (a review it ran gives the main server back) before it restarts that server, and its
+  time limit counts the time awake.
 - Checked through the real path, the sleep played by `SIGSTOP` on llama-server mid-answer
   plus a sleep reported by the watch: Qwen3 1.7B and Qwen3.5 9B on the GPU, restarted on
   the same address and the task answered, 12 to 38 s from the wake. A real sleep was not
-  part of the check (the machine is not put to sleep by an agent).
-- Not covered: a reviewer running beside the main model (its requests end at their
-  10-minute limit, and the review fails as a failed review does).
+  part of the check (the machine is not put to sleep by an agent), nor the Windows and
+  macOS clocks (no such machine here).
 - Rejected: a time limit on reading an answer (a weak CPU may need minutes before the
   first token; any limit is tuned on one machine), and watching the server's progress
   (`/slots`: a slow prompt and a hung server look alike for minutes).

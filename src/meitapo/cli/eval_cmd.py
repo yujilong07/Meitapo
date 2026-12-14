@@ -150,8 +150,8 @@ def run_eval(args: argparse.Namespace) -> int:
 
 
 def _wake(server: LlamaServer) -> None:
-    """After the computer slept: the main model server starts again, unless a review
-    has stopped it for now (it starts after the review)."""
+    """After the computer slept, once the task it cut short has ended (a review's end
+    starts the main model again): the main model server starts again."""
     if server.running:
         server.restart()
 

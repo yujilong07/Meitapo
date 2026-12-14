@@ -312,6 +312,7 @@ def _not_allowed(what: str) -> str:
 
 
 STOP_WAIT = 2.0  # seconds a stopped command gets to hand over its last output
+RESTART_POLL = 0.1  # seconds between looks at whether the model started again (decision 70)
 # A task goes on where it stopped (ChatService.resume): the note before its next step says
 # what happened, by what stopped it. Facts only: the calls above say what was done.
 RESUMED = {
@@ -809,8 +810,11 @@ class ChatService:
         bus.listen("model_restart", lambda event: self.model_restarting())
 
     def _on_runtime(self, event: dict) -> None:
-        if event.get("state", {}).get("phase") == "ready":
+        phase = event.get("state", {}).get("phase")
+        if phase == "ready":
             self.model_ready()
+        elif phase in ("error", "stopped"):
+            self._restarting = False  # it did not start again: what waits on it fails and says so
 
     # -- storage --------------------------------------------------------------
 
@@ -863,19 +867,24 @@ class ChatService:
 
     def model_restarting(self) -> None:
         """The model is being started again because the computer slept (decision 70): a
-        request to it may never end. The running task stops and goes on once the model is
-        ready, after a note (its card tells the user why). One that waits for the user
-        keeps waiting: its next request goes on, or, made too soon, ends it, and then it
-        goes on too. Nothing else starts meanwhile."""
+        request to it may never end. The running task stops (a review with it) and goes
+        on once the model is ready, after a note (its card tells the user why). One that
+        waits for the user keeps waiting, and its answer goes on once the model is back.
+        Nothing else starts meanwhile."""
         self._restarting = True
         task = self._running
-        if task is None:
+        running = self._tasks.get(task.chat_id) if task is not None else None
+        if task is None or task.stage == "waiting" or running is None or running.done():
             return
         self._slept.add(task.id)
-        running = self._tasks.get(task.chat_id)
-        if task.stage != "waiting" and running is not None and not running.done():
-            self._stopped_by[task.chat_id] = "slept"
-            running.cancel()
+        self._stopped_by[task.chat_id] = "slept"
+        running.cancel()
+
+    async def wait_cut(self) -> None:
+        """Until the task a restart cut short has ended (a review it ran has closed its
+        session); one that waits for the user may go on waiting."""
+        while self._running is not None and self._running.stage != "waiting":
+            await asyncio.sleep(RESTART_POLL)
 
     def _save(self, chat: Chat) -> None:
         if chat.id in self._deleted:
@@ -2196,7 +2205,7 @@ class ChatService:
         session = self._reviewer() if self._reviewer is not None else nullcontext(None)
         try:
             try:
-                helper = await asyncio.to_thread(session.__enter__)
+                helper = await _entered(session)
             except ReviewerError as exc:  # the main model runs again: it reviews instead
                 log.warning("the reviewer did not start: %s", exc)
                 helper, session, by = None, nullcontext(None), {"reviewer_failed": str(exc)[:200]}
@@ -2519,6 +2528,8 @@ class ChatService:
             before = self._stage(chat, "waiting")  # the queue waits too: see app/tasks.py
             try:
                 decision = await future
+                while self._restarting:  # answered while the model starts again: on once it is back
+                    await asyncio.sleep(RESTART_POLL)
             finally:
                 self._approvals.pop(call.id, None)
                 self._stage(chat, before)
@@ -3294,6 +3305,23 @@ class ChatService:
 
     def _publish_message(self, chat: Chat, message: Message) -> None:
         self.bus.publish("message", chat_id=chat.id, message=message.model_dump(mode="json"))
+
+
+async def _entered(session: AbstractContextManager[Helper | None]) -> Helper | None:
+    """Open a review session in a thread. A stop meanwhile (the user's, or the computer's
+    sleep) waits for it to open and closes it: left open, its reviewer would keep the GPU
+    and the main model, which made way for it, would never run again."""
+    entering = asyncio.ensure_future(asyncio.to_thread(session.__enter__))
+    try:
+        return await asyncio.shield(entering)
+    except asyncio.CancelledError:
+        try:
+            await entering
+        except Exception:
+            pass  # it did not open: nothing to close
+        else:
+            await asyncio.to_thread(session.__exit__, None, None, None)
+        raise
 
 
 def _outcome(chat: Chat, task: Task) -> str:

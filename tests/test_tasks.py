@@ -385,7 +385,7 @@ def test_only_the_last_request_of_a_chat_can_go_on(tmp_path: Path):
 def test_a_task_cut_short_by_the_computers_sleep_goes_on_once_the_model_is_back(tmp_path: Path):
     """2026-12-13, an RTX laptop: the lid closed while the model wrote, and after waking
     its server hung: the stream never ended. The task stops, nothing is sent while the
-    model starts again, and it goes on after a note that says why (decision 70)."""
+    model starts again, and it goes on after a note (decision 70)."""
     sent: list[list[tuple[str, str]]] = []
 
     async def scenario():
@@ -402,10 +402,7 @@ def test_a_task_cut_short_by_the_computers_sleep_goes_on_once_the_model_is_back(
         task = service.send(chat.id, "зроби")
         await asyncio.sleep(0.05)
         service.model_restarting()
-        for _ in range(100):
-            await asyncio.sleep(0.01)
-            if task.stage == "queued":
-                break
+        await asyncio.wait_for(service.wait_cut(), 2)  # what the eval waits for before it restarts
         await asyncio.sleep(0.05)
         held = (task.stage, len(sent))
         service.model_ready()
@@ -488,9 +485,10 @@ def test_a_task_that_waits_for_the_user_keeps_waiting_through_the_sleep(tmp_path
     assert [c for m in chat.messages for c in m.tool_calls][0].command.status == "done"
 
 
-def test_an_answer_given_while_the_model_starts_again_goes_on_after_it(tmp_path: Path):
-    """The user answers within the seconds the model takes to start again: the request
-    that follows finds no model, and the task goes on once it is back, never ends there."""
+def test_an_answer_given_while_the_model_starts_again_waits_for_it(tmp_path: Path):
+    """The user answers within the seconds the model takes to start again: the task goes
+    on once the model is back (a step in between would find no model, and a check would
+    be skipped as if there were nothing to check)."""
     home = tmp_path / "home"
     (home / ".local" / "share" / "meitapo").mkdir(parents=True)
     done = json.dumps({"waits": False, "goes_on": False, "options": []})
@@ -513,20 +511,93 @@ def test_an_answer_given_while_the_model_starts_again_goes_on_after_it(tmp_path:
         url[0] = None  # the runtime: loading
         for call_id in list(service._approvals):
             service.decide(chat.id, call_id, "approve")
-        for _ in range(200):
-            await asyncio.sleep(0.02)
-            if task.stage == "queued":
-                break
-        held = task.stage
+        await asyncio.sleep(0.2)
+        held = (task.stage, len(model.stepped), [c.status for m in chat.messages for c in m.tool_calls])
         url[0] = "http://model"
         service.model_ready()
         await asyncio.wait_for(service.wait(chat.id), 5)
         return chat, task, held
 
     chat, task, held = asyncio.run(scenario())
-    assert held == "queued"
-    assert (task.stage, task.outcome, task.resumes) == ("done", "answered", 1)
-    assert [m.detail for m in chat.messages if m.kind == "resumed"] == [{"why": "slept"}]
+    assert held == ("waiting", 1, ["awaiting"])  # nothing ran and nothing was asked meanwhile
+    assert (task.stage, task.outcome, task.resumes) == ("done", "answered", 0)
+    assert not any(m.kind == "resumed" for m in chat.messages)
+
+
+def test_a_task_that_waited_through_the_sleep_ends_as_it_ends(tmp_path: Path):
+    """It waited for the user and was never cut: an error long after the model is back is
+    its own, said as an error, never taken for the sleep's and resumed."""
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    done = json.dumps({"waits": False, "goes_on": False, "options": []})
+    model = Model([sse(call("run_command", {"command": "echo hi", "cwd": "~"}))], [done])
+    streams: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("stream"):
+            streams.append(1)
+            if len(streams) > 1:
+                return httpx.Response(500, text="the model server crashed")
+        return model(request)
+
+    policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    service = _service(tmp_path, handler, policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"))
+
+    async def scenario():
+        chat = service.create()
+        task = service.send(chat.id, "Запусти.")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if service._approvals:
+                break
+        service.model_restarting()
+        service.model_ready()
+        await asyncio.sleep(0.1)
+        for call_id in list(service._approvals):
+            service.decide(chat.id, call_id, "approve")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task
+
+    chat, task = asyncio.run(scenario())
+    assert (task.stage, task.outcome, task.resumes) == ("done", "error", 0)
+    assert not any(m.kind == "resumed" for m in chat.messages)
+
+
+def test_a_stop_while_a_review_session_opens_closes_it(tmp_path: Path):
+    """Stopped while the reviewer starts (by the user, or by the computer's sleep): the
+    session opens in its thread anyway, so it is closed once open. Left open, the reviewer
+    kept the GPU and the main model, which made way for it, never ran again."""
+    import threading
+    import time
+
+    from meitapo.app.chat import _entered
+
+    class Session:
+        def __init__(self) -> None:
+            self.opened = self.closed = False
+
+        def __enter__(self) -> None:
+            time.sleep(0.3)  # the reviewer loads
+            self.opened = True
+
+        def __exit__(self, *exc: object) -> None:
+            assert threading.current_thread() is not threading.main_thread()  # never blocks the loop
+            self.closed = True
+
+    session = Session()
+
+    async def scenario():
+        opening = asyncio.ensure_future(_entered(session))
+        await asyncio.sleep(0.05)
+        opening.cancel()
+        try:
+            await opening
+        except asyncio.CancelledError:
+            return True
+        return False
+
+    assert asyncio.run(scenario())
+    assert session.opened and session.closed
 
 
 def test_the_users_stop_after_the_sleep_is_final(tmp_path: Path):

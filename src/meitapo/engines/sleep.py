@@ -15,8 +15,8 @@ from collections.abc import Callable
 from meitapo.hardware.types import Backend
 from meitapo.planner import Assignment
 
-# Seconds of sleep that count. Linux and Windows measure sleep itself; elsewhere a clock
-# set forward would count too (a model started again, no harm), and those are rare.
+# Seconds of sleep that count. The clocks below measure sleep itself (a clock set
+# forward does not count), except the wall clock where neither pair exists.
 SLEPT = 5.0
 
 
@@ -25,12 +25,16 @@ def _clocks() -> tuple[float, float]:
     if sys.platform == "win32":
         import ctypes
 
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetTickCount64.restype = ctypes.c_ulonglong
         still = ctypes.c_ulonglong()  # 100 ns units, time asleep left out
-        ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(still))
-        return time.time(), still.value / 1e7
+        kernel32.QueryUnbiasedInterruptTime(ctypes.byref(still))
+        return kernel32.GetTickCount64() / 1e3, still.value / 1e7  # since boot, sleep included
     if hasattr(time, "CLOCK_BOOTTIME"):  # Linux: since boot, sleep included
         return time.clock_gettime(time.CLOCK_BOOTTIME), time.monotonic()
-    return time.time(), time.monotonic()  # macOS, BSD: the monotonic clock stops in sleep
+    if hasattr(time, "CLOCK_UPTIME_RAW"):  # macOS: CLOCK_MONOTONIC runs in sleep, UPTIME_RAW stops
+        return time.clock_gettime(time.CLOCK_MONOTONIC), time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    return time.time(), time.monotonic()
 
 
 class SleepWatch:

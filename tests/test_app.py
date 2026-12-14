@@ -459,6 +459,30 @@ def test_a_model_on_the_gpu_starts_again_after_the_computer_slept(tmp_path: Path
     runtime.stop()
 
 
+def test_a_model_that_does_not_start_again_after_the_sleep_is_said_so(tmp_path: Path, monkeypatch):
+    """Any failure to start again (here the system could not start a process) ends in
+    an error the user sees, never "loading" for good with the chats waiting on it."""
+    monkeypatch.setattr(runtime_module, "WATCH_INTERVAL", 0.01)
+    deps, servers = _deps(tmp_path)
+    deps.detect = lambda: load_profile("laptop_rtx4060_intel_16gb")
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    sleep = FakeSleep()
+    deps.sleep_watch = lambda: sleep
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10) and runtime.state.phase is Phase.READY
+
+    def fails(timeout: float = 600.0) -> None:
+        raise OSError(12, "Cannot allocate memory")
+
+    servers[-1].restart = fails
+    sleep.pending = 30.0
+    _wait_for(lambda: runtime.state.phase is Phase.ERROR)
+    assert runtime.state.phase is Phase.ERROR and "did not start again" in runtime.state.error
+    assert runtime.base_url is None
+    runtime.stop()
+
+
 def test_a_model_in_ram_goes_on_after_the_computer_slept(tmp_path: Path, monkeypatch):
     """RAM keeps its contents through sleep: nothing to start again, no task stopped."""
     monkeypatch.setattr(runtime_module, "WATCH_INTERVAL", 0.01)

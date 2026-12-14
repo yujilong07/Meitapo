@@ -412,6 +412,33 @@ def test_a_restarted_server_is_a_new_process_on_the_same_address(tmp_path: Path)
         assert httpx.get(f"{url}/health").status_code == 200
 
 
+def test_a_process_stuck_in_the_driver_never_hangs_a_restart(tmp_path: Path):
+    """After a failed resume a process can sit in a GPU driver call where even a kill
+    waits: the restart says so instead of waiting for good."""
+    import subprocess
+
+    class Stuck:
+        pid = 4242
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            assert timeout is not None  # never without a limit
+            raise subprocess.TimeoutExpired("llama-server", timeout)
+
+    server = LlamaServer(["llama-server"], host="127.0.0.1", port=1, log_path=tmp_path / "server.log")
+    server._process = Stuck()  # type: ignore[assignment]
+    with pytest.raises(EngineError, match="did not end"):
+        server.restart(timeout=1)
+
+
 def test_sleep_is_the_time_one_clock_ran_and_the_other_did_not():
     from meitapo.engines.sleep import SleepWatch
 

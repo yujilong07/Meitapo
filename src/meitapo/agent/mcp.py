@@ -358,8 +358,9 @@ class Connection:
                 if self._reader_done.is_set() and not box:
                     break  # stdout ended before (or as) this was sent: no answer will come
                 if cancel is not None and cancel.is_set():
-                    self._tell("notifications/cancelled", {"requestId": number, "reason": "the user stopped the task"})
-                    raise McpError("stopped by the user", "mcp.error.stopped")
+                    # The user or the computer's sleep (decision 70): the reason says only what is true of both.
+                    self._tell("notifications/cancelled", {"requestId": number, "reason": "the task was stopped"})
+                    raise McpError("the task was stopped", "mcp.error.stopped")
                 if time.monotonic() > deadline:
                     self._tell("notifications/cancelled", {"requestId": number, "reason": "timed out"})
                     raise McpError(f"{method} timed out", "mcp.error.timeout", self.log_tail())

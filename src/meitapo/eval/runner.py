@@ -280,6 +280,9 @@ async def _after_sleep(service: ChatService, restart: Callable[[], None], watch:
             continue
         service.model_restarting()
         try:
+            # The cut task ends first: a review it ran stops its reviewer and starts the
+            # main model again, on this same server; restarting it meanwhile would race.
+            await service.wait_cut()
             await asyncio.to_thread(restart)
         except Exception as exc:  # the run goes on to its end and says why it failed
             print(f"  the model server did not start again after the computer slept: {exc}", flush=True)

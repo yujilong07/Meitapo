@@ -63,7 +63,7 @@ def test_a_call_the_user_stops_is_cancelled(connected: Connection):
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
     stopped = connected.call("slow", {"seconds": 3}, cancel=cancel)
-    assert stopped.failed and "stopped by the user" in stopped.text
+    assert stopped.failed and "the task was stopped" in stopped.text
 
 
 def test_a_server_that_ended_says_why(connected: Connection):
