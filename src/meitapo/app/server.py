@@ -38,11 +38,12 @@ from meitapo.review.source import Mode, SourceError, Target
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.market import ModelMarket
+from meitapo.app.notifier import Kind
 from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.errors import Refusal
 from meitapo.planner import SpeedPreference
-from meitapo.settings import Appearance, Settings, load_settings, update_settings
+from meitapo.settings import Appearance, Notifications, Settings, load_settings, update_settings
 
 T = TypeVar("T")
 
@@ -69,6 +70,8 @@ class AppContext:
     pick_model: Callable[[], str | None] | None = None  # its dialog for a .gguf file, the same way
     mcp: McpHub | None = None  # the MCP servers the user added, running
     market: ModelMarket | None = None  # the model store
+    # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
+    notify: Callable[[str, str, str, Kind, bool], bool] | None = None
 
 
 class SendRequest(BaseModel):
@@ -108,6 +111,7 @@ class SettingsPatch(BaseModel):
     speed: SpeedPreference | None = None  # applies when the model restarts (/api/runtime/restart)
     share: Literal[100, 75, 50, 25] | None = None  # planner.SHARES; applies on restart too
     appearance: Appearance | None = None
+    notifications: Notifications | None = None
     search_key: str | None = None  # "" removes the key
     instructions: str | None = Field(default=None, max_length=USER_LENGTH)  # "" removes them
 
@@ -181,6 +185,18 @@ class ContractRequest(BaseModel):
 
 class DecisionRequest(BaseModel):
     decision: Literal["approve", "reject", "always", "rule"]
+
+
+class NotifyRequest(BaseModel):
+    """A notification the window asks the system for (decision 71), in the user's language."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    body: str = Field(default="", max_length=2000)
+    key: str = Field(default="", max_length=64)  # the task's chat: a later one replaces it
+    kind: Kind = "done"
+    sound: bool = False  # with the system's sound: the window is not in front to play its own
 
 
 class PickRequest(BaseModel):
@@ -302,6 +318,15 @@ def create_app(ctx: AppContext) -> FastAPI:
         settings: Settings = update_settings(lambda current: current.model_copy(update=update), ctx.settings_path)
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
+
+    @app.post("/api/notify")
+    def notify(req: NotifyRequest) -> dict:
+        """The system's notification, asked by the window while it is not in front: a
+        task ended or waits for the user (decision 71). A plain `def`: the system call
+        runs in a worker thread."""
+        if ctx.notify is None:
+            return {"shown": False}
+        return {"shown": ctx.notify(req.title, req.body, req.key, req.kind, req.sound)}
 
     @app.post("/api/pick-folder")
     def pick_folder(req: PickRequest) -> dict:

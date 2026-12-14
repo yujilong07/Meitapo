@@ -52,6 +52,15 @@ class Appearance(BaseModel):
         return _OLD_ACCENTS.get(value, value) if isinstance(value, str) else value
 
 
+class Notifications(BaseModel):
+    """How the window tells the user that a task ended or waits for them (decision 71):
+    always a popup in the window, and the system's own when the window is not in front."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    sound: bool = True  # a short chime with the popup
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="ignore")  # tolerate settings from newer versions
 
@@ -66,6 +75,19 @@ class Settings(BaseModel):
     search_key: str = ""  # a Brave Search API key; empty: search without an account
     instructions: str = ""  # the user's own instructions to the model, in every chat (agent/instructions.py)
     appearance: Appearance = Appearance()
+    notifications: Notifications = Notifications()
+
+    @field_validator("notifications", mode="before")
+    @classmethod
+    def _notifications_or_default(cls, value: object) -> object:
+        """One this version cannot read (an edit by hand) is the default, never an error
+        that resets every setting (load_settings falls back to the defaults on any error)."""
+        if isinstance(value, Notifications):
+            return value
+        try:
+            return Notifications.model_validate(value)
+        except ValidationError:
+            return Notifications()
 
     @field_validator("command_rules", mode="before")
     @classmethod

@@ -1,6 +1,7 @@
 <!-- Search (Ctrl K): tasks, projects and actions by a few letters; arrows choose, Enter
      opens, Escape closes. -->
 <script lang="ts">
+  import Bell from "@lucide/svelte/icons/bell";
   import Cpu from "@lucide/svelte/icons/cpu";
   import Folder from "@lucide/svelte/icons/folder";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
@@ -38,6 +39,7 @@
       { group, icon: Shield, label: t("palette.rules"), run: () => (app.overlay = { kind: "settings", section: "access" }) },
       { group, icon: Plug, label: t("palette.mcp"), run: () => (app.overlay = { kind: "settings", section: "integrations" }) },
       { group, icon: Palette, label: t("palette.look"), run: () => (app.overlay = { kind: "settings", section: "look" }) },
+      { group, icon: Bell, label: t("palette.notifications"), run: () => (app.overlay = { kind: "settings", section: "notifications" }) },
     ];
   });
 

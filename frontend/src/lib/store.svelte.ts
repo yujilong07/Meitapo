@@ -1,5 +1,6 @@
 // The app's state, kept in sync with the core through events.
 
+import { alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
 import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, Listing, McpStatus, Offer, Project, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
@@ -71,6 +72,11 @@ export function notify(error: unknown): void {
   noticeTimer = setTimeout(() => (app.notice = null), 6000);
 }
 
+/** A task that ended or waits for the user is said so (lib/alerts.svelte.ts). */
+function noticeTasks(before: Task[], after: Task[]): void {
+  alertTasks(before, after, app.settings?.notifications?.sound ?? true);
+}
+
 async function refresh(): Promise<void> {
   const state = await api<{
     runtime: RuntimeState;
@@ -89,9 +95,11 @@ async function refresh(): Promise<void> {
   app.projects = state.projects;
   app.runtime = state.runtime;
   app.chats = state.chats;
+  const before = app.tasks;
   app.tasks = state.tasks;
   app.reviews = state.reviews;
   app.settings = state.settings;
+  if (app.loaded) noticeTasks(before, state.tasks); // back after a lost connection: what happened meanwhile
   app.loaded = true;
   if (app.current) {
     try {
@@ -126,6 +134,7 @@ function handle(event: AppEvent): void {
       app.reviews = event.reviews;
       break;
     case "tasks":
+      if (app.loaded) noticeTasks(app.tasks, event.tasks); // before the first state, all would look new
       app.tasks = event.tasks;
       break;
     case "review":
@@ -342,6 +351,10 @@ export async function decideFix(findingId: string, approve: boolean): Promise<vo
 
 export async function undoFix(findingId: string): Promise<void> {
   await post(`${findingPath(findingId)}/undo`);
+}
+
+export async function setSound(sound: boolean): Promise<void> {
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ notifications: { sound } }) });
 }
 
 export async function setThinking(thinking: boolean): Promise<void> {

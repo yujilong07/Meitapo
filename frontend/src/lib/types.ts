@@ -297,6 +297,7 @@ export interface Settings {
   speed: Speed;
   share: Share; // percent of the machine models may use
   appearance: Appearance;
+  notifications: { sound: boolean }; // how a task that ended or waits is told (lib/alerts.svelte.ts)
   main_model: { id: string; quant: string } | null;
 }
 

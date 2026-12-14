@@ -6,6 +6,7 @@
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
   import ModelStore from "./components/ModelStore.svelte";
+  import Alerts from "./components/shell/Alerts.svelte";
   import NewTask from "./components/shell/NewTask.svelte";
   import Palette from "./components/shell/Palette.svelte";
   import Sidebar from "./components/shell/Sidebar.svelte";
@@ -117,6 +118,10 @@
   {:else if pickingModel}
     <ModelStore onClose={() => (pickingModel = false)} />
   {/if}
+{/if}
+
+{#if app.runtime}
+  <Alerts />
 {/if}
 
 {#if app.notice}

@@ -4,12 +4,14 @@
      setting that differs from its default says "changed", and a click returns it. -->
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
+  import Bell from "@lucide/svelte/icons/bell";
   import Cpu from "@lucide/svelte/icons/cpu";
   import FileText from "@lucide/svelte/icons/file-text";
   import Folder from "@lucide/svelte/icons/folder";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
   import HardDrive from "@lucide/svelte/icons/hard-drive";
   import PaletteIcon from "@lucide/svelte/icons/palette";
+  import Play from "@lucide/svelte/icons/play";
   import Plug from "@lucide/svelte/icons/plug";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Search from "@lucide/svelte/icons/search";
@@ -19,6 +21,7 @@
   import { onMount, tick, type Component } from "svelte";
   import { ACCENTS, DEFAULT_LOOK, SIZES, applyAppearance, look, setLook as saveLook } from "../lib/appearance.svelte";
   import type { Accent, Appearance, Density, Detail, Language, Theme } from "../lib/appearance.svelte";
+  import { chime } from "../lib/alerts.svelte";
   import { bytes, memory, speed, tokens } from "../lib/format";
   import { t, tf, tx } from "../lib/i18n";
   import { place } from "../lib/slide";
@@ -39,6 +42,7 @@
     removeCommandRule,
     removeHook,
     setShare,
+    setSound,
     setSpeed,
     setThinking,
     setWorkspaces,
@@ -129,6 +133,17 @@
         },
       ],
     },
+    {
+      id: "notifications",
+      icon: Bell,
+      color: "#ff3b30",
+      groups: [
+        {
+          id: "alerts",
+          rows: [{ id: "sound", changed: settings?.notifications?.sound === false, reset: () => run(() => setSound(true)) }],
+        },
+      ],
+    },
     { id: "system", icon: HardDrive, color: "#8e8e93", groups: [{ id: "hardware" }, { id: "engine" }] },
   ]);
 
@@ -136,7 +151,7 @@
 
   let current = $state("models");
   // Opened at a section from elsewhere in the window (the composer, the search).
-  const IDS = ["models", "access", "integrations", "instructions", "look", "system"];
+  const IDS = ["models", "access", "integrations", "instructions", "look", "notifications", "system"];
   $effect.pre(() => {
     if (section && IDS.includes(section)) {
       current = section;
@@ -384,6 +399,9 @@
     <Segmented options={LANGUAGES} value={look.language} label={(v) => tx(`settings.language.${v}`)} onpick={(v) => setLook("language", v)} />
   {:else if row.id === "motion"}
     <Switch on={look.reduce_motion} label={t("settings.motion.name")} onchange={(on) => setLook("reduce_motion", on)} />
+  {:else if row.id === "sound"}
+    <button class="btn small" onclick={() => chime("done")}><Play size={12} /> {t("settings.sound.try")}</button>
+    <Switch on={settings?.notifications?.sound ?? true} label={t("settings.sound.name")} onchange={(on) => run(() => setSound(on))} />
   {/if}
 {/snippet}
 

@@ -1616,3 +1616,38 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: a time limit on reading an answer (a weak CPU may need minutes before the
   first token; any limit is tuned on one machine), and watching the server's progress
   (`/slots`: a slow prompt and a hung server look alike for minutes).
+
+## 71. A task that ended or waits for the user is said with a sound and a popup (2026-12-14)
+- The owner: when the model has finished, or needs a confirmation, there should be a
+  notification whether or not the user looks at the window, with a sound and a popup; the
+  sound can be turned off in the settings.
+- What is said: a task that began to wait for an approval, and one that ended by itself
+  (answered, a question, a report, an error). The user's own stop and an interrupted task
+  are silent. The window works it out from the tasks the core already sends
+  (`lib/alerts.svelte.ts`), so the core sends data, not sentences; nothing is said for
+  the tasks found when the window opens.
+- A popup in the window, always (`Alerts.svelte`): a banner at the top right that opens its
+  task. An approval stays while its task waits; the others leave 8 s after the user can
+  see them (one raised while they were away waits for them).
+- While the window is not in front (behind other windows, minimised), the system says it
+  too: the window asks the core (`POST /api/notify`, in the user's language), and the core
+  shows it the system's way (`app/notifier.py`): Linux the freedesktop service over D-Bus,
+  in process through GLib (else `notify-send`), macOS `osascript`, Windows a toast through
+  PowerShell. The text goes as data (arguments, the environment), never inside a command;
+  a later notification of a task replaces its earlier one where the system can. Never
+  raises: a desktop without notifications keeps the popup.
+- The sound: in front, a chime the window makes itself (Web Audio: two soft notes, no file
+  to bundle, the same everywhere); not in front, the system's own notification sound,
+  asked with the notification (a minimised web view may not play, and two sounds at once
+  would be noise). A notification the system did not show: the window's chime. Turned
+  off in the settings ("Notifications"), neither plays.
+- WebKitGTK starts Web Audio only after the user's own click or key; started once, it may
+  start again by itself. So the first click or key starts it and lets it rest at once, and
+  it rests again after each chime (a running one keeps the sound card busy).
+- Checked through the real path: the core and a real model (Qwen3 1.7B) with the window in
+  WebKitGTK (offscreen, private mode): a write waiting for approval raised its popup and,
+  the window not in front, one D-Bus notification with the sound "message-new-instant"
+  (seen with `dbus-monitor`), no chime of the page; in front, the chime played (Web Audio
+  ran) and no system notification; the end raised "Task done"; the switch saved the
+  setting. Not checked: the sound itself (no one listened), macOS and Windows (no such
+  machine here), and clicking a system notification (it does not open the task yet).

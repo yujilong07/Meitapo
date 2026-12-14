@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal
 import uvicorn
 
 from meitapo.app.market import ModelMarket
+from meitapo.app.notifier import Notifier
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
@@ -103,7 +104,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
-            mcp=hub, market=ModelMarket(runtime, bus),
+            mcp=hub, market=ModelMarket(runtime, bus), notify=Notifier(),
         )  # fmt: skip
     )
 

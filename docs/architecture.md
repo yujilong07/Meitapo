@@ -17,6 +17,8 @@ the internet except model downloads and, when the user approves it, web search.
    │                     the planner picks it: choose_reviewer)
    ├──► app/market.py (the model store: catalog and Hugging Face models judged by the
    │                   planner, downloads beside the running model; models/market.py)
+   ├──► app/notifier.py (the system's notification when the window asks: a task ended or
+   │                     waits while the window is not in front; decision 71)
    ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py,
    │                  projects and their features in app/projects.py)
    │       ├── agent/tools.py      the model's tools (files, commands, web)
