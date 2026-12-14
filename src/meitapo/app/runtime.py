@@ -39,6 +39,7 @@ from meitapo.download import ProgressFn
 from meitapo.engines.bench import Speeds, bench_result, measure
 from meitapo.engines.devices import confirmed_profile, device_args, missing_libraries
 from meitapo.engines.llamacpp import (
+    EngineError,
     EngineInstall,
     Variant,
     cuda_trial_size,
@@ -278,6 +279,7 @@ class ModelRuntime:
         self._cache_saved = False  # the main model's prompt cache waits on disk (a review)
         self._reviewing: Reviewer | None = None  # its session is open: a review runs
         self._sleeps_watched = False
+        self._watches = 0  # the latest watcher's number: an older one of the same server ends
 
     # -- public -----------------------------------------------------------------
 
@@ -353,7 +355,10 @@ class ModelRuntime:
     def stop(self) -> None:
         server, self._server = self._server, None
         if server:
-            server.stop()
+            try:
+                server.stop()
+            except EngineError as exc:  # Meitapo closes all the same; the process ends with its driver call
+                log.warning("the model did not stop: %s", exc)
         self._reviewer = None
         self._set(phase=Phase.STOPPED, step="Stopped", model=None, speed=None, share=None, reviewer=None)
 
@@ -611,12 +616,19 @@ class ModelRuntime:
             server.stop()
         return BuildSpeed.of(engine.variant, speeds) if speeds else None
 
-    def _watch(self, server: LlamaServer) -> None:
+    def _watch_new(self, server: LlamaServer) -> None:
+        """Watch this server from now on: a watcher started before ends (the same server,
+        started again faster than a watcher looks, would be watched twice)."""
+        self._watches += 1
+        number = self._watches
+        threading.Thread(target=self._watch, args=(server, number), name="meitapo-watch", daemon=True).start()
+
+    def _watch(self, server: LlamaServer, number: int) -> None:
         """Report a crash of the model process. Killed because memory ran out, it is
         said so, and this machine keeps more RAM free from then on."""
-        while self._server is server:
+        while self._server is server and self._watches == number:
             if not server.running:
-                if self._server is server:
+                if self._server is server and self._watches == number:
                     self._server = None
                     self._report_stopped(server)
                 return
@@ -635,33 +647,38 @@ class ModelRuntime:
                     log.exception("starting the model again after a sleep failed")
 
     def _woke(self) -> None:
-        """The chats hear it first ("model_restart"): the task that talks to a model stops,
-        a review with it (its reviewer stops, and the main model runs again if it made
-        way), and goes on once the model is ready. Then the main model starts again on the
-        same port, so an address a long check holds stays good; not when it was started
-        after the sleep (by the review's end) or replaced meanwhile."""
+        """The chats hear it first ("model_restart"): the task that talks to a model that
+        may hang stops, a review with it (its reviewer stops, and the main model runs again
+        if it made way). Then the main model starts again on the same port, so an address a
+        long check holds stays good; not when it was started after the sleep (by the
+        review's end) or replaced meanwhile. The chats hear the end ("model_restarted"),
+        whatever happened: a task waits for that, not for any "ready"."""
         launch, main, reviewing = self._launcher, self._server, self._reviewing
         main_on_gpu = launch is not None and launch.running is not None and lost_in_sleep(launch.running)
         review_on_gpu = reviewing is not None and lost_in_sleep(reviewing.choice.assignment)
-        if not ((main is not None and main_on_gpu) or (reviewing is not None and (main_on_gpu or review_on_gpu))):
+        # A main model that made way for a review holds no memory: it starts afresh after it.
+        if not ((main is not None and main_on_gpu) or review_on_gpu):
             return  # nothing a sleep could lose
         self.bus.publish("model_restart", why="slept")
-        with self._busy:  # a worker or a review ends first
-            if main is not None and main_on_gpu and self._server is main:
-                self._set(phase=Phase.LOADING, step="Starting the model again: the computer slept")
-                self._server = None  # an intended stop: its watcher ends quietly
-                try:
-                    main.restart()
-                except Exception as exc:  # any failure is said: never "loading" for good
-                    self._set(
-                        phase=Phase.ERROR, model=None,
-                        error=f"The model did not start again after the computer slept: {exc}",
-                    )  # fmt: skip
-                    return
-                self._server = main
-                threading.Thread(target=self._watch, args=(main,), name="meitapo-watch", daemon=True).start()
-            if self._server is not None:
-                self._set(phase=Phase.READY, step="Ready")
+        try:
+            with self._busy:  # a worker or a review ends first
+                if main is not None and main_on_gpu and self._server is main:
+                    self._set(phase=Phase.LOADING, step="Starting the model again: the computer slept")
+                    self._server = None  # an intended stop: its watcher ends quietly
+                    try:
+                        main.restart()
+                    except Exception as exc:  # any failure is said: never "loading" for good
+                        self._set(
+                            phase=Phase.ERROR, model=None,
+                            error=f"The model did not start again after the computer slept: {exc}",
+                        )  # fmt: skip
+                        return
+                    self._server = main
+                    self._watch_new(main)
+                if self._server is not None:
+                    self._set(phase=Phase.READY, step="Ready")
+        finally:
+            self.bus.publish("model_restarted")
 
     def _report_stopped(self, server: LlamaServer) -> None:
         if killed_for_memory(server.exit_code):
@@ -762,7 +779,11 @@ class ModelRuntime:
         self.deps.slots_dir.mkdir(parents=True, exist_ok=True)
         self._cache_saved = save_slot(server.base_url, MAIN_SLOT)
         self._server = None  # an intended stop: the watcher stays quiet; base_url is None meanwhile
-        server.stop()
+        try:
+            server.stop()
+        except EngineError as exc:  # stuck: it holds the GPU's memory, so no model can start
+            self._set(phase=Phase.ERROR, model=None, error=f"the main model did not stop: {exc}", progress=None)
+            raise
 
     def _resume_main(self) -> None:
         launch = self._launcher
@@ -900,7 +921,7 @@ class _Launcher:
         runtime._server = server
         runtime._launcher = self
         self.running = a
-        threading.Thread(target=runtime._watch, args=(server,), name="meitapo-watch", daemon=True).start()
+        runtime._watch_new(server)
         return server
 
     def restart(self, server: LlamaServer, a: Assignment) -> LlamaServer:

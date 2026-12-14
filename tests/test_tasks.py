@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import httpx
+import pytest
 from scripted import Model, call, sse, words
 
 from meitapo.agent.changes import ChangeLog
@@ -404,8 +405,10 @@ def test_a_task_cut_short_by_the_computers_sleep_goes_on_once_the_model_is_back(
         service.model_restarting()
         await asyncio.wait_for(service.wait_cut(), 2)  # what the eval waits for before it restarts
         await asyncio.sleep(0.05)
+        service.model_ready()  # "ready" about something else (a choice list): the old model may hang still
+        await asyncio.sleep(0.05)
         held = (task.stage, len(sent))
-        service.model_ready()
+        service.model_restarted()
         await asyncio.wait_for(service.wait(chat.id), 5)
         return chat, task, held
 
@@ -442,13 +445,16 @@ def test_a_command_the_sleep_stopped_never_says_the_user_stopped_it(tmp_path: Pa
             await asyncio.sleep(0.02)
             if task.stage == "queued":
                 break
-        service.model_ready()
+        service.model_restarted()
         await asyncio.wait_for(service.wait(chat.id), 5)
         return chat, task
 
     chat, task = asyncio.run(scenario())
     ran = [c for m in chat.messages for c in m.tool_calls][0]
     assert ran.command.status == "stopped" and ran.output == STOPPED["slept"]
+    # What the model reads says what happened to the work, not why: told why, it writes about it.
+    assert not any(word in ran.output.lower() for word in ("sleep", "slept", "computer", "gpu"))
+    assert ran.detail["stopped_by"] == "slept"  # the card tells the user
     assert (task.stage, task.outcome) == ("done", "answered")
 
 
@@ -472,7 +478,7 @@ def test_a_task_that_waits_for_the_user_keeps_waiting_through_the_sleep(tmp_path
         service.model_restarting()
         await asyncio.sleep(0.05)
         waiting = task.stage
-        service.model_ready()
+        service.model_restarted()
         for call_id in list(service._approvals):
             service.decide(chat.id, call_id, "approve")
         await asyncio.wait_for(service.wait(chat.id), 5)
@@ -514,7 +520,7 @@ def test_an_answer_given_while_the_model_starts_again_waits_for_it(tmp_path: Pat
         await asyncio.sleep(0.2)
         held = (task.stage, len(model.stepped), [c.status for m in chat.messages for c in m.tool_calls])
         url[0] = "http://model"
-        service.model_ready()
+        service.model_restarted()
         await asyncio.wait_for(service.wait(chat.id), 5)
         return chat, task, held
 
@@ -551,7 +557,7 @@ def test_a_task_that_waited_through_the_sleep_ends_as_it_ends(tmp_path: Path):
             if service._approvals:
                 break
         service.model_restarting()
-        service.model_ready()
+        service.model_restarted()
         await asyncio.sleep(0.1)
         for call_id in list(service._approvals):
             service.decide(chat.id, call_id, "approve")
@@ -563,10 +569,11 @@ def test_a_task_that_waited_through_the_sleep_ends_as_it_ends(tmp_path: Path):
     assert not any(m.kind == "resumed" for m in chat.messages)
 
 
-def test_a_stop_while_a_review_session_opens_closes_it(tmp_path: Path):
-    """Stopped while the reviewer starts (by the user, or by the computer's sleep): the
-    session opens in its thread anyway, so it is closed once open. Left open, the reviewer
-    kept the GPU and the main model, which made way for it, never ran again."""
+@pytest.mark.parametrize("stops", [1, 2])
+def test_a_stop_while_a_review_session_opens_closes_it(stops: int):
+    """Stopped while the reviewer starts (by the user, by the computer's sleep, or both):
+    the session opens in its thread anyway, so it is closed once open. Left open, the
+    reviewer kept the GPU and the main model, which made way for it, never ran again."""
     import threading
     import time
 
@@ -588,8 +595,9 @@ def test_a_stop_while_a_review_session_opens_closes_it(tmp_path: Path):
 
     async def scenario():
         opening = asyncio.ensure_future(_entered(session))
-        await asyncio.sleep(0.05)
-        opening.cancel()
+        for _ in range(stops):
+            await asyncio.sleep(0.05)
+            opening.cancel()
         try:
             await opening
         except asyncio.CancelledError:
@@ -598,6 +606,39 @@ def test_a_stop_while_a_review_session_opens_closes_it(tmp_path: Path):
 
     assert asyncio.run(scenario())
     assert session.opened and session.closed
+
+
+@pytest.mark.parametrize("stops", [1, 2])
+def test_a_stop_while_a_review_session_closes_waits_for_it(stops: int):
+    """Stopped (once or twice) while the reviewer stops and the main model starts again:
+    the task ends after the session closed, and it ends stopped. Ended before, a restart
+    after a sleep raced the main model's start."""
+    import time
+
+    from meitapo.app.chat import _closed
+
+    class Session:
+        closed = False
+
+        def __exit__(self, *exc: object) -> None:
+            time.sleep(0.3)  # the main model loads again
+            self.closed = True
+
+    session = Session()
+
+    async def scenario():
+        closing = asyncio.ensure_future(_closed(session))  # type: ignore[arg-type]
+        for _ in range(stops):
+            await asyncio.sleep(0.05)
+            closing.cancel()
+        try:
+            await closing
+        except asyncio.CancelledError:
+            return session.closed
+        return None
+
+    assert asyncio.run(scenario()) is True  # closed by the time the stop came through
+
 
 
 def test_the_users_stop_after_the_sleep_is_final(tmp_path: Path):
@@ -617,7 +658,7 @@ def test_the_users_stop_after_the_sleep_is_final(tmp_path: Path):
         service.model_restarting()  # cut short by the sleep...
         service.stop(chat.id)  # ...and stopped by the user before it ended
         await asyncio.sleep(0.1)
-        service.model_ready()
+        service.model_restarted()
         await asyncio.sleep(0.1)
         return task
 

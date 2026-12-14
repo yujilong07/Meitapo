@@ -1914,7 +1914,7 @@ def test_writes_about_the_apps_note_instead_of_the_task(tmp_path: Path):
         await asyncio.sleep(0.05)
         service.model_restarting()
         await asyncio.sleep(0.05)
-        service.model_ready()
+        service.model_restarted()
         await asyncio.wait_for(service.wait(chat.id), 5)
         return chat, task
 

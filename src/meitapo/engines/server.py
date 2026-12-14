@@ -211,6 +211,7 @@ class LlamaServer:
         self.base_url = f"http://{host}:{port}"
         self.log_path = log_path
         self._process: subprocess.Popen[bytes] | None = None
+        self.started_at = 0.0  # time.monotonic() when the running process was started
 
     @property
     def running(self) -> bool:
@@ -235,6 +236,7 @@ class LlamaServer:
                 # Windows: the class is set at creation; POSIX: right after (lower_priority).
                 creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if self.low_priority else 0,
             )
+        self.started_at = time.monotonic()
         if self.low_priority:
             lower_priority(self._process.pid)
         deadline = time.monotonic() + timeout
@@ -258,6 +260,9 @@ class LlamaServer:
         return self._process.wait()
 
     def stop(self, timeout: float = 10.0) -> None:
+        """End the process, killed if it does not end in `timeout`. EngineError when even
+        the kill does not end it (stuck in a GPU driver call after a failed resume): it
+        still holds its port and its memory, so nothing may start in its place."""
         if not self.running:
             return
         assert self._process is not None
@@ -269,15 +274,15 @@ class LlamaServer:
             try:
                 self._process.wait(timeout)
             except subprocess.TimeoutExpired:
-                pass  # stuck in the kernel (a GPU driver call): it ends when that call does
+                raise EngineError(
+                    "the model's process did not end, even when killed (stuck in the GPU driver)"
+                ) from None
 
     def restart(self, timeout: float = 600.0) -> None:
         """Stop it (killed if it does not end) and start it again with the same command and
         port: a request sent to `base_url` later reaches the new process. EngineError when
-        the old one cannot be ended (it still holds the port and the GPU's memory)."""
+        the old one cannot be ended."""
         self.stop()
-        if self.running:
-            raise EngineError("the model's old process did not end, even when killed (stuck in the GPU driver)")
         self.start(timeout)
 
     def log_tail(self, lines: int = LOG_TAIL_LINES) -> str:

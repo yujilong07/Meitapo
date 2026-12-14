@@ -16,6 +16,7 @@ from meitapo.app import runtime as runtime_module
 from meitapo.app.reviewer import Helper, Reviewer, ReviewerError
 from meitapo.app.runtime import ModelRuntime, Phase
 from meitapo.catalog import Catalog
+from meitapo.engines.llamacpp import EngineError
 from meitapo.planner import ReviewerChoice, assign, choose_reviewer
 
 CATALOG = Catalog.load_default()
@@ -215,6 +216,74 @@ def test_a_sleep_during_a_review_ends_it_first_and_the_main_model_runs_again(
     assert runtime.state.phase is Phase.READY and runtime.base_url == main.base_url
     assert [e["state"]["phase"] for e in bus.events[before:] if e["type"] == "runtime"][-1:] == ["ready"]
     runtime.stop()
+
+
+def _in_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = runtime_module.choose_reviewer
+    monkeypatch.setattr(
+        runtime_module, "choose_reviewer",
+        lambda *a, **k: (c := real(*a, **k)) and c.model_copy(update={"alongside": False}),
+    )  # fmt: skip
+
+
+def test_a_sleep_while_a_reviewer_in_ram_works_in_the_main_models_place_cuts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The main model (on the GPU) made way and holds no memory; the reviewer works in RAM,
+    which keeps its contents through sleep: the review goes on, nothing starts again."""
+    import threading
+
+    _in_place(monkeypatch)
+    runtime, servers = _with_stronger(tmp_path)
+    monkeypatch.setattr(runtime_module, "lost_in_sleep", lambda a: a.model_id == "tiny")
+    bus = runtime.bus
+    with runtime.review_session() as helper:
+        assert helper is not None and runtime.base_url is None  # the main model made way
+        before = len(bus.events)
+        woke = threading.Thread(target=runtime._woke)
+        woke.start()
+        woke.join(3)
+        assert not woke.is_alive()  # it did not wait for the review
+        assert bus.events[before:] == []
+    runtime.stop()
+
+
+def test_a_reviewer_stuck_in_the_driver_still_gives_the_main_model_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _in_place(monkeypatch)
+    runtime, servers = _with_stronger(tmp_path)
+
+    def stuck(timeout: float = 10.0) -> None:
+        raise EngineError("the model's process did not end, even when killed (stuck in the GPU driver)")
+
+    with pytest.raises(EngineError):
+        with runtime.review_session() as helper:
+            assert helper is not None
+            servers[-1].stop = stuck  # the reviewer's
+    main = servers[-1]
+    assert main.running and runtime.state.phase is Phase.READY and runtime.base_url == main.base_url
+    runtime.stop()
+
+
+def test_a_main_model_stuck_in_the_driver_cannot_make_way_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """It holds the GPU's memory: no reviewer is started on top of it."""
+    _in_place(monkeypatch)
+    runtime, servers = _with_stronger(tmp_path)
+    count = len(servers)
+
+    def stuck(timeout: float = 10.0) -> None:
+        raise EngineError("the model's process did not end, even when killed (stuck in the GPU driver)")
+
+    servers[-1].stop = stuck
+    with pytest.raises(EngineError):
+        with runtime.review_session():
+            pass
+    assert len(servers) == count  # no reviewer started
+    assert runtime.state.phase is Phase.ERROR and "did not stop" in runtime.state.error
+    assert runtime.wait_idle(1)  # the runtime is free for the user's next choice
 
 
 def test_no_reviewer_while_the_model_is_being_changed(tmp_path: Path):

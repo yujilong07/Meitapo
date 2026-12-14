@@ -12,6 +12,7 @@ import asyncio
 import os
 import signal
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from meitapo.cli.common import CliError, full_catalog, launch_devices, load_profile
@@ -123,6 +124,7 @@ def run_eval(args: argparse.Namespace) -> int:
     print(f"  round {round_dir.name}: {len(done)} done, {len(todo)} to go; new tasks start for {args.minutes:g} min")
     print("  Each task runs in its own copy under ~/.cache/meitapo-eval; your files are not touched.")
     deadline = time.monotonic() + args.minutes * 60
+    restart = _restart_after_sleep(server, assignment, choice)
     try:
         server.start()
         for index, scenario in enumerate(todo, 1):
@@ -133,7 +135,7 @@ def run_eval(args: argparse.Namespace) -> int:
             result = asyncio.run(run_scenario(
                 scenario, server.base_url, chats=round_dir / "chats", model=label,
                 reviewer=reviewer.session if reviewer is not None else None,
-                restart=(lambda: _wake(server)) if lost_in_sleep(assignment) else None,
+                restart=restart,
             ))  # fmt: skip
             Rounds.add(round_dir, result)
             print(f"  {'✓' if result.passed else '✗'} {result.verdict} ({result.minutes:g} min)")
@@ -149,10 +151,24 @@ def run_eval(args: argparse.Namespace) -> int:
     return 0
 
 
-def _wake(server: LlamaServer) -> None:
-    """After the computer slept, once the task it cut short has ended (a review's end
-    starts the main model again): the main model server starts again."""
-    if server.running:
+def _restart_after_sleep(
+    server: LlamaServer, main: Assignment, reviewer: ReviewerChoice | None
+) -> Callable[[float], None] | None:
+    """After a sleep a model on a GPU may hang (decision 70), the main model or its
+    reviewer: what starts the main model again then. None when both survive sleep."""
+    on_gpu = lost_in_sleep(main)
+    if not on_gpu and (reviewer is None or not lost_in_sleep(reviewer.assignment)):
+        return None
+    return lambda woke: _wake(server, on_gpu, woke)
+
+
+def _wake(server: LlamaServer, on_gpu: bool, woke: float) -> None:
+    """After the computer slept (seen at `woke`, time.monotonic()), once the task it cut
+    short has ended: a main model server that died in the sleep starts again, and one on
+    a GPU is started again, unless a review's end started it after the sleep."""
+    if not server.running:
+        server.start()
+    elif on_gpu and server.started_at < woke:
         server.restart()
 
 

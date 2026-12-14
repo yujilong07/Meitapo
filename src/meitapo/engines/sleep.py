@@ -53,7 +53,9 @@ class SleepWatch:
 
 
 def lost_in_sleep(a: Assignment) -> bool:
-    """A model with layers in a GPU's own memory may not survive sleep (the driver must
-    save that memory and may fail): it is started again. RAM survives sleep, and Apple's
-    GPUs use the same RAM, so a model in RAM or on Metal goes on as it was."""
+    """A model with layers on a GPU may not survive sleep (the driver must save that
+    memory and may fail): it is started again. RAM survives sleep, and macOS keeps a model
+    on Apple's GPUs as RAM, so a model in RAM or on Metal goes on as it was. An integrated
+    GPU elsewhere (Vulkan) is started again too: whether its driver keeps the model is not
+    known, and a restart costs seconds where a hang costs the task (decision 70)."""
     return a.gpu_layers > 0 and a.backend is not Backend.METAL

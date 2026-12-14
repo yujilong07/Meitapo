@@ -24,7 +24,7 @@ from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime, Phase, RuntimeBusy, RuntimeDeps
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.calibration import CalibrationStore
-from meitapo.engines.llamacpp import EngineInstall, Variant
+from meitapo.engines.llamacpp import EngineError, EngineInstall, Variant
 from meitapo.engines.trial import TrialStore
 from meitapo.catalog import Catalog
 from meitapo.models.store import ModelStore, with_installed
@@ -444,19 +444,51 @@ def test_a_model_on_the_gpu_starts_again_after_the_computer_slept(tmp_path: Path
     deps.sleep_watch = lambda: sleep
     bus = RecordingBus()
     runtime = ModelRuntime(bus, deps)
+    watching: list[int] = []  # the watchers that run now
+    watch = runtime._watch
+
+    def counted(server, number: int) -> None:
+        watching.append(number)
+        try:
+            watch(server, number)
+        finally:
+            watching.remove(number)
+
+    runtime._watch = counted  # type: ignore[method-assign]
     runtime.start()
     assert runtime.wait_idle(10)
     assert runtime.state.phase is Phase.READY and runtime.state.model.gpu_layers > 0
     url, before = runtime.base_url, len(bus.events)
 
     sleep.pending = 30.0
-    _wait_for(lambda: servers[-1].restarts == 1 and runtime.state.phase is Phase.READY)
+    _wait_for(lambda: any(e["type"] == "model_restarted" for e in bus.events[before:]))
     assert servers[-1].restarts == 1 and len(servers) == 1 and runtime.base_url == url
     after = [e["type"] if e["type"] != "runtime" else e["state"]["phase"] for e in bus.events[before:]]
-    assert after == ["model_restart", "loading", "ready"]
+    # The chats wait from the first to the last: a "ready" alone may be about anything.
+    assert after == ["model_restart", "loading", "ready", "model_restarted"]
     time.sleep(0.05)
     assert servers[-1].restarts == 1  # once per sleep
+    # Started again faster than a watcher looks: the old watcher ends, the server is watched once.
+    _wait_for(lambda: len(watching) == 1)
+    assert len(watching) == 1
     runtime.stop()
+
+
+def test_a_model_stuck_in_the_driver_does_not_keep_meitapo_open(tmp_path: Path):
+    """The model's process can sit in a GPU driver call where even a kill waits (after a
+    failed resume): closing Meitapo says so and goes on."""
+    deps, servers = _deps(tmp_path)
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    runtime = ModelRuntime(RecordingBus(), deps)
+    runtime.start()
+    assert runtime.wait_idle(10) and runtime.state.phase is Phase.READY
+
+    def stuck(timeout: float = 10.0) -> None:
+        raise EngineError("the model's process did not end, even when killed (stuck in the GPU driver)")
+
+    servers[-1].stop = stuck
+    runtime.stop()
+    assert runtime.state.phase is Phase.STOPPED
 
 
 def test_a_model_that_does_not_start_again_after_the_sleep_is_said_so(tmp_path: Path, monkeypatch):
@@ -476,8 +508,9 @@ def test_a_model_that_does_not_start_again_after_the_sleep_is_said_so(tmp_path: 
         raise OSError(12, "Cannot allocate memory")
 
     servers[-1].restart = fails
+    bus = runtime.bus
     sleep.pending = 30.0
-    _wait_for(lambda: runtime.state.phase is Phase.ERROR)
+    _wait_for(lambda: any(e["type"] == "model_restarted" for e in bus.events))
     assert runtime.state.phase is Phase.ERROR and "did not start again" in runtime.state.error
     assert runtime.base_url is None
     runtime.stop()

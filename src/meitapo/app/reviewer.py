@@ -83,7 +83,9 @@ class Reviewer:
                     context=a.context, alongside=self.choice.alongside,
                 )  # fmt: skip
             finally:
-                if server is not None:
-                    server.stop()
-                if paused:
-                    self._main.resume()
+                try:
+                    if server is not None:
+                        server.stop()
+                finally:  # a reviewer that does not end (stuck in a GPU driver) still gives the model back
+                    if paused:
+                        self._main.resume()

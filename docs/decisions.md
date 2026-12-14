@@ -1567,35 +1567,50 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   started again on the same port, so an address a long check holds stays good. A model
   in RAM, or on Metal (Apple's GPUs use the same RAM), goes on as it was. `/health`
   cannot tell a hung server, and a probe request would wait behind the hung one: the
-  restart is the test. Any failure to start again ends in an error the user sees; a
-  process stuck in the driver even when killed is said so, never waited for.
+  restart is the test. Any failure to start again ends in an error the user sees. A
+  process stuck in the driver even when killed is said so, never waited for: `stop()`
+  raises, so nothing is started while it holds its port and memory (a reviewer stuck so
+  still gives the main model back; closing Meitapo goes on).
+- A model on an integrated GPU (Vulkan on an AMD or Intel APU) is started again too,
+  though its memory is RAM: whether its driver keeps it through sleep is not known, and a
+  restart costs seconds where a hang costs the task. Metal is the one exception, because
+  macOS keeps a model on it as RAM.
 - The chats hear it first (`model_restart`): the task that talks to a model or runs a
-  command stops and goes back in the queue, and nothing starts until the model is ready;
-  then it goes on after a note, the same way a stopped task is resumed. A review in
+  command stops and goes back in the queue, and nothing starts until the runtime says the
+  restart is over (`model_restarted`, whatever came of it; not any "ready": the runtime
+  publishes its whole state on every change, while the old model may still hang); then
+  it goes on after a note, the same way a stopped task is resumed. A review in
   progress ends with it: its reviewer stops, the main model runs again if it made way,
   and only then does the runtime go on (it holds the same lock as the review); a main
-  model started after the sleep is not started twice. A task that waits for the user is
+  model started after the sleep is not started twice. A main model that made way for the
+  review holds no memory: with the reviewer in RAM nothing is cut. A task that waits for
+  the user is
   not stopped: the user may have walked away from a question, and the answer goes on
   once the model is back (a step taken during the restart would find no model, and a
   check would be skipped as if there were nothing to check). The user's stop is final,
   whatever stopped the task before.
 - A review session stopped while it opens is closed once open, by the user's stop as by
-  the sleep: left open, its reviewer kept the GPU and the main model never ran again
-  (a defect from before, found by the review of this change).
-- Calls the restart cut short say so: the model reads "the computer slept: the task was
-  stopped here", never "the user stopped the task", and the card says
-  "stopped: the computer slept". An MCP server is told "the task was stopped", true of
-  both.
+  the sleep, or both, one after the other: left open, its reviewer kept the GPU and the
+  main model never ran again (a defect from before, found by the review of this change).
+  A task stopped while its session closes ends once it is closed, still stopped.
+- Calls the restart cut short say so: the model reads "the task was stopped here", never
+  "the user stopped the task" (a lie it acts on: it asks the user, or gives up), and the
+  card says "stopped: the computer slept". An MCP server is told "the task was stopped",
+  true of both.
 - The note to the model says what happened to the work and what to do next, not why.
   The first note explained the sleep and the GPU; Qwen3 1.7B, asked for a story, wrote
   about resuming training after sleep. With the short note it went on with the story
   (2 of 2, and Qwen3.5 9B); the user reads why on the cards.
-- The eval does the same (`run_scenario(restart=...)`): it waits for the cut task to end
-  (a review it ran gives the main server back) before it restarts that server, and its
-  time limit counts the time awake.
+- The eval does the same (`run_scenario(restart=...)`), for a main model or a reviewer on
+  a GPU: it waits for the cut task to end (a review it ran gives the main server back)
+  before it restarts that server, not when that review's end started it after the sleep;
+  a server that died in the sleep is started. Its time limit counts the time awake.
 - Checked through the real path, the sleep played by `SIGSTOP` on llama-server mid-answer
   plus a sleep reported by the watch: Qwen3 1.7B and Qwen3.5 9B on the GPU, restarted on
-  the same address and the task answered, 12 to 38 s from the wake. A real sleep was not
+  the same address and the task answered, 12 to 38 s from the wake. A sleep during a
+  review was checked by tests only: with the models installed here no real run reached a
+  review (Qwen3 1.7B's tasks ended app-led or stuck; Qwen3.5 9B has no stronger
+  reviewer). A real sleep was not
   part of the check (the machine is not put to sleep by an agent), nor the Windows and
   macOS clocks (no such machine here).
 - Rejected: a time limit on reading an answer (a weak CPU may need minutes before the

@@ -11,6 +11,8 @@ from scripted import Model, call, sse, words
 from meitapo.app.chat import AccessView, Chat, CommandView, Message, Stats, ToolCall
 from meitapo.eval.runner import Rounds, confined, judge, prepare, report, run_check, run_scenario, signals
 from meitapo.eval.scenarios import load_scenarios
+from meitapo.hardware.types import Backend
+from meitapo.planner import Assignment
 
 SCENARIOS = load_scenarios()
 CHECKED = [s for s in SCENARIOS if s.expect == "check"]
@@ -142,10 +144,55 @@ def test_an_eval_starts_the_model_again_after_the_computer_slept(tmp_path: Path,
     result = asyncio.run(run_scenario(
         scenario, "http://model", chats=tmp_path / "chats", root=home / ".cache" / "meitapo-eval", home=home,
         model="scripted", client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        restart=lambda: restarts.append("restarted"), sleep_watch=Watch,
+        restart=restarts.append, sleep_watch=Watch,
     ))  # fmt: skip
-    assert restarts == ["restarted"]
+    assert len(restarts) == 1 and isinstance(restarts[0], float)  # when the sleep was seen
     assert result.passed and result.verdict.startswith("answered:")
+
+
+class _Server:
+    def __init__(self, running: bool, started_at: float) -> None:
+        self.running, self.started_at, self.calls = running, started_at, []
+
+    def start(self) -> None:
+        self.calls.append("start")
+
+    def restart(self) -> None:
+        self.calls.append("restart")
+
+
+def test_after_a_sleep_the_eval_starts_its_model_once():
+    """The main model on a GPU starts again; one a review's end started after the sleep is
+    not started twice (its restored prompt cache would be lost); one that died in the
+    sleep (a CUDA error, not a hang) starts, wherever it runs."""
+    from meitapo.cli.eval_cmd import _wake
+
+    cases = {
+        "hung": (_Server(True, 10.0), True),
+        "started by the review's end": (_Server(True, 30.0), True),
+        "in RAM": (_Server(True, 10.0), False),
+        "died": (_Server(False, 10.0), False),
+    }
+    for server, on_gpu in cases.values():
+        _wake(server, on_gpu, woke=20.0)  # type: ignore[arg-type]
+    assert {name: server.calls for name, (server, _) in cases.items()} == {
+        "hung": ["restart"], "started by the review's end": [], "in RAM": [], "died": ["start"],
+    }
+
+
+def test_the_eval_guards_a_reviewer_on_the_gpu_too(tmp_path: Path):
+    """The main model in RAM, its reviewer on a GPU: a review that hangs after the sleep
+    is cut too (the scenario would wait out its minutes)."""
+    from meitapo.cli.eval_cmd import _restart_after_sleep
+    from meitapo.planner import ReviewerChoice
+
+    ram = Assignment.model_construct(gpu_layers=0, backend=None)
+    gpu = Assignment.model_construct(gpu_layers=24, backend=Backend.CUDA)
+    reviewer = ReviewerChoice.model_construct(assignment=gpu, alongside=False)
+    server = _Server(True, 0.0)
+    assert _restart_after_sleep(server, ram, None) is None  # type: ignore[arg-type]
+    assert _restart_after_sleep(server, ram, reviewer) is not None  # type: ignore[arg-type]
+    assert _restart_after_sleep(server, gpu, None) is not None  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

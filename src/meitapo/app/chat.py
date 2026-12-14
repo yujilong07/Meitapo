@@ -32,10 +32,10 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
@@ -327,7 +327,8 @@ RESUMED = {
 # What a call cut short by a stop says, by who stopped it: never "the user" when they did not.
 STOPPED = {
     "user": "The user stopped the task.",
-    "slept": "The computer slept: the task was stopped here to start the model again.",
+    # The reason is the user's, on the card (`stopped_by`); told it, the model writes about it.
+    "slept": "The task was stopped here.",
 }
 # Asked once a chat's first request is done (ChatService._name), after the same history,
 # so the prompt cache holds: only this note and the name are new tokens.
@@ -808,13 +809,11 @@ class ChatService:
         self.tasks.interrupted = []
         bus.listen("runtime", self._on_runtime)
         bus.listen("model_restart", lambda event: self.model_restarting())
+        bus.listen("model_restarted", lambda event: self.model_restarted())
 
     def _on_runtime(self, event: dict) -> None:
-        phase = event.get("state", {}).get("phase")
-        if phase == "ready":
+        if event.get("state", {}).get("phase") == "ready":
             self.model_ready()
-        elif phase in ("error", "stopped"):
-            self._restarting = False  # it did not start again: what waits on it fails and says so
 
     # -- storage --------------------------------------------------------------
 
@@ -862,6 +861,12 @@ class ChatService:
 
     def model_ready(self) -> None:
         """The model is ready (again): waiting tasks may start."""
+        self._pump()
+
+    def model_restarted(self) -> None:
+        """The start after a sleep is over, whatever came of it (a failure is the runtime's
+        to say): what waited on it goes on. Only this ends the wait: the runtime says
+        "ready" for other changes too, while the old model may still hang."""
         self._restarting = False
         self._pump()
 
@@ -2226,7 +2231,7 @@ class ChatService:
                         client, url, message, unseen, self._language, parsed, texts, contract=items
                     )
             finally:
-                await asyncio.to_thread(session.__exit__, None, None, None)
+                await _closed(session)
             task = self._running
             if task is not None and task.chat_id == chat.id:
                 task.reviewed = True  # attempted is not reviewed; only a usable verdict counts
@@ -3309,19 +3314,45 @@ class ChatService:
 
 async def _entered(session: AbstractContextManager[Helper | None]) -> Helper | None:
     """Open a review session in a thread. A stop meanwhile (the user's, or the computer's
-    sleep) waits for it to open and closes it: left open, its reviewer would keep the GPU
-    and the main model, which made way for it, would never run again."""
+    sleep, or both) waits for it to open and closes it: left open, its reviewer would keep
+    the GPU and the main model, which made way for it, would never run again."""
     entering = asyncio.ensure_future(asyncio.to_thread(session.__enter__))
     try:
         return await asyncio.shield(entering)
     except asyncio.CancelledError:
-        try:
-            await entering
-        except Exception:
-            pass  # it did not open: nothing to close
-        else:
-            await asyncio.to_thread(session.__exit__, None, None, None)
+        with suppress(asyncio.CancelledError):
+            await _settled(entering)
+        if not entering.cancelled() and entering.exception() is None:
+            try:
+                await _closed(session)
+            except asyncio.CancelledError:
+                pass  # the stop is raised below
+            except Exception as exc:  # the runtime says what this means for the model
+                log.warning("the review session did not close: %s", exc)
         raise
+
+
+async def _closed(session: AbstractContextManager[Helper | None]) -> None:
+    """Close a review session in a thread, waited for through any stop of the task (the
+    stop is raised after it); its failure is raised."""
+    closing = asyncio.ensure_future(asyncio.to_thread(session.__exit__, None, None, None))
+    await _settled(closing)
+    closing.result()
+
+
+async def _settled(future: asyncio.Future[Any]) -> None:
+    """Until `future` is done, through any stop of the task awaiting it; a stop meanwhile
+    is raised after (never lost)."""
+    stopped = False
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            stopped = True  # it still ends, and is waited for
+        except Exception:
+            break  # it failed: the caller reads its result
+    if stopped:
+        raise asyncio.CancelledError
 
 
 def _outcome(chat: Chat, task: Task) -> str:

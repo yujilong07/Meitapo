@@ -219,13 +219,14 @@ async def run_scenario(
     model: str = "",
     client_factory: Callable[[], httpx.AsyncClient] | None = None,
     reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None,
-    restart: Callable[[], None] | None = None,
+    restart: Callable[[float], None] | None = None,
     sleep_watch: Callable[[], SleepWatch] = SleepWatch,
 ) -> Result:
     """Run one scenario to its end (or its time limit) and judge it. `reviewer`: the
     stronger model that reviews the work (app/reviewer.py), as the app uses it.
-    `restart`: starts the model server again after the computer slept, as the app does
-    (decision 70); None when the model survives sleep. The time limit counts the time
+    `restart`: starts the model server again after the computer slept (seen at the
+    time.monotonic() it is given), as the app does (decision 70); None when the models
+    survive sleep. The time limit counts the time
     awake only (the loop's clock stops in sleep)."""
     root = root or work_root()
     workdir = prepare(scenario, root)
@@ -270,24 +271,25 @@ async def run_scenario(
     )
 
 
-async def _after_sleep(service: ChatService, restart: Callable[[], None], watch: SleepWatch) -> None:
+async def _after_sleep(service: ChatService, restart: Callable[[float], None], watch: SleepWatch) -> None:
     """After the computer slept, the model server starts again and the task it cut short
-    goes on, as in the app (ModelRuntime._wake). A server that does not start: the task's
+    goes on, as in the app (ModelRuntime._woke). A server that does not start: the task's
     next request fails and ends it."""
     while True:
         await asyncio.sleep(WAKE_CHECK)
         if watch.slept() < SLEPT:
             continue
+        woke = time.monotonic()
         service.model_restarting()
         try:
             # The cut task ends first: a review it ran stops its reviewer and starts the
             # main model again, on this same server; restarting it meanwhile would race.
             await service.wait_cut()
-            await asyncio.to_thread(restart)
+            await asyncio.to_thread(restart, woke)
         except Exception as exc:  # the run goes on to its end and says why it failed
             print(f"  the model server did not start again after the computer slept: {exc}", flush=True)
         finally:
-            service.model_ready()
+            service.model_restarted()
 
 
 class Rounds:

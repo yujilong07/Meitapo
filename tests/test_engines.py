@@ -412,9 +412,10 @@ def test_a_restarted_server_is_a_new_process_on_the_same_address(tmp_path: Path)
         assert httpx.get(f"{url}/health").status_code == 200
 
 
-def test_a_process_stuck_in_the_driver_never_hangs_a_restart(tmp_path: Path):
+def test_a_process_stuck_in_the_driver_never_hangs_a_stop(tmp_path: Path):
     """After a failed resume a process can sit in a GPU driver call where even a kill
-    waits: the restart says so instead of waiting for good."""
+    waits: a stop (and a restart) says so instead of waiting for good, and nothing is
+    started while it holds its port and memory."""
     import subprocess
 
     class Stuck:
@@ -436,7 +437,12 @@ def test_a_process_stuck_in_the_driver_never_hangs_a_restart(tmp_path: Path):
     server = LlamaServer(["llama-server"], host="127.0.0.1", port=1, log_path=tmp_path / "server.log")
     server._process = Stuck()  # type: ignore[assignment]
     with pytest.raises(EngineError, match="did not end"):
+        server.stop(timeout=1)
+    started = []
+    server.start = lambda timeout=600.0: started.append(timeout)  # type: ignore[method-assign]
+    with pytest.raises(EngineError, match="did not end"):
         server.restart(timeout=1)
+    assert started == []
 
 
 def test_sleep_is_the_time_one_clock_ran_and_the_other_did_not():
