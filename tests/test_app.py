@@ -631,6 +631,7 @@ def test_api_needs_the_token_and_a_local_host(tmp_path: Path):
         assert client.get("/api/state", headers={TOKEN_HEADER: "wrong"}).status_code == 403
         state = client.get("/api/state", headers={TOKEN_HEADER: "secret"})
         assert state.status_code == 200 and state.json()["runtime"]["phase"] == "detecting"
+        assert state.json()["tasks_revision"] > 0  # which list of the tasks is newer (tests/test_tasks.py)
     with TestClient(app, base_url=f"http://evil.example:{PORT}") as client:  # DNS rebinding
         assert client.get("/api/state", headers={TOKEN_HEADER: "secret"}).status_code == 403
 

@@ -91,6 +91,29 @@ def test_requests_run_one_at_a_time_in_order(tmp_path: Path):
     assert [t.number for t in service.tasks.tasks] == [1, 2]
 
 
+def test_each_list_of_the_tasks_is_numbered_so_the_window_knows_which_is_newer(tmp_path: Path):
+    """The window's state and the events reach it on different channels, so an older list
+    can arrive after a newer one (a reconnect): it said "Task done" again when the task
+    ended a second time in its eyes. The number says which list is newer; it starts from
+    the clock, so a core started again counts on from above the one before it."""
+    import time
+
+    bus = RecordingBus()
+
+    async def scenario() -> ChatService:
+        service = _service(tmp_path, lambda request: httpx.Response(200, content=sse({"content": "Так."})), bus)
+        chat = service.create()
+        service.send(chat.id, "привіт")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return service
+
+    started = time.time_ns() // 1_000_000
+    service = asyncio.run(scenario())
+    numbers = [event["revision"] for event in bus.events if event["type"] == "tasks"]
+    assert len(numbers) >= 3 and numbers == sorted(set(numbers))  # each list newer than the one before
+    assert numbers[0] > started and numbers[-1] == service.tasks_revision
+
+
 def test_a_second_request_in_the_same_chat_waits_and_sees_the_first_answer(tmp_path: Path):
     histories: list[list[str]] = []
 

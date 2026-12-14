@@ -1646,8 +1646,15 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   work). Three styles in the settings ("Notifications", "Tune"): 8-bit (a pulse wave with
   a triangle bass, the default), music box (sine with an overtone and an echo), bell (two
   soft notes). The system notification goes silent while our tune plays (two sounds at
-  once would be noise); the system's sound stays the fallback before the page may play.
-  Turned off in the settings, neither plays.
+  once would be noise); the system's sound stays the fallback when the tune did not start
+  (before the page may play, a sound card gone after a sleep: the page waits up to a
+  second for it, and schedules nothing that would play late). Several tasks said at once
+  (after a reconnect) get one tune, the most urgent, and a notification each. Turned off
+  in the settings, neither plays.
+- Each list of the tasks is numbered by the core (`revision`, counted from the clock so a
+  core started again counts on from above): the state and the events come on different
+  channels, and an older list that arrived after a newer one made a task end twice in the
+  window's eyes ("Task done" twice, seen in WebKitGTK). Only a newer list is compared.
 - WebKitGTK starts Web Audio only after the user's own click or key; started once, it may
   start again by itself (also in a hidden page), but a context made without one stays
   silent. So the first click or key starts it and lets it rest at once, and it rests

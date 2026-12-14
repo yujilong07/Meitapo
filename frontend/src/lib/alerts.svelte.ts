@@ -64,28 +64,40 @@ export interface Hearing {
 /** Tell the user about what changed in their tasks; an approval popup leaves once its task
  * no longer waits (answered here or elsewhere). */
 export function alertTasks(before: Task[], after: Task[], hearing: Hearing): void {
-  for (const { task, kind } of changes(before, after)) raise(task, kind, hearing);
+  const found = changes(before, after).sort((a, b) => URGENCY.indexOf(NEWS[a.kind]) - URGENCY.indexOf(NEWS[b.kind]));
+  for (const { task, kind } of found) raise(task, kind);
   for (const alert of alerts.filter((a) => a.sticky)) {
     if (!after.some((task) => task.chat_id === alert.chatId && task.stage === "waiting")) dismiss(alert.id);
   }
+  if (found.length) void say(found.slice(0, MAX_SHOWN), hearing);
 }
 
-function raise(task: Task, kind: AlertKind, { sound, tune }: Hearing): void {
+// The most urgent first: the user is wanted, then not all went well, then done.
+const URGENCY: News[] = ["wanted", "problem", "done"];
+
+const nameOf = (task: Task): string => (task.title || task.request).split("\n")[0].trim();
+
+function raise(task: Task, kind: AlertKind): void {
   for (const old of alerts.filter((a) => a.chatId === task.chat_id)) dismiss(old.id); // one per task
-  const name = (task.title || task.request).split("\n")[0].trim();
-  const alert: Alert = { id: ++next, kind, chatId: task.chat_id, task: name, sticky: kind === "approval" };
+  const alert: Alert = { id: ++next, kind, chatId: task.chat_id, task: nameOf(task), sticky: kind === "approval" };
   alerts.push(alert);
   while (alerts.length > MAX_SHOWN) dismiss(alerts[0].id);
-  // The user's own tune wherever the window is (it plays minimised too); the system's sound
-  // only while the window cannot play one (no click or key of the user's since it opened).
-  const ours = sound && canPlay();
-  if (ours) chime(kind, tune);
-  if (!inFront()) {
-    // A desktop without notifications keeps the popup.
-    const said = { title: tx(`alert.${kind}`), body: name, key: task.chat_id, kind, sound: sound && !ours };
-    post("/notify", said).catch(() => {});
-  }
   if (!alert.sticky && inFront()) timers.set(alert.id, setTimeout(() => dismiss(alert.id), SHOWN_FOR));
+}
+
+/** Heard: one tune for what changed at once, the most urgent (several would play over each
+ * other), wherever the window is (it plays minimised too). Seen while the window is not in
+ * front: the system's notifications, the first with the system's sound when the tune did
+ * not play (no click or key of the user's yet, a sound card that is gone). */
+async function say(found: { task: Task; kind: AlertKind }[], { sound, tune }: Hearing): Promise<void> {
+  const away = !inFront();
+  const ours = sound && canPlay() && (await chime(found[0].kind, tune));
+  if (!away) return;
+  found.forEach(({ task, kind }, i) => {
+    // A desktop without notifications keeps the popup.
+    const said = { title: tx(`alert.${kind}`), body: nameOf(task), key: task.chat_id, kind, sound: sound && !ours && i === 0 };
+    post("/notify", said).catch(() => {});
+  });
 }
 
 export function dismiss(id: number): void {
@@ -96,11 +108,14 @@ export function dismiss(id: number): void {
 }
 
 // A popup raised while the user was away stays until they are back, then for its time.
-window.addEventListener("focus", () => {
+function backInFront(): void {
   for (const alert of alerts) {
     if (!alert.sticky && !timers.has(alert.id)) timers.set(alert.id, setTimeout(() => dismiss(alert.id), SHOWN_FOR));
   }
-});
+}
+window.addEventListener("focus", backInFront);
+// A window shown again keeps its focus from before without a "focus" event.
+document.addEventListener("visibilitychange", () => inFront() && backInFront());
 
 // -- the tunes -------------------------------------------------------------------------
 // Made here, not played from files: nothing to bundle, the same on every system. Short
@@ -193,6 +208,9 @@ let audio: AudioContext | null = null;
 let pulse: PeriodicWave | null = null;
 let unlocked = false; // started once by the user's click or key: it may start again by itself
 let resting: ReturnType<typeof setTimeout> | undefined;
+let suspending: Promise<void> | null = null;
+let starting = 0; // tunes waiting for the sound to start
+const STARTS_IN = 1000; // ms the sound has to start again, else the tune is not played
 
 /** Whether a tune can be heard now: the sound was started once by the user. */
 export function canPlay(): boolean {
@@ -209,7 +227,7 @@ function unlock(): void {
     .resume()
     .then(() => {
       unlocked = true;
-      if (resting === undefined) rest(ctx, 0); // not playing now
+      if (resting === undefined && !starting) rest(ctx, 0); // not playing now
     })
     .catch(() => {});
 }
@@ -222,8 +240,18 @@ function rest(ctx: AudioContext, after: number): void {
   clearTimeout(resting);
   resting = setTimeout(() => {
     resting = undefined;
-    if (ctx.state === "running") ctx.suspend().catch(() => {});
+    if (ctx.state === "running") suspending = ctx.suspend().catch(() => {}).finally(() => (suspending = null));
   }, after);
+}
+
+/** Whether the sound runs now, started again if it rests. It may not start: before the
+ * user's first click or key, or with the sound card gone after a sleep. */
+async function running(ctx: AudioContext): Promise<boolean> {
+  await suspending; // a tune scheduled while it goes to rest would wait there, and come late
+  if (ctx.state !== "running") {
+    await Promise.race([ctx.resume().catch(() => {}), new Promise((done) => setTimeout(done, STARTS_IN))]);
+  }
+  return ctx.state === "running";
 }
 
 /** A pulse a quarter of a period wide, as the old consoles' sound chips made. */
@@ -275,11 +303,14 @@ function play(ctx: AudioContext, voice: Voice, hz: number, at: number, length: n
   return end;
 }
 
-/** Play the tune of this kind of news, in this style (also the settings' "listen"). */
-export function chime(kind: AlertKind, tune: Tune = "chiptune"): void {
-  if (typeof AudioContext === "undefined") return;
+/** Play the tune of this kind of news, in this style (also the settings' "listen");
+ * whether it plays. */
+export async function chime(kind: AlertKind, tune: Tune = "chiptune"): Promise<boolean> {
+  if (typeof AudioContext === "undefined") return false;
   const ctx = (audio ??= new AudioContext());
-  ctx.resume().catch(() => {}); // silent until the user's first click or key (see unlock)
+  starting++;
+  const runs = await running(ctx).finally(() => starting--);
+  if (!runs) return false; // nothing scheduled: it would play late, when started
   const score = SCORES[tune][NEWS[kind]];
   const start = ctx.currentTime + 0.03;
   const out = ctx.createGain();
@@ -304,4 +335,5 @@ export function chime(kind: AlertKind, tune: Tune = "chiptune"): void {
   const tail = (end - ctx.currentTime + (echo.length ? 1.2 : 0.1)) * 1000;
   setTimeout(() => [out, ...echo].forEach((node) => node.disconnect()), tail);
   rest(ctx, tail + 200);
+  return true;
 }

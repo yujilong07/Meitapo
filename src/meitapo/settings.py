@@ -56,7 +56,7 @@ class Notifications(BaseModel):
     """How the window tells the user that a task ended or waits for them (decision 71):
     always a popup in the window, and the system's own when the window is not in front."""
 
-    model_config = ConfigDict(frozen=True, extra="ignore")
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     sound: bool = True  # a short tune with the popup
     tune: Literal["chiptune", "music_box", "bell"] = "chiptune"  # which (lib/alerts.svelte.ts)

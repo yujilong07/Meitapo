@@ -72,10 +72,20 @@ export function notify(error: unknown): void {
   noticeTimer = setTimeout(() => (app.notice = null), 6000);
 }
 
-/** A task that ended or waits for the user is said so (lib/alerts.svelte.ts). */
-function noticeTasks(before: Task[], after: Task[]): void {
+// The newest list of the tasks the alerts were worked out from. The state and the events
+// come on different channels, so an older list can arrive after a newer one (a reconnect):
+// compared with it, a task would end twice. The core numbers each list (`revision`).
+let heard: { revision: number; tasks: Task[] } = { revision: -1, tasks: [] };
+
+/** A task that ended or waits for the user is said so (lib/alerts.svelte.ts); `say` false:
+ * only taken in (the first state: every task would look new). */
+function noticeTasks(tasks: Task[], revision: number, say: boolean): void {
+  if (revision <= heard.revision) return; // older, or the same list again
+  const before = heard.tasks;
+  heard = { revision, tasks };
+  if (!say) return;
   const hearing = app.settings?.notifications;
-  alertTasks(before, after, { sound: hearing?.sound ?? true, tune: hearing?.tune ?? "chiptune" });
+  alertTasks(before, tasks, { sound: hearing?.sound ?? true, tune: hearing?.tune ?? "chiptune" });
 }
 
 async function refresh(): Promise<void> {
@@ -83,6 +93,7 @@ async function refresh(): Promise<void> {
     runtime: RuntimeState;
     chats: ChatSummary[];
     tasks: Task[];
+    tasks_revision: number;
     settings: Settings;
     reviews: ReviewSummary[];
     projects: Project[];
@@ -96,11 +107,10 @@ async function refresh(): Promise<void> {
   app.projects = state.projects;
   app.runtime = state.runtime;
   app.chats = state.chats;
-  const before = app.tasks;
   app.tasks = state.tasks;
   app.reviews = state.reviews;
   app.settings = state.settings;
-  if (app.loaded) noticeTasks(before, state.tasks); // back after a lost connection: what happened meanwhile
+  noticeTasks(state.tasks, state.tasks_revision, app.loaded); // back after a lost connection: what happened meanwhile
   app.loaded = true;
   if (app.current) {
     try {
@@ -135,7 +145,7 @@ function handle(event: AppEvent): void {
       app.reviews = event.reviews;
       break;
     case "tasks":
-      if (app.loaded) noticeTasks(app.tasks, event.tasks); // before the first state, all would look new
+      noticeTasks(event.tasks, event.revision, app.loaded);
       app.tasks = event.tasks;
       break;
     case "review":
@@ -354,10 +364,18 @@ export async function undoFix(findingId: string): Promise<void> {
   await post(`${findingPath(findingId)}/undo`);
 }
 
-/** The sound with a notification: on or off, and which tune. */
-export async function setHearing(change: Partial<Settings["notifications"]>): Promise<void> {
-  const notifications = { sound: true, tune: "chiptune", ...app.settings?.notifications, ...change };
-  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ notifications }) });
+let hearingSaved: Promise<unknown> = Promise.resolve();
+
+/** The sound with a notification: on or off, and which tune. One change after another: the
+ * core takes the pair whole, so a second one made from the settings before the first was
+ * saved would undo it. */
+export function setHearing(change: Partial<Settings["notifications"]>): Promise<void> {
+  const saving = hearingSaved.then(async () => {
+    const notifications = { sound: true, tune: "chiptune", ...app.settings?.notifications, ...change };
+    app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ notifications }) });
+  });
+  hearingSaved = saving.catch(() => {});
+  return saving;
 }
 
 export async function setThinking(thinking: boolean): Promise<void> {

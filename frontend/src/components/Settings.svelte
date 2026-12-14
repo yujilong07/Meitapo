@@ -91,14 +91,14 @@
   const tune = $derived<Tune>(settings?.notifications?.tune ?? "chiptune");
   /** A tune picked is heard at once. */
   function pickTune(next: Tune) {
-    chime("done", next);
+    void chime("done", next);
     run(() => setHearing({ tune: next }));
   }
   /** All three of the tune: done, the user wanted, not all went well. */
   let listening: ReturnType<typeof setTimeout>[] = [];
   function listen() {
     listening.forEach(clearTimeout);
-    listening = (["done", "approval", "error"] as const).map((kind, i) => setTimeout(() => chime(kind, tune), i * 1300));
+    listening = (["done", "approval", "error"] as const).map((kind, i) => setTimeout(() => void chime(kind, tune), i * 1300));
   }
 
   const resetLook = <K extends keyof Appearance>(key: K) => () => setLook(key, DEFAULT_LOOK[key]);

@@ -21,7 +21,7 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +87,31 @@ def command(platform: str, title: str, body: str, notify_send: str | None, sound
     return None
 
 
+def body_text(body: str, markup: bool) -> str:
+    """The body as the notification service reads it: escaped where it reads markup (a
+    task named `A & <B>` stays that), as it is where it does not (it would show `&amp;`)."""
+    return html.escape(body, quote=False) if markup else body
+
+
+_markup: bool | None = None  # whether the D-Bus service reads markup in the body (asked once)
+
+
+def _reads_markup(bus: Any, Gio: Any, GLib: Any) -> bool:  # GLib modules, from the caller
+    """Asked of the service once (its capabilities); not known: escaped, the safe side."""
+    global _markup
+    if _markup is None:
+        try:
+            reply = bus.call_sync(
+                "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                "GetCapabilities", None, GLib.VariantType("(as)"), Gio.DBusCallFlags.NONE, int(TIMEOUT * 1000), None,
+            )  # fmt: skip
+        except Exception as exc:  # GLib.Error
+            log.info("the notification service's capabilities are not known: %s", exc)
+            return True
+        _markup = "body-markup" in reply.unpack()[0]
+    return _markup
+
+
 def dbus_notify(title: str, body: str, replaces: int, sound: str | None) -> int | None:
     """The freedesktop notification service, called in process through GLib (no program
     to start), with a sound of the desktop's theme (None: silent). The shown
@@ -102,7 +127,8 @@ def dbus_notify(title: str, body: str, replaces: int, sound: str | None) -> int 
             hints["sound-name"] = GLib.Variant("s", sound)
         else:
             hints["suppress-sound"] = GLib.Variant("b", True)
-        args: tuple[object, ...] = (APP_NAME, replaces, str(ICON), title, html.escape(body, quote=False), [], hints, -1)
+        text = body_text(body, _reads_markup(bus, Gio, GLib))
+        args: tuple[object, ...] = (APP_NAME, replaces, str(ICON), title, text, [], hints, -1)
         reply = bus.call_sync(
             "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
             "Notify", GLib.Variant("(susssasa{sv}i)", args), GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE,
@@ -136,13 +162,12 @@ class Notifier:
         chime: Kind | None = kind if sound else None
         try:
             if self._platform.startswith("linux"):
-                with self._lock:
+                with self._lock:  # whole: two of one task at once would both replace nothing
                     replaces = self._shown.get(key, 0) if key else 0
-                shown = self._bus(title, body, replaces, SOUNDS[chime] if chime else None)
+                    shown = self._bus(title, body, replaces, SOUNDS[chime] if chime else None)
+                    if shown is not None and key:
+                        self._shown[key] = shown
                 if shown is not None:
-                    if key:
-                        with self._lock:
-                            self._shown[key] = shown
                     return True
             made = command(self._platform, title, body, self._which("notify-send"), chime)
             if made is None:

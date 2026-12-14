@@ -412,7 +412,7 @@ export type AppEvent = (
   | { type: "runtime"; state: RuntimeState }
   | { type: "chats"; chats: ChatSummary[] }
   | { type: "projects"; projects: Project[] }
-  | { type: "tasks"; tasks: Task[] }
+  | { type: "tasks"; tasks: Task[]; revision: number }
   | { type: "chat"; chat: Chat }
   | { type: "delta"; chat_id: string; message_id: string; content: string; reasoning: string }
   | { type: "message"; chat_id: string; message: Message }

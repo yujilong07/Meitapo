@@ -300,6 +300,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "runtime": ctx.runtime.state.model_dump(mode="json"),
             "chats": ctx.chats.list(),
             "tasks": ctx.chats.tasks.views(),
+            "tasks_revision": ctx.chats.tasks_revision,
             "projects": ctx.chats.project_views(),
             "reviews": ctx.reviews.list() if ctx.reviews else [],
             "settings": settings.view(),

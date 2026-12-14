@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from test_app import ORIGIN, _app
 
-from meitapo.app.notifier import BODY_LENGTH, Notifier, clip, command
+from meitapo.app.notifier import BODY_LENGTH, Notifier, body_text, clip, command
 from meitapo.app.server import TOKEN_HEADER, create_app
 from meitapo.settings import load_settings
 
@@ -85,6 +85,34 @@ def test_on_linux_a_task_has_one_notification_at_a_time():
     assert [replaces for _, _, replaces in sent] == [0, 7, 0]
 
 
+def test_two_notifications_of_one_task_at_once_still_replace_each_other():
+    """The API runs each request in a worker thread: both read "nothing shown" before
+    either was shown, and the task had two notifications side by side."""
+    import threading
+    import time
+
+    sent: list[int] = []
+    ids = iter([7, 8])
+
+    def bus(title: str, body: str, replaces: int, sound: str | None) -> int:
+        sent.append(replaces)
+        time.sleep(0.05)  # the service answers
+        return next(ids)
+
+    notifier = Notifier(platform="linux", run=Runs(), which=lambda _: None, bus=bus)
+    both = [threading.Thread(target=notifier, args=(title, "Задача"), kwargs={"key": "chat1"}) for title in "ab"]
+    for thread in both:
+        thread.start()
+    for thread in both:
+        thread.join()
+    assert sent == [0, 7]
+
+
+def test_the_body_is_escaped_only_for_a_service_that_reads_markup():
+    assert body_text("A & <B>", markup=True) == "A &amp; &lt;B&gt;"
+    assert body_text("A & <B>", markup=False) == "A & <B>"  # it would show "&amp;"
+
+
 def test_without_a_notification_service_linux_tries_notify_send_and_never_raises():
     runs = Runs()
     notifier = Notifier(platform="linux", run=runs, which=lambda name: f"/usr/bin/{name}", bus=lambda *a: None)
@@ -134,6 +162,8 @@ def test_the_sound_is_a_setting_kept_by_the_core(tmp_path: Path):
         assert client.patch("/api/settings", headers=headers, json={"notifications": quiet}).json()["notifications"] == quiet
         bad = {"sound": True, "tune": "a famous theme"}
         assert client.patch("/api/settings", headers=headers, json={"notifications": bad}).status_code == 422
+        extra = {"sound": True, "tune": "bell", "volume": 11}
+        assert client.patch("/api/settings", headers=headers, json={"notifications": extra}).status_code == 422
     saved = load_settings(tmp_path / "settings.json").notifications
     assert (saved.sound, saved.tune) == (False, "music_box")
 
@@ -144,3 +174,5 @@ def test_a_sound_setting_that_cannot_be_read_resets_only_itself(tmp_path: Path):
     settings = load_settings(path)
     assert settings.thinking is True and settings.notifications.sound is True
     assert settings.notifications.tune == "music_box"  # the part it can read is kept
+    path.write_text(json.dumps({"notifications": {"sound": False, "volume": 11}}))  # a newer version's
+    assert load_settings(path).notifications.sound is False

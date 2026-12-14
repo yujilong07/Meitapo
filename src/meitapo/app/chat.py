@@ -790,6 +790,10 @@ class ChatService:
         self._search_key = search_key  # read at each search, so a key set in the settings counts at once
         # Every request is a task; one runs at a time, the rest wait in order (app/tasks.py).
         self.tasks = tasks or TaskStore(self.root.parent / "tasks.json")
+        # Which list of the tasks is newer, for the window (its state and the events may
+        # arrive out of order). Counted from the clock, so a core started again counts on
+        # from above the one before it.
+        self.tasks_revision = time.time_ns() // 1_000_000
         self._running: Task | None = None
         # Projects and their features group chats (app/projects.py).
         self.projects = projects or ProjectStore(self.root.parent / "projects.json")
@@ -1185,7 +1189,8 @@ class ChatService:
             self._publish_tasks()  # saved with the next stage change
 
     def _publish_tasks(self) -> None:
-        self.bus.publish("tasks", tasks=self.tasks.views())
+        self.tasks_revision += 1
+        self.bus.publish("tasks", tasks=self.tasks.views(), revision=self.tasks_revision)
 
     # -- projects (app/projects.py) -------------------------------------------
 
