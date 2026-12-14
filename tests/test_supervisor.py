@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -77,6 +79,62 @@ def test_a_stub_called_done_goes_back_and_a_fresh_review_passes_the_fix(home: Pa
     assert (home / "project" / "admin.py").read_text() == REAL
     assert last_words(chat) == "Виправив." and chat.messages[-1] is notes[1]  # the verdict under the words
     assert all(m.kind != "stuck" for m in chat.messages)
+
+
+PYTHON = shlex.quote(sys.executable)
+STUB_PROGRAM = "def stats(db=None):\n    return {'occupancy': 0.75}\n\n\nprint(stats())\n"
+REAL_PROGRAM = "def stats(db=None):\n    return {'occupancy': 3 / 4 if db is None else db.ratio()}\n\n\nprint(stats())\n"
+
+
+def test_the_apps_own_build_is_reviewed_like_the_models_work(home: Path, tmp_path: Path):
+    """A project the app built ended at its passing check: no review looked at it, while
+    the same files written by the model's own steps were reviewed. Now the same review:
+    what blocks goes back to the model, and a fresh review looks at the fix."""
+    plan = {"folder": "~/project/stats", "files": [{"path": "admin.py", "purpose": "prints the occupancy"}],
+            "start": f"{PYTHON} admin.py", "kind": "program"}  # fmt: skip
+    # The check of the changed code runs from the repository's root (~/project has .git).
+    program = json.dumps({"start": f"{PYTHON} stats/admin.py", "kind": "program"})
+    read = sse(call("read_file", {"path": "~/project/stats/admin.py"}))  # the app wrote it: read before a rewrite
+    fixed = sse(call("write_file", {"path": "~/project/stats/admin.py", "content": REAL_PROGRAM}))
+    chat, model = run_task(
+        home, tmp_path, "Створи в ~/project/stats програму, що друкує статистику зайнятості.",
+        [read, fixed, words("Виправив."), words("Виправив.")],
+        guided=[json.dumps(plan), STUB_PROGRAM, BLOCKS, ENDS, program, ENDS, PASS], supervise=True,
+    )  # fmt: skip
+    first, second = reviews(model)
+    assert "=== ~/project/stats/admin.py (new)" in first["messages"][1]["content"]  # the build's own file
+    notes = [m for m in chat.messages if m.kind == "supervisor"]
+    assert [json.loads(n.detail["review"])["blocking"] for n in notes] == [True, False]
+    assert "[P1] admin.py:2: a fixed number instead of the occupancy" in notes[0].content  # sent to the model
+    assert "a fixed number" in model.stepped[0]["messages"][-1]["content"]
+    assert "db.ratio()" in second["messages"][1]["content"]  # the new review sees the fix
+    assert (home / "project" / "stats" / "admin.py").read_text() == REAL_PROGRAM
+    assert all(m.kind != "stuck" for m in chat.messages)
+
+
+def test_the_apps_own_repair_is_reviewed(home: Path, tmp_path: Path):
+    """The app's repair passed the failing check, the model said so, and the task ended
+    unreviewed: the review now looks at the repair's change, as at the model's own."""
+    project = home / "project" / "calc"
+    project.mkdir()
+    (project / "calc.py").write_text("def double(x):\n    return x + x + 1\n")
+    (project / "check.py").write_text("from calc import double\n\nassert double(2) == 4, double(2)\nprint('PASS')\n")
+    fix = {"cause": "double adds 1.", "action": "edit_file", "path": "calc.py", "old": "    return x + x + 1",
+           "new": "    return x + x", "content": "", "command": ""}  # fmt: skip
+    passes = json.dumps({"requirements": [{"requirement": "check.py passes", "status": "done", "where": "calc.py:2"}],
+                         "claims": [], "findings": []})  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        [words("Виправив double у calc.py, check.py проходить.")],
+        guided=[json.dumps({"command": f"{PYTHON} check.py"}), json.dumps(fix), passes], supervise=True,
+    )  # fmt: skip
+    (review,) = reviews(model)
+    seen = review["messages"][1]["content"]
+    assert "~/project/calc/calc.py" in seen and "-    return x + x + 1" in seen and "+    return x + x" in seen
+    assert "Виправив double у calc.py" in seen  # the words it judges
+    note = next(m for m in chat.messages if m.kind == "supervisor")
+    assert note.content == "" and json.loads(note.detail["review"])["blocking"] is False  # shown, not sent
+    assert chat.messages[-1] is note
 
 
 def test_the_review_rounds_end_with_an_honest_report(home: Path, tmp_path: Path):

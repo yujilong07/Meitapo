@@ -1444,10 +1444,13 @@ class ChatService:
                 else:
                     if not result.problem:
                         failure = await self._built(chat, result, changed, touched)
-                        if not failure:
-                            return
-                        end_rounds += 1  # the user's checks fail: the model fixes it
-                        stuck = self._hooks_failed(chat, result.answer, failure, end_rounds)
+                        if failure:
+                            end_rounds += 1  # the user's checks fail: the model fixes it
+                            stuck = self._hooks_failed(chat, result.answer, failure, end_rounds)
+                        else:  # reviewed like the model's own work; what blocks goes to the model
+                            reviews, stuck, blocked = await self._review_round(chat, result.answer, touched, reviews)
+                            if not blocked:
+                                return
                     else:
                         handoffs += 1  # built, but broken: the model debugs it with the tools
                         self._handoff(chat, result)
@@ -1463,13 +1466,25 @@ class ChatService:
                         if not result.problem:  # it passes now (or the user said no): the words
                             answer = self._next_answer(chat)
                             await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
-                            return
-                        handoffs += 1  # the app could not fix it: the model debugs it with the tools
-                        checks = await asyncio.to_thread(guided.failed_checks, result.output, folder)
-                        # kept on the note, so a resumed task still guards the same check
-                        self._handoff(chat, result, repro={
-                            "repro": str(folder), "repro_command": command, "checks": json.dumps(checks),
-                        })  # fmt: skip
+                            if answer.status != "done":
+                                return
+                            # Then the end of the model's own work: the user's checks, the review.
+                            self._app_changes(chat, changed, touched)
+                            failure = await self._end_hooks(chat, answer, touched) if touched else ""
+                            if failure:
+                                end_rounds += 1
+                                stuck = self._hooks_failed(chat, answer, failure, end_rounds)
+                            else:
+                                reviews, stuck, blocked = await self._review_round(chat, answer, touched, reviews)
+                                if not blocked:
+                                    return
+                        else:
+                            handoffs += 1  # the app could not fix it: the model debugs it with the tools
+                            checks = await asyncio.to_thread(guided.failed_checks, result.output, folder)
+                            # kept on the note, so a resumed task still guards the same check
+                            self._handoff(chat, result, repro={
+                                "repro": str(folder), "repro_command": command, "checks": json.dumps(checks),
+                            })  # fmt: skip
                         answer = self._next_answer(chat)
             for step in range(MAX_STEPS):
                 if step:
@@ -1539,10 +1554,16 @@ class ChatService:
                         continue
                     if not result.problem:
                         failure = await self._built(chat, result, changed, touched)
-                        if not failure:
+                        if failure:
+                            end_rounds += 1
+                            stuck = self._hooks_failed(chat, result.answer, failure, end_rounds) or stuck
+                            continue
+                        if final:
                             return
-                        end_rounds += 1
-                        stuck = self._hooks_failed(chat, result.answer, failure, end_rounds) or stuck
+                        reviews, blocked_by, blocked = await self._review_round(chat, result.answer, touched, reviews)
+                        if not blocked:
+                            return
+                        stuck = blocked_by or stuck
                         continue
                     handoffs += 1
                     self._handoff(chat, result)
@@ -1651,24 +1672,12 @@ class ChatService:
                             end_rounds += 1
                             stuck = self._hooks_failed(chat, answer, failure, end_rounds) or stuck
                             continue
-                    if self._supervise_on and touched and not final and not waits:
+                    if not final and not waits:
                         # The supervisor: a fresh look at the work. What blocks goes back to
                         # the model; the next round is a new review of the result.
-                        found = await self._supervise(chat, answer, touched)
-                        reviews += 1
-                        if found is not None and found.blocking:
-                            if reviews < MAX_REVIEWS:
-                                self._add_note(chat, answer, Message(
-                                    role="note", kind="supervisor", content=found.note(),
-                                    detail={"review": json.dumps(found.view(), ensure_ascii=False), "round": str(reviews)},
-                                ))  # fmt: skip
-                                continue
-                            stuck = "review_failed"
-                            self._add_note(chat, answer, Message(
-                                role="note", kind="supervisor",
-                                detail={"review": json.dumps(found.view(), ensure_ascii=False), "round": str(reviews)},
-                            ))  # fmt: skip
-                            self._stuck(chat, stuck, failure=found.summary())
+                        reviews, blocked_by, blocked = await self._review_round(chat, answer, touched, reviews)
+                        if blocked:
+                            stuck = blocked_by or stuck
                             continue
                     self._mark_question(chat, answer, reply)
                     return
@@ -2257,6 +2266,44 @@ class ChatService:
                 detail={"review": json.dumps(found.view(), ensure_ascii=False), **by},
             ))  # fmt: skip
         return found
+
+    async def _review_round(
+        self, chat: Chat, answer: Message, touched: dict[Path, str | None], reviews: int
+    ) -> tuple[int, str, bool]:
+        """The supervisor's round at the end of work that changed code, the model's or the
+        app's own (a build, a repair): the same review for both. What blocks goes back to
+        the model as a note; after MAX_REVIEWS rounds it must report instead. Returns the
+        rounds so far, the stuck reason ("review_failed" or "") and whether the work goes on."""
+        if not (self._supervise_on and touched):
+            return reviews, "", False
+        found = await self._supervise(chat, answer, touched)
+        reviews += 1
+        if found is None or not found.blocking:
+            return reviews, "", False
+        review = json.dumps(found.view(), ensure_ascii=False)
+        if reviews < MAX_REVIEWS:
+            self._add_note(chat, answer, Message(
+                role="note", kind="supervisor", content=found.note(), detail={"review": review, "round": str(reviews)},
+            ))  # fmt: skip
+            return reviews, "", True
+        self._add_note(chat, answer, Message(
+            role="note", kind="supervisor", detail={"review": review, "round": str(reviews)},
+        ))  # fmt: skip
+        self._stuck(chat, "review_failed", failure=found.summary())
+        return reviews, "review_failed", True
+
+    def _app_changes(self, chat: Chat, changed: builtins.list[Path], touched: dict[Path, str | None]) -> None:
+        """The files the app's own steps changed in this task (a build, a repair's fixes)
+        count as the task's changes: to check and review as the model's would be."""
+        for message in self._current(chat):
+            for call in message.tool_calls:
+                if call.app and call.change is not None and call.change.status == "applied":
+                    try:
+                        path = Path(self.changes.get(call.change.id).path)
+                    except ChangeError:
+                        continue
+                    if path not in changed:
+                        self._record_change(chat, call, changed, touched)
 
     def _mark_question(self, chat: Chat, answer: Message, reply: guided.Waiting | None) -> None:
         """Last words that wait on the user become the question, with options, so the
@@ -3063,7 +3110,7 @@ class ChatService:
         self, chat: Chat, result: CheckResult, changed: builtins.list[Path], touched: dict[Path, str | None]
     ) -> str:
         """After an app-led build that passed its check: its files count as the task's
-        changes (to check and review if the work goes on), then the user's end hooks run.
+        changes (to check and review), then the user's end hooks run.
         What still fails, or "": no model read the build's write hooks, so those that still
         fail (each command's last run: the file as it is now) are said too."""
         latest: dict[str, ToolCall] = {}
@@ -3071,13 +3118,7 @@ class ChatService:
             for call in message.tool_calls:
                 if call.name == userhooks.TOOL and call.detail.get("event") == "after_write":
                     latest[call.arguments] = call
-                if call.app and call.change is not None and call.change.status == "applied":
-                    try:
-                        path = Path(self.changes.get(call.change.id).path)
-                    except ChangeError:
-                        continue
-                    if path not in changed:
-                        self._record_change(chat, call, changed, touched)
+        self._app_changes(chat, changed, touched)
         failures = [
             c.output for c in latest.values()
             if c.status == "error" and c.command is not None and c.command.exit_code is not None

@@ -95,6 +95,9 @@ questions are answered in words, as the model would answer them on its own.
 - **A repair in a named folder** is app-led like a build (`_repair`): the model names
   the command that shows the problem (`guided.repro_command`), the app runs it and
   debugs it (`_guided_check`); the free loop only takes over what that cannot fix.
+- **The app's own work ends as the model's does** (decision 72): a build or a repair
+  that passes its check goes through the user's end hooks and the supervisor; what they
+  find goes to the model's loop as a note.
 - **Code changed inside a project** is checked before the final words (`_verify`).
 - **A check the app cannot fix** (same failure again, a second refused fix, out of
   rounds) is handed back to the model's tool loop with the failure (`HANDOFF`,
@@ -174,6 +177,7 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   dismissed (kept in the form, never sent): Gemma 4 12B reported such a P0 twice, and the
   model chased it until the same step was refused.
 - Plain answers and questions are not reviewed; a task that only read files is not either.
+  The app's own build or repair is (`_review_round`): it changed code like any other work.
 - **Who reviews** (`app/reviewer.py`, decision 55): the strongest installed model at least
   1.5 times as strong as the main one that reviews at 3 tok/s or faster, started for the
   review and stopped after it; beside the main model when both fit, else in its place (the

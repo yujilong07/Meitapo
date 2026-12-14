@@ -1306,10 +1306,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   hook's result (the file stays written: a hook is a check, not an approval); before a
   command as its refusal; at the end as a note that sends the task back, at most 3
   times, then the model reports (`stuck: hook_failed`). End hooks run before the
-  supervisor: no review of work the user's own check refuses. An app-led build that
-  passes its check ends the task by itself, so the end hooks run there too; a failure
-  hands its files to the model as the task's changes, with any write hook of the build
-  that still fails (no model read those steps).
+  supervisor: no review of work the user's own check refuses. An app-led build (and,
+  since decision 72, an app-led repair) that passes its check runs the end hooks too; a
+  failure hands its files to the model as the task's changes, with any write hook of the
+  build that still fails (no model read those steps).
 - Each run is a step of the app's (`ToolCall` named `hook`, `approved="always"`), shown
   like a command with its output live, and stopped with the task. A hook has 5 minutes
   (a test suite), not the 2 of a model's command. `{file}` is quoted for the shell the
@@ -1671,3 +1671,34 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   falling 1.1 s; music box about 1.2 s with its echo; bell 0.45 s). Not checked: how
   they sound to a person (no one listened), macOS and Windows (no such machine here), and
   clicking a system notification (it does not open the task yet).
+
+## 72. The app's own build and repair are reviewed like the model's work (2026-12-14)
+- Found while checking decision 70: no real run on this machine reached a review,
+  because Qwen3 1.7B's tasks ended app-led. A build the app led (`_guided`, at a task's
+  start or through `build_project`) ended at its passing check with the user's end hooks
+  only; a repair the app led (`_repair`) ended with the model's words, with neither the
+  end hooks nor the review. The same files written by the model's own steps went through
+  both. So the work of the smallest models, which the app leads most, was the work the
+  supervisor never saw.
+- Now one round (`_review_round`) ends the work in all three places: the app's build, the
+  app's repair, and the model's loop. The files the app's steps changed count as the
+  task's (`_app_changes`), the user's end hooks run first (no review of work they
+  refuse), then the review; what blocks goes to the model's loop as the usual note, and
+  the rounds count on there (`MAX_REVIEWS`), so a task still ends in a result or an honest
+  report. A file the app wrote is read before the model writes it whole (the `UNREAD`
+  rule holds: the model's own context never saw it).
+- Rejected: reviewing only builds (a repair changes code the user did not see written,
+  more so than a build); trusting the app's check instead of a review (the check proves
+  that the code runs, not that it does what was asked: a stub that prints a fixed number
+  passes it).
+- Checked through the real path (`meitapo eval --only py-new-wc,py-average`, a new round
+  each): Qwen3 1.7B, reviewed by Gemma 4 12B in its place, and Gemma 4 12B reviewing
+  itself (the smallest and the largest model here). Qwen3 1.7B's app-built `wc.py` passed
+  the app's check but printed words, characters, lines: the new review found it (P1, the
+  order the request gives), the model swapped it, a second review passed it, and the
+  scenario's check passed (`3 9 45`); before this change the task ended there with the
+  wrong program. Gemma 4 12B: the review after its app-led build and after its app-led
+  repair passed both; 0.5 min each, both passed. Seen too, not changed here: on Qwen3
+  1.7B's repair, handed to the model's loop, the reviewer called the fix of the code under
+  test wrong ("the request asked to fix check_stats.py"); the next change gives the
+  reviewer that fact.

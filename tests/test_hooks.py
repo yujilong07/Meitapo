@@ -257,6 +257,36 @@ def test_an_app_led_build_runs_the_end_hooks_too(home: Path, tmp_path: Path):
     assert chat.messages[-1].content == "Готово, з notes.md." and not model.steps
 
 
+def test_an_app_led_repair_runs_the_end_hooks_too(home: Path, tmp_path: Path):
+    """The app's repair that passed the failing check ended the task with the model's words,
+    and the user's end hooks never ran: they decide there too, and a failure goes back to
+    the model."""
+    import shlex
+    import sys
+
+    project = home / "project" / "calc"
+    project.mkdir()
+    (project / "calc.py").write_text("def double(x):\n    return x + x + 1\n")
+    (project / "check.py").write_text("from calc import double\n\nassert double(2) == 4, double(2)\nprint('PASS')\n")
+    check = Hook(event="task_end", command="test -f CHANGES.md || { echo 'CHANGES.md missing'; exit 1; }",
+                 folder=str(project))  # fmt: skip
+    fix = {"cause": "double adds 1.", "action": "edit_file", "path": "calc.py", "old": "    return x + x + 1",
+           "new": "    return x + x", "content": "", "command": ""}  # fmt: skip
+    changes = call("write_file", {"path": "~/project/calc/CHANGES.md", "content": "- double fixed\n"})
+    ends = json.dumps({"waits": False, "goes_on": False, "options": []})
+    run = json.dumps({"start": f"{shlex.quote(sys.executable)} check.py", "kind": "program"})
+    chat, model = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        [words("Виправив double."), sse(changes), sse(DONE), words("Виправив double, додав CHANGES.md.")],
+        guided=[json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"}), json.dumps(fix), ends, run],
+        hooks=[check],
+    )  # fmt: skip
+    ran = [c for c in calls(chat) if c.name == "hook"]
+    assert [c.status for c in ran] == ["error", "done"]  # after the repair, then after the model's step
+    assert told(model, "CHANGES.md missing")
+    assert chat.messages[-1].content == "Виправив double, додав CHANGES.md." and not model.steps
+
+
 def test_a_build_s_failing_write_hooks_reach_the_model(home: Path, tmp_path: Path):
     """No model reads the steps of a build the app leads: a write hook that still fails
     when it passes its check hands the work to the model, with what the hook said."""
