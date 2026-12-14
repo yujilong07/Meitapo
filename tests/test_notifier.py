@@ -128,14 +128,19 @@ def test_the_sound_is_a_setting_kept_by_the_core(tmp_path: Path):
     app, _ = _app(tmp_path)
     headers = {TOKEN_HEADER: "secret"}
     with TestClient(app, base_url=ORIGIN) as client:
-        assert client.get("/api/state", headers=headers).json()["settings"]["notifications"] == {"sound": True}
-        shown = client.patch("/api/settings", headers=headers, json={"notifications": {"sound": False}}).json()
-        assert shown["notifications"] == {"sound": False}
-    assert load_settings(tmp_path / "settings.json").notifications.sound is False
+        start = client.get("/api/state", headers=headers).json()["settings"]["notifications"]
+        assert start == {"sound": True, "tune": "chiptune"}
+        quiet = {"sound": False, "tune": "music_box"}
+        assert client.patch("/api/settings", headers=headers, json={"notifications": quiet}).json()["notifications"] == quiet
+        bad = {"sound": True, "tune": "a famous theme"}
+        assert client.patch("/api/settings", headers=headers, json={"notifications": bad}).status_code == 422
+    saved = load_settings(tmp_path / "settings.json").notifications
+    assert (saved.sound, saved.tune) == (False, "music_box")
 
 
 def test_a_sound_setting_that_cannot_be_read_resets_only_itself(tmp_path: Path):
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"thinking": True, "notifications": {"sound": "loud"}}))
+    path.write_text(json.dumps({"thinking": True, "notifications": {"sound": "loud", "tune": "music_box"}}))
     settings = load_settings(path)
     assert settings.thinking is True and settings.notifications.sound is True
+    assert settings.notifications.tune == "music_box"  # the part it can read is kept

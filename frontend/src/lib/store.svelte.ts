@@ -74,7 +74,8 @@ export function notify(error: unknown): void {
 
 /** A task that ended or waits for the user is said so (lib/alerts.svelte.ts). */
 function noticeTasks(before: Task[], after: Task[]): void {
-  alertTasks(before, after, app.settings?.notifications?.sound ?? true);
+  const hearing = app.settings?.notifications;
+  alertTasks(before, after, { sound: hearing?.sound ?? true, tune: hearing?.tune ?? "chiptune" });
 }
 
 async function refresh(): Promise<void> {
@@ -353,8 +354,10 @@ export async function undoFix(findingId: string): Promise<void> {
   await post(`${findingPath(findingId)}/undo`);
 }
 
-export async function setSound(sound: boolean): Promise<void> {
-  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ notifications: { sound } }) });
+/** The sound with a notification: on or off, and which tune. */
+export async function setHearing(change: Partial<Settings["notifications"]>): Promise<void> {
+  const notifications = { sound: true, tune: "chiptune", ...app.settings?.notifications, ...change };
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ notifications }) });
 }
 
 export async function setThinking(thinking: boolean): Promise<void> {

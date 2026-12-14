@@ -21,7 +21,7 @@
   import { onMount, tick, type Component } from "svelte";
   import { ACCENTS, DEFAULT_LOOK, SIZES, applyAppearance, look, setLook as saveLook } from "../lib/appearance.svelte";
   import type { Accent, Appearance, Density, Detail, Language, Theme } from "../lib/appearance.svelte";
-  import { chime } from "../lib/alerts.svelte";
+  import { chime, type Tune } from "../lib/alerts.svelte";
   import { bytes, memory, speed, tokens } from "../lib/format";
   import { t, tf, tx } from "../lib/i18n";
   import { place } from "../lib/slide";
@@ -42,7 +42,7 @@
     removeCommandRule,
     removeHook,
     setShare,
-    setSound,
+    setHearing,
     setSpeed,
     setThinking,
     setWorkspaces,
@@ -86,6 +86,20 @@
   type Row = { id: string; changed?: boolean; reset?: () => void };
   type Group = { id: string; rows?: Row[] };
   type Section = { id: string; icon: Component; color: string; groups: Group[] };
+
+  const TUNES: Tune[] = ["chiptune", "music_box", "bell"];
+  const tune = $derived<Tune>(settings?.notifications?.tune ?? "chiptune");
+  /** A tune picked is heard at once. */
+  function pickTune(next: Tune) {
+    chime("done", next);
+    run(() => setHearing({ tune: next }));
+  }
+  /** All three of the tune: done, the user wanted, not all went well. */
+  let listening: ReturnType<typeof setTimeout>[] = [];
+  function listen() {
+    listening.forEach(clearTimeout);
+    listening = (["done", "approval", "error"] as const).map((kind, i) => setTimeout(() => chime(kind, tune), i * 1300));
+  }
 
   const resetLook = <K extends keyof Appearance>(key: K) => () => setLook(key, DEFAULT_LOOK[key]);
   const lookRow = (id: string, key: keyof Appearance): Row => ({
@@ -140,7 +154,10 @@
       groups: [
         {
           id: "alerts",
-          rows: [{ id: "sound", changed: settings?.notifications?.sound === false, reset: () => run(() => setSound(true)) }],
+          rows: [
+            { id: "sound", changed: settings?.notifications?.sound === false, reset: () => run(() => setHearing({ sound: true })) },
+            { id: "tune", changed: (settings?.notifications?.tune ?? "chiptune") !== "chiptune", reset: () => pickTune("chiptune") },
+          ],
         },
       ],
     },
@@ -400,8 +417,10 @@
   {:else if row.id === "motion"}
     <Switch on={look.reduce_motion} label={t("settings.motion.name")} onchange={(on) => setLook("reduce_motion", on)} />
   {:else if row.id === "sound"}
-    <button class="btn small" onclick={() => chime("done")}><Play size={12} /> {t("settings.sound.try")}</button>
-    <Switch on={settings?.notifications?.sound ?? true} label={t("settings.sound.name")} onchange={(on) => run(() => setSound(on))} />
+    <Switch on={settings?.notifications?.sound ?? true} label={t("settings.sound.name")} onchange={(on) => run(() => setHearing({ sound: on }))} />
+  {:else if row.id === "tune"}
+    <button class="btn small" onclick={listen}><Play size={12} /> {t("settings.sound.try")}</button>
+    <Segmented options={TUNES} value={tune} label={(v) => tx(`settings.tune.${v}`)} onpick={pickTune} />
   {/if}
 {/snippet}
 
@@ -668,7 +687,7 @@
               {#if group.rows}
                 <div class="rows">
                   {#each group.rows as row (row.id)}
-                    <div class="srow" class:wide={row.id === "theme"}>
+                    <div class="srow" class:wide={row.id === "theme" || row.id === "tune"}>
                       <div class="tx">
                         <b>{tx(`settings.${row.id}.name`)}{@render changedChip(row)}</b>
                         <span class="d">{@render description(row)}</span>

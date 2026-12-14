@@ -58,7 +58,8 @@ class Notifications(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    sound: bool = True  # a short chime with the popup
+    sound: bool = True  # a short tune with the popup
+    tune: Literal["chiptune", "music_box", "bell"] = "chiptune"  # which (lib/alerts.svelte.ts)
 
 
 class Settings(BaseModel):
@@ -80,14 +81,21 @@ class Settings(BaseModel):
     @field_validator("notifications", mode="before")
     @classmethod
     def _notifications_or_default(cls, value: object) -> object:
-        """One this version cannot read (an edit by hand) is the default, never an error
-        that resets every setting (load_settings falls back to the defaults on any error)."""
+        """Each part read on its own: one this version cannot read (an edit by hand, a tune
+        of a newer version) is its default alone, never an error that resets every setting
+        (load_settings falls back to the defaults on any error)."""
         if isinstance(value, Notifications):
             return value
-        try:
-            return Notifications.model_validate(value)
-        except ValidationError:
+        if not isinstance(value, dict):
             return Notifications()
+        kept = {}
+        for name, item in value.items():
+            try:
+                Notifications.model_validate({name: item})
+            except ValidationError:
+                continue
+            kept[name] = item
+        return Notifications.model_validate(kept)
 
     @field_validator("command_rules", mode="before")
     @classmethod

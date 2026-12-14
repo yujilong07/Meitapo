@@ -1636,18 +1636,31 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   PowerShell. The text goes as data (arguments, the environment), never inside a command;
   a later notification of a task replaces its earlier one where the system can. Never
   raises: a desktop without notifications keeps the popup.
-- The sound: in front, a chime the window makes itself (Web Audio: two soft notes, no file
-  to bundle, the same everywhere); not in front, the system's own notification sound,
-  asked with the notification (a minimised web view may not play, and two sounds at once
-  would be noise). A notification the system did not show: the window's chime. Turned
-  off in the settings ("Notifications"), neither plays.
+- The sound: a short tune the window plays itself (Web Audio, synthesised: no file to
+  bundle, the same on every system), in front or not: Web Audio plays in a hidden or
+  minimised WebKitGTK page (measured). Three kinds, so the ear knows which without
+  looking: rising when a task is done, a call when the user is wanted, falling when not
+  all went well. The owner asked for something pleasant and a little playful, in the
+  spirit of the games they like (JoJo, Minecraft, Deltarune); the tunes are Meitapo's
+  own, in a style, never a melody taken from a game or a show (that is someone else's
+  work). Three styles in the settings ("Notifications", "Tune"): 8-bit (a pulse wave with
+  a triangle bass, the default), music box (sine with an overtone and an echo), bell (two
+  soft notes). The system notification goes silent while our tune plays (two sounds at
+  once would be noise); the system's sound stays the fallback before the page may play.
+  Turned off in the settings, neither plays.
 - WebKitGTK starts Web Audio only after the user's own click or key; started once, it may
-  start again by itself. So the first click or key starts it and lets it rest at once, and
-  it rests again after each chime (a running one keeps the sound card busy).
+  start again by itself (also in a hidden page), but a context made without one stays
+  silent. So the first click or key starts it and lets it rest at once, and it rests
+  again after each tune (a running one keeps the sound card busy). Until that first click
+  or key, the system's notification sound says it instead.
 - Checked through the real path: the core and a real model (Qwen3 1.7B) with the window in
   WebKitGTK (offscreen, private mode): a write waiting for approval raised its popup and,
-  the window not in front, one D-Bus notification with the sound "message-new-instant"
-  (seen with `dbus-monitor`), no chime of the page; in front, the chime played (Web Audio
-  ran) and no system notification; the end raised "Task done"; the switch saved the
-  setting. Not checked: the sound itself (no one listened), macOS and Windows (no such
-  machine here), and clicking a system notification (it does not open the task yet).
+  the window not in front, one D-Bus notification (seen with `dbus-monitor`): before the
+  first click with the sound "message-new-instant", after it with `suppress-sound` while
+  the page's own call played; in
+  front, the tune played and no system notification; the end raised "Task done"; the
+  switch and the tune saved the setting. The tunes, recorded from a private PulseAudio
+  sink and read back by pitch, play the written notes (8-bit done 0.7 s, call 0.6 s,
+  falling 1.1 s; music box about 1.2 s with its echo; bell 0.45 s). Not checked: how
+  they sound to a person (no one listened), macOS and Windows (no such machine here), and
+  clicking a system notification (it does not open the task yet).

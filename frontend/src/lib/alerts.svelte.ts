@@ -1,4 +1,4 @@
-// Telling the user that a task ended or waits for them (decision 71): a short chime (unless
+// Telling the user that a task ended or waits for them (decision 71): a short tune (unless
 // turned off in the settings), a popup in the window, and the system's own notification
 // while the window is not in front. Only what the user did not do themselves: their own
 // stop is silent, and so is an interrupted task.
@@ -55,29 +55,35 @@ export function inFront(): boolean {
 let next = 0;
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 
+/** How the user wants to hear it: `tune` when `sound` is on (the settings). */
+export interface Hearing {
+  sound: boolean;
+  tune: Tune;
+}
+
 /** Tell the user about what changed in their tasks; an approval popup leaves once its task
  * no longer waits (answered here or elsewhere). */
-export function alertTasks(before: Task[], after: Task[], sound: boolean): void {
-  for (const { task, kind } of changes(before, after)) raise(task, kind, sound);
+export function alertTasks(before: Task[], after: Task[], hearing: Hearing): void {
+  for (const { task, kind } of changes(before, after)) raise(task, kind, hearing);
   for (const alert of alerts.filter((a) => a.sticky)) {
     if (!after.some((task) => task.chat_id === alert.chatId && task.stage === "waiting")) dismiss(alert.id);
   }
 }
 
-function raise(task: Task, kind: AlertKind, sound: boolean): void {
+function raise(task: Task, kind: AlertKind, { sound, tune }: Hearing): void {
   for (const old of alerts.filter((a) => a.chatId === task.chat_id)) dismiss(old.id); // one per task
   const name = (task.title || task.request).split("\n")[0].trim();
   const alert: Alert = { id: ++next, kind, chatId: task.chat_id, task: name, sticky: kind === "approval" };
   alerts.push(alert);
   while (alerts.length > MAX_SHOWN) dismiss(alerts[0].id);
-  if (inFront()) {
-    if (sound) chime(kind);
-  } else {
-    // The system says it, with its own sound: a window behind others, or minimised, may not
-    // play one. A desktop without notifications keeps the popup, and the chime is ours.
-    post<{ shown: boolean }>("/notify", { title: tx(`alert.${kind}`), body: name, key: task.chat_id, kind, sound })
-      .then((said) => !said.shown && sound && chime(kind))
-      .catch(() => sound && chime(kind));
+  // The user's own tune wherever the window is (it plays minimised too); the system's sound
+  // only while the window cannot play one (no click or key of the user's since it opened).
+  const ours = sound && canPlay();
+  if (ours) chime(kind, tune);
+  if (!inFront()) {
+    // A desktop without notifications keeps the popup.
+    const said = { title: tx(`alert.${kind}`), body: name, key: task.chat_id, kind, sound: sound && !ours };
+    post("/notify", said).catch(() => {});
   }
   if (!alert.sticky && inFront()) timers.set(alert.id, setTimeout(() => dismiss(alert.id), SHOWN_FOR));
 }
@@ -96,41 +102,106 @@ window.addEventListener("focus", () => {
   }
 });
 
-// -- the chime -------------------------------------------------------------------------
-// Made here, not played from a file: nothing to bundle, the same on every system. Two soft
-// notes: rising when done, the same note twice when the user is wanted, falling when not
-// all went well.
+// -- the tunes -------------------------------------------------------------------------
+// Made here, not played from files: nothing to bundle, the same on every system. Short
+// tunes of our own, in three styles the user picks: 8-bit, a music box, a small bell.
+// Each says the news: rising when done, a call when the user is wanted, falling (a little
+// sad trombone in 8-bit) when not all went well.
 
-const NOTES: Record<"done" | "wanted" | "problem", [number, number][]> = {
-  done: [
-    [659.25, 0], // E5
-    [987.77, 0.11], // B5
-  ],
-  wanted: [
-    [880, 0], // A5
-    [880, 0.16],
-  ],
-  problem: [
-    [783.99, 0], // G5
-    [587.33, 0.13], // D5
-  ],
-};
-const SOUNDS: Record<AlertKind, keyof typeof NOTES> = {
+export type Tune = "chiptune" | "music_box" | "bell";
+type News = "done" | "wanted" | "problem";
+
+const NEWS: Record<AlertKind, News> = {
   done: "done",
   approval: "wanted",
   question: "wanted",
   report: "problem",
   error: "problem",
 };
-const VOLUME = 0.12;
+
+interface Voice {
+  wave: OscillatorType | "pulse"; // "pulse": a narrow pulse, the sound of old game consoles
+  volume: number;
+  attack: number; // s to full volume
+  release: number; // s from full volume to silence
+  held: boolean; // a note sounds for its length (8-bit), or rings out at once (a bell)
+  overtone?: number; // the level of an octave above: a bell, a music box
+  vibrato?: boolean; // on long notes
+  echo?: boolean; // a soft echo: the music box's room
+}
+
+// A note: its name, start and length in beats; "bass" plays it with the score's bass.
+type Note = [name: string, start: number, length: number, bass?: "bass"];
+
+interface Score {
+  beat: number; // s
+  voice: Voice;
+  bass?: Voice;
+  notes: Note[];
+}
+
+const CHIP: Voice = { wave: "pulse", volume: 0.07, attack: 0.004, release: 0.06, held: true, vibrato: true };
+const CHIP_BASS: Voice = { wave: "triangle", volume: 0.1, attack: 0.004, release: 0.05, held: true };
+const BOX: Voice = { wave: "sine", volume: 0.12, attack: 0.005, release: 1.2, held: false, overtone: 0.3, echo: true };
+const BELL: Voice = { wave: "sine", volume: 0.12, attack: 0.012, release: 0.6, held: false, overtone: 0.18 };
+
+const SCORES: Record<Tune, Record<News, Score>> = {
+  chiptune: {
+    done: {
+      beat: 0.07,
+      voice: CHIP,
+      bass: CHIP_BASS,
+      notes: [
+        ["G5", 0, 1], ["C6", 1, 1], ["E6", 2, 1], ["G6", 3, 1.2], ["E6", 4.4, 0.8], ["G6", 5.2, 4],
+        ["C4", 0, 3, "bass"], ["G3", 3, 2, "bass"], ["C4", 5.2, 4, "bass"],
+      ],
+    },
+    wanted: {
+      beat: 0.075,
+      voice: { ...CHIP, volume: 0.11 }, // louder alone: no bass carries it (high notes, heard well)
+      notes: [["E6", 0, 1], ["B5", 1.2, 1], ["E6", 3, 1], ["A6", 4.2, 3]], // light: a call, no bass
+    },
+    problem: {
+      beat: 0.16,
+      voice: CHIP,
+      bass: CHIP_BASS,
+      notes: [["G5", 0, 0.9], ["F#5", 1, 0.9], ["F5", 2, 0.9], ["E5", 3, 3.5], ["C4", 3, 3.5, "bass"]],
+    },
+  },
+  music_box: {
+    done: { beat: 0.16, voice: BOX, notes: [["D5", 0, 1], ["A5", 1, 1], ["F#5", 2, 1], ["C#6", 3, 3]] },
+    wanted: { beat: 0.16, voice: BOX, notes: [["E6", 0, 1], ["B5", 1, 1], ["E6", 2, 2]] },
+    problem: { beat: 0.18, voice: BOX, notes: [["A5", 0, 1], ["F5", 1, 1], ["D5", 2, 3]] },
+  },
+  bell: {
+    done: { beat: 0.11, voice: BELL, notes: [["E5", 0, 5], ["B5", 1, 5]] },
+    wanted: { beat: 0.16, voice: BELL, notes: [["A5", 0, 4], ["A5", 1, 4]] },
+    problem: { beat: 0.13, voice: BELL, notes: [["G5", 0, 4], ["D5", 1, 4]] },
+  },
+};
+
+const STEPS: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+/** The frequency of a note named like "F#5" (A4 = 440 Hz). */
+function frequency(name: string): number {
+  const [, letter, sharp, octave] = /^([A-G])(#?)(\d)$/.exec(name) ?? ["", "A", "", "4"];
+  const midi = 12 * (Number(octave) + 1) + STEPS[letter] + (sharp ? 1 : 0);
+  return 440 * 2 ** ((midi - 69) / 12);
+}
 
 let audio: AudioContext | null = null;
+let pulse: PeriodicWave | null = null;
 let unlocked = false; // started once by the user's click or key: it may start again by itself
 let resting: ReturnType<typeof setTimeout> | undefined;
 
+/** Whether a tune can be heard now: the sound was started once by the user. */
+export function canPlay(): boolean {
+  return unlocked;
+}
+
 // A page may start sound only after the user's own click or key (WebKit, Chromium). The
-// first one starts it and lets it rest at once: the chime of a task that ends later, with
-// no click of the user's, is heard.
+// first one starts it and lets it rest at once: the tune of a task that ends later, with
+// no click of the user's (the window minimised, even), is heard.
 function unlock(): void {
   if (unlocked || typeof AudioContext === "undefined") return;
   const ctx = (audio ??= new AudioContext());
@@ -138,7 +209,7 @@ function unlock(): void {
     .resume()
     .then(() => {
       unlocked = true;
-      if (resting === undefined) rest(ctx, 0); // not playing a chime now
+      if (resting === undefined) rest(ctx, 0); // not playing now
     })
     .catch(() => {});
 }
@@ -155,33 +226,82 @@ function rest(ctx: AudioContext, after: number): void {
   }, after);
 }
 
-function tone(ctx: AudioContext, frequency: number, at: number): void {
+/** A pulse a quarter of a period wide, as the old consoles' sound chips made. */
+function pulseWave(ctx: AudioContext): PeriodicWave {
+  if (pulse) return pulse;
+  const size = 32;
+  const real = new Float32Array(size);
+  const imag = new Float32Array(size);
+  for (let n = 1; n < size; n++) {
+    real[n] = Math.sin(2 * Math.PI * n * 0.25) / (n * Math.PI);
+    imag[n] = (1 - Math.cos(2 * Math.PI * n * 0.25)) / (n * Math.PI);
+  }
+  return (pulse = ctx.createPeriodicWave(real, imag));
+}
+
+function play(ctx: AudioContext, voice: Voice, hz: number, at: number, length: number, out: AudioNode): number {
   const envelope = ctx.createGain();
+  const peak = at + voice.attack;
+  const fall = voice.held ? Math.max(peak, at + length) : peak;
   envelope.gain.setValueAtTime(0.0001, at);
-  envelope.gain.exponentialRampToValueAtTime(VOLUME, at + 0.012);
-  envelope.gain.exponentialRampToValueAtTime(0.0001, at + 0.6);
-  envelope.connect(ctx.destination);
-  // A quiet overtone an octave up: a small bell, not a beep.
-  for (const [multiple, level] of [
-    [1, 1],
-    [2, 0.18],
-  ]) {
+  envelope.gain.exponentialRampToValueAtTime(voice.volume, peak);
+  envelope.gain.setValueAtTime(voice.volume, fall);
+  envelope.gain.exponentialRampToValueAtTime(0.0001, fall + voice.release);
+  envelope.connect(out);
+  const end = fall + voice.release + 0.02;
+  for (const [multiple, level] of [[1, 1], [2, voice.overtone ?? 0]]) {
+    if (!level) continue;
     const oscillator = ctx.createOscillator();
+    if (voice.wave === "pulse") oscillator.setPeriodicWave(pulseWave(ctx));
+    else oscillator.type = voice.wave;
+    oscillator.frequency.value = hz * multiple;
+    if (voice.vibrato && length > 0.2) {
+      // a wobble that sets in after the note starts: the "waah" of a long note
+      const lfo = ctx.createOscillator();
+      const depth = ctx.createGain();
+      lfo.frequency.value = 6;
+      depth.gain.setValueAtTime(0, at);
+      depth.gain.linearRampToValueAtTime(hz * multiple * 0.015, at + Math.min(0.25, length));
+      lfo.connect(depth).connect(oscillator.frequency);
+      lfo.start(at);
+      lfo.stop(end);
+    }
     const gain = ctx.createGain();
-    oscillator.frequency.value = frequency * multiple;
     gain.gain.value = level;
     oscillator.connect(gain).connect(envelope);
     oscillator.start(at);
-    oscillator.stop(at + 0.65);
+    oscillator.stop(end);
   }
+  return end;
 }
 
-/** Play the chime of this kind of news (also the settings' "listen"). */
-export function chime(kind: AlertKind): void {
+/** Play the tune of this kind of news, in this style (also the settings' "listen"). */
+export function chime(kind: AlertKind, tune: Tune = "chiptune"): void {
   if (typeof AudioContext === "undefined") return;
   const ctx = (audio ??= new AudioContext());
   ctx.resume().catch(() => {}); // silent until the user's first click or key (see unlock)
-  const start = ctx.currentTime + 0.02;
-  for (const [frequency, delay] of NOTES[SOUNDS[kind]]) tone(ctx, frequency, start + delay);
-  rest(ctx, 1500);
+  const score = SCORES[tune][NEWS[kind]];
+  const start = ctx.currentTime + 0.03;
+  const out = ctx.createGain();
+  out.connect(ctx.destination);
+  let echo: AudioNode[] = [];
+  if (score.voice.echo) {
+    const delay = ctx.createDelay(1);
+    const feedback = ctx.createGain();
+    const wet = ctx.createGain();
+    delay.delayTime.value = 0.19;
+    feedback.gain.value = 0.3;
+    wet.gain.value = 0.35;
+    out.connect(delay).connect(feedback).connect(delay);
+    delay.connect(wet).connect(ctx.destination);
+    echo = [delay, feedback, wet];
+  }
+  let end = start;
+  for (const [name, at, length, bass] of score.notes) {
+    const voice = bass && score.bass ? score.bass : score.voice;
+    end = Math.max(end, play(ctx, voice, frequency(name), start + at * score.beat, length * score.beat, out));
+  }
+  const tail = (end - ctx.currentTime + (echo.length ? 1.2 : 0.1)) * 1000;
+  setTimeout(() => [out, ...echo].forEach((node) => node.disconnect()), tail);
+  rest(ctx, tail + 200);
 }
