@@ -233,13 +233,22 @@ def budget(context: int) -> int:
 
 def prompt(
     requests: list[str], rules: str, changed: list[Changed], listing: list[str], words: str, top: Path, limit: int,
-    plan: str = "", contract: tuple[str, ...] = (),
+    plan: str = "", contract: tuple[str, ...] = (), repair: str = "",
 ) -> tuple[str, list[str]]:
     """The reviewer's user message, within `limit` characters, and the changed files that
     did not fit (named, never silently left out). `plan`: the assistant's checklist as it
-    left it (agent/plan.py): each step it marked done is one more claim to check."""
+    left it (agent/plan.py): each step it marked done is one more claim to check. `repair`:
+    the command of the check that showed the problem, when the task is a repair: "fix
+    check.py" asks for the code it runs to be fixed, which a reviewer read as a mistake
+    (Gemma 4 12B on py-average)."""
     head = ["Requests, oldest first:"]
     head += [f"--- request {n}\n{text.strip()}" for n, text in enumerate(requests, 1)]
+    if repair:
+        head.append(
+            f"This task is a repair. The check that showed the problem: `{repair}`. It is repaired by changing "
+            "the code that check runs until it passes; the check's own assertions are the measure and stay as "
+            "they were."
+        )
     if contract:
         head.append("The task's contract (what must be true when it is done):\n" + "\n".join(
             f"{n}. {item}" for n, item in enumerate(contract, 1)

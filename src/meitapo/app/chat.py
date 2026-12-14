@@ -1475,7 +1475,9 @@ class ChatService:
                                 end_rounds += 1
                                 stuck = self._hooks_failed(chat, answer, failure, end_rounds)
                             else:
-                                reviews, stuck, blocked = await self._review_round(chat, answer, touched, reviews)
+                                reviews, stuck, blocked = await self._review_round(
+                                    chat, answer, touched, reviews, repair=command
+                                )
                                 if not blocked:
                                     return
                         else:
@@ -1675,7 +1677,9 @@ class ChatService:
                     if not final and not waits:
                         # The supervisor: a fresh look at the work. What blocks goes back to
                         # the model; the next round is a new review of the result.
-                        reviews, blocked_by, blocked = await self._review_round(chat, answer, touched, reviews)
+                        reviews, blocked_by, blocked = await self._review_round(
+                            chat, answer, touched, reviews, repair=repro[1] if repro else ""
+                        )
                         if blocked:
                             stuck = blocked_by or stuck
                             continue
@@ -2199,10 +2203,13 @@ class ChatService:
             reply = replace(reply, goes_on=False)  # no tools: words are all it has
         return reply
 
-    async def _supervise(self, chat: Chat, answer: Message, touched: dict[Path, str | None]) -> supervisor.Review | None:
+    async def _supervise(
+        self, chat: Chat, answer: Message, touched: dict[Path, str | None], repair: str = ""
+    ) -> supervisor.Review | None:
         """Review the task's work with a fresh context (agent/supervisor.py). A review that
         passes, or could not be made, is shown and not sent to the model; one that blocks
-        is returned for the caller to hand back."""
+        is returned for the caller to hand back. `repair`: the command of the check that
+        showed the problem, when the task is a repair."""
         policy = self._policy_for(chat.id)
         base_url = self._base_url()
         if policy is None or base_url is None:
@@ -2218,6 +2225,7 @@ class ChatService:
         message, unseen = supervisor.prompt(
             requests, self._rules.get(chat.id, ""), changed, _listing(root) if root else [], answer.content, top,
             supervisor.budget(self._context()), plan=taskplan.render(plan) if plan else "", contract=items,
+            repair=repair,
         )  # fmt: skip
         before = self._stage(chat, "reviewing")
         by: dict[str, str] = {}  # who reviewed, for the note: a stronger model, or none said
@@ -2235,7 +2243,7 @@ class ChatService:
                         message, unseen = supervisor.prompt(
                             requests, self._rules.get(chat.id, ""), changed, _listing(root) if root else [],
                             answer.content, top, supervisor.budget(helper.context),
-                            plan=taskplan.render(plan) if plan else "", contract=items,
+                            plan=taskplan.render(plan) if plan else "", contract=items, repair=repair,
                         )  # fmt: skip
                 url = helper.base_url if helper is not None else base_url
                 async with self._client_factory() as client:
@@ -2268,7 +2276,7 @@ class ChatService:
         return found
 
     async def _review_round(
-        self, chat: Chat, answer: Message, touched: dict[Path, str | None], reviews: int
+        self, chat: Chat, answer: Message, touched: dict[Path, str | None], reviews: int, repair: str = ""
     ) -> tuple[int, str, bool]:
         """The supervisor's round at the end of work that changed code, the model's or the
         app's own (a build, a repair): the same review for both. What blocks goes back to
@@ -2276,7 +2284,7 @@ class ChatService:
         rounds so far, the stuck reason ("review_failed" or "") and whether the work goes on."""
         if not (self._supervise_on and touched):
             return reviews, "", False
-        found = await self._supervise(chat, answer, touched)
+        found = await self._supervise(chat, answer, touched, repair)
         reviews += 1
         if found is None or not found.blocking:
             return reviews, "", False

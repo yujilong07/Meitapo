@@ -178,6 +178,8 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   model chased it until the same step was refused.
 - Plain answers and questions are not reviewed; a task that only read files is not either.
   The app's own build or repair is (`_review_round`): it changed code like any other work.
+  A repair's review is told the check that showed the problem: the code it runs is where
+  the fix belongs (a reviewer read "fix check.py" as the file to change).
 - **Who reviews** (`app/reviewer.py`, decision 55): the strongest installed model at least
   1.5 times as strong as the main one that reviews at 3 tok/s or faster, started for the
   review and stopped after it; beside the main model when both fit, else in its place (the

@@ -173,6 +173,11 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     task: told the computer slept and the GPU      the work and what to do next; why (the sleep)
     model was restarted, it wrote on resuming      is said to the user, on the cards
     training (Qwen3 1.7B, a story it was writing)
+    (the reviewer) calls the fix of the code a     the reviewer is told the task is a repair and
+    check runs wrong: "the request asked to fix    the check that showed the problem: the code it
+    check_stats.py" (Gemma 4 12B reviewing Qwen3   runs is where the fix belongs
+    1.7B's py-average; sent back, it asked the
+    user which file to change)
 """
 
 from __future__ import annotations
@@ -945,6 +950,36 @@ def test_says_it_will_confirm_a_fix_the_check_already_passes(home: Path, tmp_pat
     trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
     assert trials[-1].status == "done"  # the check ran on the fixed code and passed
     assert model.stepped[-1]["tool_choice"] == "none"  # what is left: the closing words
+
+
+def test_the_reviewer_calls_the_fix_of_the_code_under_test_wrong(home: Path, tmp_path: Path):
+    """Gemma 4 12B reviewing Qwen3 1.7B's repair of py-average ("check_stats.py fails, fix
+    it"): "the request asked to fix check_stats.py, but the assistant modified stats.py"
+    (P1). Sent back, the model asked the user which file to change. The reviewer is told
+    the task is a repair and which check showed the problem, in the model's loop after a
+    handoff as in the app's own repair."""
+    from meitapo.agent import supervisor
+
+    _calc(home)
+    command = f"{shlex.quote(sys.executable)} check.py"
+    fix = call("edit_file", {"path": "~/project/calc/calc.py", "old_text": "x + x + 1", "new_text": "x + x"})
+    passes = json.dumps({"requirements": [{"requirement": "check.py passes", "status": "done", "where": "calc.py:2"}],
+                         "claims": [], "findings": []})  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[sse(fix), words("Виправив double у calc.py."), words("Виправив double у calc.py: check.py проходить.")],
+        guided=[
+            json.dumps({"command": command}),
+            json.dumps({"cause": "x", "action": "give_up", "path": "", "old": "", "new": "", "content": "", "command": ""}),
+            ENDS, ENDS, passes,
+        ],
+        supervise=True,
+    )  # fmt: skip
+    assert kinds(chat, "handoff") == ["no_fix"]  # the model's own loop made the fix
+    (review,) = [r for r in model.requests if r["messages"][0]["content"].startswith(supervisor.SYSTEM)]
+    seen = review["messages"][1]["content"]
+    assert f"`{command}`" in seen and "repair" in seen  # the check that showed the problem, as a fact
+    assert "+    return x + x" in seen
 
 
 def test_names_a_check_whose_pipe_hides_the_failure(home: Path, tmp_path: Path):

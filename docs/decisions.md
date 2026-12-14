@@ -1700,5 +1700,15 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   wrong program. Gemma 4 12B: the review after its app-led build and after its app-led
   repair passed both; 0.5 min each, both passed. Seen too, not changed here: on Qwen3
   1.7B's repair, handed to the model's loop, the reviewer called the fix of the code under
-  test wrong ("the request asked to fix check_stats.py"); the next change gives the
-  reviewer that fact.
+  test wrong ("the request asked to fix check_stats.py ... if check_stats.py is the entry
+  point, the wrong file was targeted"), and the model, sent back, asked the user which
+  file to change.
+- So a repair's review is told it is one, and the check that showed the problem
+  (`supervisor.prompt(repair=...)`, from the repair's command): the code that check runs
+  is what is changed, and its assertions stay. Replayed on Gemma 4 12B with that review's
+  inputs, 5 times without the fact and 5 with it: all 10 passed the fix, so the mistake
+  did not come back outside the eval (another GPU split, a 16K context) and the fact's
+  effect is not measured; it is kept as a fact the app has, the one the reviewer's
+  reasoning lacked. Two more Qwen3 1.7B runs of py-average failed before any review (it
+  edited the check, then repeated an edit whose text appears twice: `stuck: repeat`), as
+  most of its earlier runs of that scenario did (4 of 12 passed on 2026-12-03).
