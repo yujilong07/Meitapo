@@ -169,6 +169,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes a file longer than the 3,000 tokens a   an answer cut at the limit goes on where it
     write got (deskflow-mini, Gemma 4 12B: 0 of 9  stopped; the model's context is the limit,
     where the runs around it scored 7)             or a loop
+    writes about the app's note instead of the     the note after a restart says what happened to
+    task: told the computer slept and the GPU      the work and what to do next; why (the sleep)
+    model was restarted, it wrote on resuming      is said to the user, on the cards
+    training (Qwen3 1.7B, a story it was writing)
 """
 
 from __future__ import annotations
@@ -1876,3 +1880,47 @@ def test_writes_a_file_longer_than_one_answer(home: Path, tmp_path: Path):
     assert kinds(chat, "stuck") == []
     went_on = [r for r in model.requests if r["messages"][-1]["role"] == "assistant"]
     assert [r["messages"][-1]["content"] for r in went_on] == [begun]  # continued, not asked again
+
+
+def test_writes_about_the_apps_note_instead_of_the_task(tmp_path: Path):
+    """Real run, 2026-12-14: a story stopped by the computer's sleep went on after a note
+    that explained the sleep and the GPU; Qwen3 1.7B wrote about resuming training after
+    sleep instead. With a note that says only what happened to the work, it went on with
+    the story (2 of 2; Qwen3.5 9B too). Why is the user's to read, on the cards."""
+    import asyncio
+
+    from meitapo.app.chat import ChatService
+    from meitapo.app.events import EventBus
+
+    sent: list[list[dict]] = []
+
+    async def scenario():
+        async def never_ends():
+            yield f"data: {json.dumps({'choices': [{'delta': {'content': 'Старий маяк'}}]})}\n\n".encode()
+            await asyncio.Event().wait()  # the hung server
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content)["messages"])
+            if len(sent) == 1:
+                return httpx.Response(200, content=never_ends())
+            return httpx.Response(200, content=sse({"content": " стояв на скелі."}))
+
+        service = ChatService(
+            EventBus(), lambda: "http://model", root=tmp_path / "chats",
+            client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )  # fmt: skip
+        chat = service.create()
+        task = service.send(chat.id, "Напиши розповідь про старий маяк.")
+        await asyncio.sleep(0.05)
+        service.model_restarting()
+        await asyncio.sleep(0.05)
+        service.model_ready()
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task
+
+    chat, task = asyncio.run(scenario())
+    assert task.outcome == "answered"
+    note = sent[1][-1]
+    assert note["role"] == "user" and note["content"].startswith("[Meitapo] Note from the app:")
+    assert not any(word in note["content"].lower() for word in ("sleep", "slept", "gpu"))  # nothing to write about
+    assert next(m for m in chat.messages if m.kind == "resumed").detail == {"why": "slept"}  # the user is told why

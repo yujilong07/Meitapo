@@ -268,6 +268,12 @@ class LlamaServer:
             self._process.kill()
             self._process.wait()
 
+    def restart(self, timeout: float = 600.0) -> None:
+        """Stop it (killed if it does not end) and start it again with the same command and
+        port: a request sent to `base_url` later reaches the new process."""
+        self.stop()
+        self.start(timeout)
+
     def log_tail(self, lines: int = LOG_TAIL_LINES) -> str:
         try:
             text = self.log_path.read_text(errors="replace")

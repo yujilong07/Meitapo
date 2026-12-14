@@ -80,7 +80,9 @@ can tell when a restart is due (`POST /api/runtime/restart`, refused while a tas
    waits for the user; the queue waits too); it ends `done` (answered, asked, reported)
    or `stopped`. A stopped task, or one Meitapo's closing interrupted, can go on where
    it stopped (`ChatService.resume`, decision 50); the queue starts only while the model
-   is ready (the runtime's `ready` event). The UI gets every change as a `tasks` event. A task also says which
+   is ready (the runtime's `ready` event). After the computer slept, the runtime starts
+   a model on a GPU again (`model_restart`, then `ready`), and the task it cut short goes
+   on by itself (decision 70). The UI gets every change as a `tasks` event. A task also says which
    tool call runs now (`step`), how many it made, the stage it waits in (`waiting_in`)
    and whether the app checked the work (`checked`). The window (decision 46) lists a
    chat by its latest task (`frontend/src/lib/nav.svelte.ts`): waiting for the user,

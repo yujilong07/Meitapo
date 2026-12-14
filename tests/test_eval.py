@@ -110,6 +110,44 @@ def test_a_scenario_runs_through_the_app_and_is_scored(tmp_path: Path):
     assert "✓  question-greet" in table and f"1 of 1 passed ({len(SCENARIOS) - 1} not run yet)" in table
 
 
+def test_an_eval_starts_the_model_again_after_the_computer_slept(tmp_path: Path, monkeypatch):
+    """2026-12-13: the laptop slept during an eval; its CUDA server hung, the request with
+    it, and the run never reached its time limit (the loop's clock stops in sleep). The
+    server starts again, and the task goes on to its result, as in the app."""
+    from meitapo.eval import runner
+
+    monkeypatch.setattr(runner, "WAKE_CHECK", 0.01)
+    scenario = next(s for s in SCENARIOS if s.id == "question-greet")
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    model = Model([sse(call("answer", {})), words("Поверне «Привіт, Оля!».")])
+    asleep, restarts, hung = [0.0], [], []
+
+    async def never_ends():
+        yield b": the server hung\n\n"
+        await asyncio.Event().wait()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if not hung:
+            hung.append(request)
+            asleep[0] = 1017.0  # the lid closes while the model writes
+            return httpx.Response(200, content=never_ends())
+        return model(request)
+
+    class Watch:
+        def slept(self) -> float:
+            slept, asleep[0] = asleep[0], 0.0
+            return slept
+
+    result = asyncio.run(run_scenario(
+        scenario, "http://model", chats=tmp_path / "chats", root=home / ".cache" / "meitapo-eval", home=home,
+        model="scripted", client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        restart=lambda: restarts.append("restarted"), sleep_watch=Watch,
+    ))  # fmt: skip
+    assert restarts == ["restarted"]
+    assert result.passed and result.verdict.startswith("answered:")
+
+
 @pytest.mark.parametrize(
     ("scenario_id", "right", "wrong"),
     [

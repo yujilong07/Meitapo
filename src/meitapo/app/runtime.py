@@ -8,7 +8,8 @@
 
 The first time a model runs on a machine, its speed is measured where the planner put
 it (and on the CPU, when that could be close); then the faster placement runs
-(planner/measuring.py).
+(planner/measuring.py). After the computer slept, a model on a GPU goes back to
+loading and is started again (engines/sleep.py).
 
 Blocking work (detection, downloads, loading the model) runs in a worker
 thread; every state change is published to the UI as a "runtime" event.
@@ -37,6 +38,7 @@ from meitapo.download import ProgressFn
 from meitapo.engines.bench import Speeds, bench_result, measure
 from meitapo.engines.devices import confirmed_profile, device_args, missing_libraries
 from meitapo.engines.llamacpp import (
+    EngineError,
     EngineInstall,
     Variant,
     cuda_trial_size,
@@ -47,6 +49,7 @@ from meitapo.engines.llamacpp import (
     set_current,
     system_libraries,
 )
+from meitapo.engines.sleep import SLEPT, SleepWatch, lost_in_sleep
 from meitapo.engines.trial import BuildSpeed, BuildTrial, CudaOffer, TrialStore, can_try_cuda, current_speed, fastest
 from meitapo.engines.server import (
     DEFAULT_HOST,
@@ -252,6 +255,7 @@ class RuntimeDeps:
     logs_dir: Path = field(default_factory=lambda: data_dir() / "logs")
     # Where the main model's prompt cache is saved while it makes way for the reviewer.
     slots_dir: Path = field(default_factory=lambda: data_dir() / "cache" / "slots")
+    sleep_watch: Callable[[], SleepWatch] = SleepWatch  # how long the computer slept
 
 
 class ModelRuntime:
@@ -600,14 +604,49 @@ class ModelRuntime:
 
     def _watch(self, server: LlamaServer) -> None:
         """Report a crash of the model process. Killed because memory ran out, it is
-        said so, and this machine keeps more RAM free from then on."""
+        said so, and this machine keeps more RAM free from then on. After the computer
+        slept, a model on a GPU is started again (decision 70)."""
+        sleep = self.deps.sleep_watch()
+        slept = False
         while self._server is server:
             if not server.running:
                 if self._server is server:
                     self._server = None
                     self._report_stopped(server)
                 return
+            slept = slept or sleep.slept() >= SLEPT
+            if slept and self._wake(server):
+                slept = False
             time.sleep(WATCH_INTERVAL)
+
+    def _wake(self, server: LlamaServer) -> bool:
+        """The computer slept: a model in a GPU's memory may hang at its next step, its
+        /health still fine (engines/sleep.py), so it is started again, on the same port.
+        The chats hear it first ("model_restart"): a task that talks to the model goes on
+        after it. False: a worker runs now (it starts or measures a model); next tick."""
+        launch = self._launcher
+        if launch is None or launch.running is None or not lost_in_sleep(launch.running):
+            return True
+        if not self._busy.acquire(blocking=False):
+            return False
+        try:
+            if self._server is not server:
+                return True  # replaced or stopped meanwhile
+            self.bus.publish("model_restart", why="slept")
+            self._set(phase=Phase.LOADING, step="Starting the model again: the computer slept")
+            try:
+                server.restart()
+            except EngineError as exc:
+                self._server = None
+                self._set(
+                    phase=Phase.ERROR, model=None,
+                    error=f"The model did not start again after the computer slept: {exc}",
+                )  # fmt: skip
+                return True
+            self._set(phase=Phase.READY, step="Ready")
+            return True
+        finally:
+            self._busy.release()
 
     def _report_stopped(self, server: LlamaServer) -> None:
         if killed_for_memory(server.exit_code):

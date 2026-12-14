@@ -180,9 +180,14 @@ class FakeServer:
         self.low_priority = False
         self.alive = True
         self.code = 1  # how it ends when it dies
+        self.restarts = 0
 
     def start(self, timeout: float = 600.0) -> None:
         self.started = True
+
+    def restart(self, timeout: float = 600.0) -> None:
+        self.restarts += 1
+        self.started = self.alive = True
 
     @property
     def running(self) -> bool:
@@ -407,6 +412,71 @@ def test_a_crashed_model_is_reported(tmp_path: Path, monkeypatch):
     assert runtime.state.phase is Phase.ERROR and "stopped unexpectedly" in runtime.state.error
     assert runtime.state.error_code is None
     assert deps.calibrations.load(deps.detect()) is None  # a crash is not a memory shortage
+
+
+class FakeSleep:
+    """The computer's sleep, as SleepWatch reports it: `pending` seconds at the next look."""
+
+    def __init__(self) -> None:
+        self.pending = 0.0
+
+    def slept(self) -> float:
+        slept, self.pending = self.pending, 0.0
+        return slept
+
+
+def _wait_for(condition, seconds: float = 3.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_a_model_on_the_gpu_starts_again_after_the_computer_slept(tmp_path: Path, monkeypatch):
+    """2026-12-13, an RTX laptop: the lid closed while the model wrote; after waking,
+    llama-server hung at its next step with /health "ok", and the request never ended.
+    The chats hear it first (their task goes on after it); the same server, on the same
+    port, so an address a long check holds stays good."""
+    monkeypatch.setattr(runtime_module, "WATCH_INTERVAL", 0.01)
+    deps, servers = _deps(tmp_path)
+    deps.detect = lambda: load_profile("laptop_rtx4060_intel_16gb")
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    sleep = FakeSleep()
+    deps.sleep_watch = lambda: sleep
+    bus = RecordingBus()
+    runtime = ModelRuntime(bus, deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.phase is Phase.READY and runtime.state.model.gpu_layers > 0
+    url, before = runtime.base_url, len(bus.events)
+
+    sleep.pending = 30.0
+    _wait_for(lambda: servers[-1].restarts == 1 and runtime.state.phase is Phase.READY)
+    assert servers[-1].restarts == 1 and len(servers) == 1 and runtime.base_url == url
+    after = [e["type"] if e["type"] != "runtime" else e["state"]["phase"] for e in bus.events[before:]]
+    assert after == ["model_restart", "loading", "ready"]
+    time.sleep(0.05)
+    assert servers[-1].restarts == 1  # once per sleep
+    runtime.stop()
+
+
+def test_a_model_in_ram_goes_on_after_the_computer_slept(tmp_path: Path, monkeypatch):
+    """RAM keeps its contents through sleep: nothing to start again, no task stopped."""
+    monkeypatch.setattr(runtime_module, "WATCH_INTERVAL", 0.01)
+    deps, servers = _deps(tmp_path)  # a machine without a usable GPU
+    save_settings(Settings(main_model=ModelRef(id="tiny", quant="Q4_K_M")), deps.settings_path)
+    sleep = FakeSleep()
+    deps.sleep_watch = lambda: sleep
+    bus = RecordingBus()
+    runtime = ModelRuntime(bus, deps)
+    runtime.start()
+    assert runtime.wait_idle(10)
+    assert runtime.state.model.gpu_layers == 0
+    sleep.pending = 30.0
+    _wait_for(lambda: sleep.pending == 0.0)
+    time.sleep(0.05)
+    assert servers[-1].restarts == 0 and runtime.state.phase is Phase.READY
+    assert not any(e["type"] == "model_restart" for e in bus.events)
+    runtime.stop()
 
 
 def test_a_model_killed_for_memory_is_said_so_and_the_next_plan_keeps_more_free(tmp_path: Path, monkeypatch):

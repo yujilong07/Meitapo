@@ -144,6 +144,7 @@
   const result = $derived.by((): string => {
     if (asksAccess) return "";
     if (denied) return t("act.no.you");
+    if (call.detail?.stopped_by === "slept") return t("act.stopped.slept");
     const c = call.command;
     if (c?.status === "stopped") return [t("act.stopped"), seconds(c.seconds)].filter(Boolean).join(" · ");
     if (c?.status === "interrupted") return t("act.interrupted");

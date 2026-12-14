@@ -317,6 +317,16 @@ STOP_WAIT = 2.0  # seconds a stopped command gets to hand over its last output
 RESUMED = {
     "stopped": "The user stopped this task here and now asked to go on with it. Continue the task from where it stopped.",
     "interrupted": "Meitapo was closed while this task ran and is open again. Continue the task from where it stopped.",
+    # Why it was started again (the sleep, the GPU) is the user's to read, not the model's:
+    # told, Qwen3 1.7B wrote about resuming training after sleep instead of the story it
+    # was asked for (decision 70).
+    "slept": "[Meitapo] Note from the app: the work above was cut off when the model was started again. "
+    "Continue the task from where it stopped.",
+}
+# What a call cut short by a stop says, by who stopped it: never "the user" when they did not.
+STOPPED = {
+    "user": "The user stopped the task.",
+    "slept": "The computer slept: the task was stopped here to start the model again.",
 }
 # Asked once a chat's first request is done (ChatService._name), after the same history,
 # so the prompt cache holds: only this note and the name are new tokens.
@@ -782,6 +792,11 @@ class ChatService:
         # Projects and their features group chats (app/projects.py).
         self.projects = projects or ProjectStore(self.root.parent / "projects.json")
         self._resumed: dict[str, str] = {}  # task id -> what stopped it, until it goes on
+        # The model is started again after the computer slept (runtime "model_restart"):
+        # nothing starts until it is ready, and the task it cut short goes on after it.
+        self._restarting = False
+        self._slept: set[str] = set()  # task ids that go on once the model is back
+        self._stopped_by: dict[str, str] = {}  # chat id -> who stopped its task (STOPPED), while it ends
         self._name_chats = name_chats  # the model names a chat after its first request (the app)
         self._naming: set[asyncio.Task[None]] = set()  # kept until done (the loop holds weak refs)
         self._load()
@@ -791,6 +806,7 @@ class ChatService:
             self._restore()
         self.tasks.interrupted = []
         bus.listen("runtime", self._on_runtime)
+        bus.listen("model_restart", lambda event: self.model_restarting())
 
     def _on_runtime(self, event: dict) -> None:
         if event.get("state", {}).get("phase") == "ready":
@@ -842,7 +858,24 @@ class ChatService:
 
     def model_ready(self) -> None:
         """The model is ready (again): waiting tasks may start."""
+        self._restarting = False
         self._pump()
+
+    def model_restarting(self) -> None:
+        """The model is being started again because the computer slept (decision 70): a
+        request to it may never end. The running task stops and goes on once the model is
+        ready, after a note (its card tells the user why). One that waits for the user
+        keeps waiting: its next request goes on, or, made too soon, ends it, and then it
+        goes on too. Nothing else starts meanwhile."""
+        self._restarting = True
+        task = self._running
+        if task is None:
+            return
+        self._slept.add(task.id)
+        running = self._tasks.get(task.chat_id)
+        if task.stage != "waiting" and running is not None and not running.done():
+            self._stopped_by[task.chat_id] = "slept"
+            running.cancel()
 
     def _save(self, chat: Chat) -> None:
         if chat.id in self._deleted:
@@ -947,7 +980,15 @@ class ChatService:
         the user stopped one task, not the ones sent after it (each has its own cancel)."""
         running = self._tasks.get(chat_id)
         if running and not running.done():
+            self._forget_sleep(chat_id)
             running.cancel()
+
+    def _forget_sleep(self, chat_id: str) -> None:
+        """The user stops the task: it stays stopped, whatever stopped it before."""
+        task = self._running
+        if task is not None and task.chat_id == chat_id:
+            self._slept.discard(task.id)
+            self._stopped_by.pop(chat_id, None)
 
     def resume(self, task_id: str) -> Task:
         """A stopped or interrupted task goes on where it stopped: its chat keeps what it
@@ -992,13 +1033,14 @@ class ChatService:
         elif task.active:
             running = self._tasks.get(task.chat_id)
             if running and not running.done():
+                self._forget_sleep(task.chat_id)
                 running.cancel()
 
     # -- the queue --------------------------------------------------------------
 
     def _pump(self) -> None:
         """Start the next waiting task when nothing runs and the model is ready."""
-        if self._running is not None or self._base_url() is None:
+        if self._running is not None or self._restarting or self._base_url() is None:
             return
         for task in self.tasks.queued():
             chat = self._chats.get(task.chat_id)
@@ -1037,7 +1079,17 @@ class ChatService:
             raise
         finally:
             self._running = None
-            self._end(task, outcome or _outcome(chat, task))
+            self._stopped_by.pop(chat.id, None)
+            ended = outcome or _outcome(chat, task)
+            if task.id in self._slept and ended in ("stopped", "error"):
+                # Cut short by the computer's sleep (stopped here, or its request failed
+                # while the model started again): it goes on once the model is ready.
+                self._requeue(task, "slept")
+                self.tasks.save()
+                self._publish_tasks()
+            else:
+                self._end(task, ended)
+            self._slept.discard(task.id)
             try:
                 if self._wants_name(chat, task) and (base_url := self._base_url()) is not None:
                     # Made now: a follow-up that starts next joins the chat at once.
@@ -2811,7 +2863,7 @@ class ChatService:
             outcome = await asyncio.to_thread(trial.trial, start, root, kind, chain.bin if chain else "")
         except asyncio.CancelledError:
             call.command = call.command.model_copy(update={"status": "rejected"})
-            self._finish(chat, answer, call, "rejected", "The user stopped the task.")
+            self._cut_short(chat, answer, call)
             raise
         report = outcome.report()
         seconds = round(time.monotonic() - started, 1)
@@ -2889,7 +2941,7 @@ class ChatService:
                 call.command = call.command.model_copy(update={"status": "rejected"})
             if call.mcp and call.mcp.status in ("pending", "running"):
                 call.mcp = call.mcp.model_copy(update={"status": "rejected"})
-            self._finish(chat, answer, call, "rejected", "The user stopped the task.")
+            self._cut_short(chat, answer, call)
             raise
         if call.name in WRITES and call.status == "done" and call.change is not None:
             await self._after_write(chat, answer, call)
@@ -2945,7 +2997,7 @@ class ChatService:
                 chat, answer, call, Command(command=line, cwd=folder, shown_cwd=shown), timeout=userhooks.TIMEOUT
             )
         except asyncio.CancelledError:
-            self._finish(chat, answer, call, "rejected", "The user stopped the task.")
+            self._cut_short(chat, answer, call)
             raise
         said = userhooks.result(hook, line, code, output, about)
         bad = userhooks.failed(code)
@@ -3076,6 +3128,13 @@ class ChatService:
             raise
         call.mcp = call.mcp.model_copy(update={"status": "error" if result.failed else "done"})
         return self._finish(chat, answer, call, "error" if result.failed else "done", result.text)
+
+    def _cut_short(self, chat: Chat, answer: Message, call: ToolCall) -> None:
+        """A call the task's stop cut short: the model and its card say who stopped it."""
+        by = self._stopped_by.get(chat.id, "user")
+        if by != "user":
+            call.detail = {**call.detail, "stopped_by": by}
+        self._finish(chat, answer, call, "rejected", STOPPED[by])
 
     async def _run_tool(self, chat: Chat, answer: Message, call: ToolCall) -> None:
         tool = self._mcp.get(chat.id, {}).get(call.name)

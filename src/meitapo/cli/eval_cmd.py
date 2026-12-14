@@ -22,6 +22,7 @@ from meitapo.engines.llamacpp import EngineError, installed_engine
 from meitapo.app.reviewer import Reviewer
 from meitapo.calibration import CalibrationStore
 from meitapo.engines.server import DEFAULT_HOST, LlamaServer, free_port, restore_slot, save_slot, server_command
+from meitapo.engines.sleep import lost_in_sleep
 from meitapo.eval.runner import Rounds, report, run_scenario
 from meitapo.hardware import HardwareProfile
 from meitapo.models.store import ModelStore
@@ -132,6 +133,7 @@ def run_eval(args: argparse.Namespace) -> int:
             result = asyncio.run(run_scenario(
                 scenario, server.base_url, chats=round_dir / "chats", model=label,
                 reviewer=reviewer.session if reviewer is not None else None,
+                restart=(lambda: _wake(server)) if lost_in_sleep(assignment) else None,
             ))  # fmt: skip
             Rounds.add(round_dir, result)
             print(f"  {'✓' if result.passed else '✗'} {result.verdict} ({result.minutes:g} min)")
@@ -145,6 +147,13 @@ def run_eval(args: argparse.Namespace) -> int:
     print(f"\n{label}, round {round_dir.name}:")
     print(report(Rounds.results(round_dir), load_scenarios()))
     return 0
+
+
+def _wake(server: LlamaServer) -> None:
+    """After the computer slept: the main model server starts again, unless a review
+    has stopped it for now (it starts after the review)."""
+    if server.running:
+        server.restart()
 
 
 def _interrupt(signum: int, frame: object) -> None:

@@ -34,6 +34,12 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
   model report search results that never existed. Notes and tool errors state facts
   (what failed, why) and what to do next; they never say "try again" for something
   that will fail again.
+- **A note that explains becomes the topic.** Told that the computer slept and the GPU
+  model was started again, Qwen3 1.7B wrote about resuming training instead of the story
+  it was writing. Notes to the model say what happened to the work and what to do next;
+  why is the user's to read, on the cards.
+- **The laptop sleeps.** A run that hangs for no reason in the code: look for a suspend
+  in `journalctl` first. A model on a GPU may not survive sleep (decision 70).
 - **Small models take the easy exit**: asking the user, declaring it done, copying an
   earlier answer. The app detects it and pushes back (bounded), never trusts it.
 - **Rewriting history costs minutes on a CPU** (the prompt cache keys on the prefix).

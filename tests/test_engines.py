@@ -401,6 +401,41 @@ def test_server_started_from_a_short_lived_thread_keeps_running(tmp_path: Path):
         server.stop()
 
 
+def test_a_restarted_server_is_a_new_process_on_the_same_address(tmp_path: Path):
+    """After the computer slept (engines/sleep.py): an address a long check holds still
+    reaches the model."""
+    server = _fake_server(tmp_path)
+    with server:
+        url, before = server.base_url, server._process.pid
+        server.restart(timeout=20)
+        assert server.running and server.base_url == url and server._process.pid != before
+        assert httpx.get(f"{url}/health").status_code == 200
+
+
+def test_sleep_is_the_time_one_clock_ran_and_the_other_did_not():
+    from meitapo.engines.sleep import SleepWatch
+
+    clocks = {"awake": 1000.0, "still": 500.0}
+    watch = SleepWatch(lambda: (clocks["awake"], clocks["still"]))
+    clocks["awake"] += 2.0
+    clocks["still"] += 2.0
+    assert watch.slept() == 0.0  # two seconds awake
+    clocks["awake"] += 1017.0  # 22:14:50 -> 22:31:49, the lid closed
+    clocks["still"] += 2.0
+    assert watch.slept() == pytest.approx(1015.0)
+    assert watch.slept() == 0.0  # counted once
+
+
+def test_a_model_in_a_gpus_own_memory_is_the_one_sleep_may_lose():
+    from meitapo.engines.sleep import lost_in_sleep
+    from meitapo.hardware.types import Backend
+
+    assert not lost_in_sleep(_assignment())  # in RAM
+    assert lost_in_sleep(_assignment(placement=Placement.GPU, backend=Backend.CUDA, gpu_layers=36))
+    assert lost_in_sleep(_assignment(placement=Placement.SPLIT, backend=Backend.VULKAN, gpu_layers=20))
+    assert not lost_in_sleep(_assignment(placement=Placement.GPU, backend=Backend.METAL, gpu_layers=36))  # the same RAM
+
+
 def test_server_crash_reports_the_log(tmp_path: Path):
     server = _fake_server(tmp_path, "--crash")
     with pytest.raises(EngineError, match="failed to load model"):

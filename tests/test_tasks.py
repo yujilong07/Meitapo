@@ -13,7 +13,7 @@ from scripted import Model, call, sse, words
 
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy, Workspace
-from meitapo.app.chat import AUTO_RESUMES, Chat, ChatError, ChatService, Message
+from meitapo.app.chat import AUTO_RESUMES, STOPPED, Chat, ChatError, ChatService, Message
 from meitapo.app.events import EventBus
 from meitapo.app.tasks import Step, Task, TaskList, TaskStore
 
@@ -380,6 +380,178 @@ def test_only_the_last_request_of_a_chat_can_go_on(tmp_path: Path):
         assert exc.code == "task.not_resumable"
     else:
         raise AssertionError("an answered request went on")
+
+
+def test_a_task_cut_short_by_the_computers_sleep_goes_on_once_the_model_is_back(tmp_path: Path):
+    """2026-12-13, an RTX laptop: the lid closed while the model wrote, and after waking
+    its server hung: the stream never ended. The task stops, nothing is sent while the
+    model starts again, and it goes on after a note that says why (decision 70)."""
+    sent: list[list[tuple[str, str]]] = []
+
+    async def scenario():
+        never = asyncio.Event()  # the hung server: its stream never ends
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(_contents(request))
+            if len(sent) == 1:
+                return httpx.Response(200, content=_held(never, "Почала"))
+            return httpx.Response(200, content=sse({"content": "Готово."}))
+
+        service = _service(tmp_path, handler)
+        chat = service.create()
+        task = service.send(chat.id, "зроби")
+        await asyncio.sleep(0.05)
+        service.model_restarting()
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if task.stage == "queued":
+                break
+        await asyncio.sleep(0.05)
+        held = (task.stage, len(sent))
+        service.model_ready()
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task, held
+
+    chat, task, held = asyncio.run(scenario())
+    assert held == ("queued", 1)  # it waits while the model starts again
+    assert (task.stage, task.outcome, task.resumes) == ("done", "answered", 1)
+    assert [m.role for m in chat.messages] == ["user", "assistant", "note", "assistant"]
+    assert chat.messages[1].status == "stopped" and chat.messages[1].content == "Почала"
+    assert chat.messages[2].kind == "resumed" and chat.messages[2].detail == {"why": "slept"}
+    assert sent[1][: len(sent[0])] == sent[0]  # the same history goes on (the prompt cache)
+
+
+def test_a_command_the_sleep_stopped_never_says_the_user_stopped_it(tmp_path: Path):
+    """The model reads why its command ended: "the user stopped the task" would be a lie
+    it acts on (asks the user, or gives up)."""
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    done = json.dumps({"waits": False, "goes_on": False, "options": []})
+    model = Model([sse(call("run_command", {"command": "echo start; sleep 30", "cwd": "~"})), words("Ок.")], [done])
+    policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    service = _service(tmp_path, model, policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"),
+                       auto_decide=lambda call: "approve")  # fmt: skip
+
+    async def scenario():
+        chat = service.create()
+        task = service.send(chat.id, "Запусти.")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            calls = [c for m in chat.messages for c in m.tool_calls]
+            if calls and calls[0].command and calls[0].command.output:
+                break
+        service.model_restarting()
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if task.stage == "queued":
+                break
+        service.model_ready()
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task
+
+    chat, task = asyncio.run(scenario())
+    ran = [c for m in chat.messages for c in m.tool_calls][0]
+    assert ran.command.status == "stopped" and ran.output == STOPPED["slept"]
+    assert (task.stage, task.outcome) == ("done", "answered")
+
+
+def test_a_task_that_waits_for_the_user_keeps_waiting_through_the_sleep(tmp_path: Path):
+    """The user may have walked away from a question, and the laptop slept: the question
+    stays, and the answer goes on to the model started again."""
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    done = json.dumps({"waits": False, "goes_on": False, "options": []})
+    model = Model([sse(call("run_command", {"command": "echo hi", "cwd": "~"})), words("Готово.")], [done])
+    policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    service = _service(tmp_path, model, policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"))
+
+    async def scenario():
+        chat = service.create()
+        task = service.send(chat.id, "Запусти.")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if service._approvals:
+                break
+        service.model_restarting()
+        await asyncio.sleep(0.05)
+        waiting = task.stage
+        service.model_ready()
+        for call_id in list(service._approvals):
+            service.decide(chat.id, call_id, "approve")
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task, waiting
+
+    chat, task, waiting = asyncio.run(scenario())
+    assert waiting == "waiting"
+    assert (task.stage, task.outcome, task.resumes) == ("done", "answered", 0)
+    assert not any(m.kind == "resumed" for m in chat.messages)
+    assert [c for m in chat.messages for c in m.tool_calls][0].command.status == "done"
+
+
+def test_an_answer_given_while_the_model_starts_again_goes_on_after_it(tmp_path: Path):
+    """The user answers within the seconds the model takes to start again: the request
+    that follows finds no model, and the task goes on once it is back, never ends there."""
+    home = tmp_path / "home"
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    done = json.dumps({"waits": False, "goes_on": False, "options": []})
+    model = Model([sse(call("run_command", {"command": "echo hi", "cwd": "~"})), words("Готово.")], [done])
+    policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    url: list[str | None] = ["http://model"]
+    service = ChatService(
+        EventBus(), lambda: url[0], root=tmp_path / "chats", policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"),
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+    )  # fmt: skip
+
+    async def scenario():
+        chat = service.create()
+        task = service.send(chat.id, "Запусти.")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if service._approvals:
+                break
+        service.model_restarting()
+        url[0] = None  # the runtime: loading
+        for call_id in list(service._approvals):
+            service.decide(chat.id, call_id, "approve")
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if task.stage == "queued":
+                break
+        held = task.stage
+        url[0] = "http://model"
+        service.model_ready()
+        await asyncio.wait_for(service.wait(chat.id), 5)
+        return chat, task, held
+
+    chat, task, held = asyncio.run(scenario())
+    assert held == "queued"
+    assert (task.stage, task.outcome, task.resumes) == ("done", "answered", 1)
+    assert [m.detail for m in chat.messages if m.kind == "resumed"] == [{"why": "slept"}]
+
+
+def test_the_users_stop_after_the_sleep_is_final(tmp_path: Path):
+    """A task the sleep cut short, stopped by the user before the model is back, stays
+    stopped: it never starts by itself after the user said stop."""
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=_held(gate, "Почала"))
+
+        service = _service(tmp_path, handler)
+        chat = service.create()
+        task = service.send(chat.id, "зроби")
+        await asyncio.sleep(0.05)
+        service.model_restarting()  # cut short by the sleep...
+        service.stop(chat.id)  # ...and stopped by the user before it ended
+        await asyncio.sleep(0.1)
+        service.model_ready()
+        await asyncio.sleep(0.1)
+        return task
+
+    task = asyncio.run(scenario())
+    assert (task.stage, task.outcome) == ("stopped", "stopped")
 
 
 def _closed_while_running(tmp_path: Path, resumes: int = 0, waiting: bool = True) -> tuple[Chat, list[Task]]:
