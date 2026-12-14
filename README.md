@@ -130,4 +130,14 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    code: its own native window and local address, never the app's page, token or API
    (the owner's choice, 2026-12-13: a separate window, not a panel; the project runs in
    its own folder after the user approves its start command, the copy stays for the
-   app's own checks).
+   app's own checks). Then, as the owner agreed on 2026-12-14, roughly in this order:
+   a panel of the servers the model started (logs, stop); exact errors from a language
+   server, as the model reads them; a terminal (xterm.js, bundled); a git panel
+   (commits, branches, history: the base for GitHub and Jira); undo by the task's steps;
+   an "explore" helper with a fresh context that sums up a large project for a small
+   model; a plan mode (the plan approved before the work); a notice when a long task
+   ends; a test panel; viewers for markdown, images, CSV and PDF; a screenshot checked by
+   a model with vision (for interfaces); a sandbox or container for running projects
+   from elsewhere; formatters and linters as toolchain data; code search with a preview
+   of the replacement; files side by side with each change approved by hunk; scheduled
+   tasks.
