@@ -7,6 +7,7 @@
   import Play from "@lucide/svelte/icons/play";
   import Undo2 from "@lucide/svelte/icons/undo-2";
   import Check from "@lucide/svelte/icons/check";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Copy from "@lucide/svelte/icons/copy";
   import { tick } from "svelte";
   import { blocks } from "../../lib/feed";
@@ -23,7 +24,6 @@
   import Text from "./Text.svelte";
 
   let scroller: HTMLDivElement | undefined = $state();
-  let stick = true;
 
   const chat = $derived(app.current);
   const mine = $derived(app.tasks.filter((t) => t.chat_id === chat?.id));
@@ -43,24 +43,58 @@
   const suggestions = [t("chat.suggest.1"), t("chat.suggest.2"), t("chat.suggest.3")];
   const place = $derived(chat ? placeOf(chat.id) : {}); // a project's chat starts from it
 
-  // Follow the work while it goes on, unless the user scrolled up to read.
+  // Follow the work while it goes on, until the user moves up to read. Our own scrolls only go
+  // down, so a move up is the user's: a wheel, a touch, the scrollbar. Only the end brings the
+  // view back to following. A word that arrives after the user moved up never pulls it down.
+  let following = $state(true);
+  let lastTop = 0;
+  let touchY = 0;
+
   $effect(() => {
     void feed;
     const last = chat?.messages.at(-1);
     void last?.content.length;
     void last?.reasoning.length;
-    if (stick) tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight }));
+    if (following) tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight }));
   });
 
   // Opening another chat jumps to its end.
   $effect(() => {
     void chat?.id;
-    stick = true;
+    following = true;
+    tick().then(() => (lastTop = scroller?.scrollTop ?? 0));
   });
+
+  // Near enough to the end, reached by a move down: text grows while the user scrolls, so
+  // the end is never reached exactly.
+  const NEAR_END = 48;
 
   function onScroll() {
     if (!scroller) return;
-    stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    const top = scroller.scrollTop;
+    const gap = scroller.scrollHeight - top - scroller.clientHeight;
+    if (top < lastTop) following = false;
+    else if (gap <= NEAR_END) following = true;
+    lastTop = top;
+  }
+
+  // The user's hand is seen before the scroll it makes, so no word lands in between.
+  function onWheel(event: WheelEvent) {
+    if (event.deltaY < 0) following = false;
+  }
+
+  function onTouchStart(event: TouchEvent) {
+    touchY = event.touches[0]?.clientY ?? 0;
+  }
+
+  function onTouchMove(event: TouchEvent) {
+    const y = event.touches[0]?.clientY ?? touchY;
+    if (y > touchY) following = false; // the finger moves down: the text moves up
+    touchY = y;
+  }
+
+  function toEnd() {
+    following = true;
   }
 
   // a long request (a pasted specification) folds to its start
@@ -88,7 +122,7 @@
 </script>
 
 <section>
-  <div class="scroll" bind:this={scroller} onscroll={onScroll}>
+  <div class="scroll" role="region" aria-label={t("feed.label")} bind:this={scroller} onscroll={onScroll} onwheel={onWheel} ontouchstart={onTouchStart} ontouchmove={onTouchMove}>
     {#if chat && feed.length}
       <div class="feed">
         {#each feed as b (b.key)}
@@ -206,6 +240,9 @@
       </div>
     {/if}
   </div>
+  {#if !following && feed.length}
+    <div class="tailbar"><button class="tail" onclick={toEnd}><ChevronDown size={14} />{t("feed.tail")}</button></div>
+  {/if}
   <Composer />
 </section>
 
@@ -221,6 +258,41 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+  }
+
+  /* zero height, between the conversation and the composer: the pill floats above the composer */
+  .tailbar {
+    position: relative;
+    height: 0;
+  }
+
+  .tail {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 13px 0 10px;
+    border-radius: 15px;
+    background: var(--card);
+    border: 1px solid var(--separator);
+    box-shadow: var(--shadow);
+    font-size: 12.5px;
+    color: var(--label);
+    transform: translateX(-50%);
+    animation: rise var(--t) var(--ease) both;
+    transition: transform var(--t-fast) var(--ease);
+  }
+
+  .tail:hover {
+    transform: translateX(-50%) translateY(-1px);
+  }
+
+  .tail:active {
+    transform: translateX(-50%) scale(0.98);
   }
 
   .feed {
