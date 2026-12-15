@@ -26,6 +26,10 @@
 
   const project = $derived(placeProject());
   const list = $derived(itemsOf(app.nav, listed()));
+  // how many of the place's tasks are in each group: the header says it, in the groups there are
+  const counts = $derived(
+    (["wait", "work", "queue", "new", "done"] as const).map((group) => ({ group, n: list.filter((i) => i.group === group).length })).filter((c) => c.n > 0),
+  );
   const groups = $derived(grouped(list));
   const cross = $derived(!project && app.nav !== "loose"); // rows from several projects say whose
   const ready = $derived(app.runtime?.phase === "ready");
@@ -183,6 +187,13 @@
       <span>{sub}</span>
       {#if project?.instructions}<span class="faint" title={t("project.instructions.used")}>· {project.instructions}</span>{/if}
     </div>
+    {#if counts.length}
+      <div class="counts">
+        {#each counts as c (c.group)}
+          <span class="count {c.group}"><b>{c.n}</b>{tx(`list.group.${c.group}`)}</span>
+        {/each}
+      </div>
+    {/if}
     {#if project}
       <div class="seg">
         <Segmented options={["list", "board"] as const} value={app.view} label={(v) => tx(`list.view.${v}`)} onpick={(v) => (app.view = v)} />
@@ -326,6 +337,47 @@
   .sub span:first-child {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .count {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 11px;
+    background: var(--fill);
+    color: var(--secondary);
+    font-size: 11.5px;
+    animation: fade var(--t) var(--ease) both;
+  }
+
+  .count b {
+    font-weight: 650;
+    color: var(--label);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .count.wait {
+    background: var(--orange-soft);
+    color: var(--orange);
+  }
+
+  .count.wait b,
+  .count.work b {
+    color: inherit;
+  }
+
+  .count.work {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
   .seg {

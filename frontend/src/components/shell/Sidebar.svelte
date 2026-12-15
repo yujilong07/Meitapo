@@ -14,6 +14,7 @@
   import { go, listed, openCount } from "../../lib/nav.svelte";
   import { place } from "../../lib/slide";
   import { app, notify } from "../../lib/store.svelte";
+  import Gauges from "./Gauges.svelte";
   import ModelCard from "./ModelCard.svelte";
 
   let { onChangeModel }: { onChangeModel: () => void } = $props();
@@ -84,6 +85,8 @@
       <span class="ic"><Inbox size={16} /></span><span class="lb">{t("place.loose")}</span>
     </button>
   </div>
+
+  <Gauges />
 
   <div class="foot">
     <ModelCard onclick={onChangeModel} />
