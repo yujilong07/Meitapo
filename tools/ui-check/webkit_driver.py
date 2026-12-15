@@ -28,6 +28,7 @@ import uvicorn  # noqa: E402
 from meitapo.agent.changes import ChangeLog  # noqa: E402
 from meitapo.agent.workspace import Policy  # noqa: E402
 from meitapo.app.chat import ChatService  # noqa: E402
+from meitapo.app.github import GithubService  # noqa: E402
 from meitapo.app.desktop import STATIC_DIR  # noqa: E402
 from meitapo.app.events import EventBus  # noqa: E402
 from meitapo.app.runtime import ModelRuntime, Phase  # noqa: E402
@@ -63,9 +64,12 @@ class Core:
             self.server.should_exit = True
 
 
-def start_core(root: Path, *, sidebar: int = 236, list_width: int = 336) -> Core:
+def start_core(
+    root: Path, *, sidebar: int = 236, list_width: int = 336, model_url: str | None = None, github: GithubService | None = None
+) -> Core:
     """A core with a home folder under `root`, serving the built interface; the widths are saved
-    in its settings, as the interface's own edges keep them."""
+    in its settings, as the interface's own edges keep them. `model_url`: a model server to draft
+    with (none by default); `github`: the GitHub service (the real gh when none is given)."""
     if not (STATIC_DIR / "index.html").exists():
         raise SystemExit("the interface is not built: run `npm --prefix frontend run build` first")
     home = root / "home"
@@ -78,14 +82,14 @@ def start_core(root: Path, *, sidebar: int = 236, list_width: int = 336) -> Core
     runtime._set(phase=Phase.READY, step="Ready")  # the checks need no model
     policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
     chats = ChatService(
-        bus, lambda: None, root=root / "chats", policy=lambda: policy,
+        bus, lambda: model_url, root=root / "chats", policy=lambda: policy,
         changes=ChangeLog(root / "changes"), language="English",
     )  # fmt: skip
     core = Core(home=home, port=free_port(), token=new_token(), chats=chats)
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=core.token, port=core.port, static_dir=STATIC_DIR,
-            settings_path=settings, open_folder=core.opened.append,
+            settings_path=settings, open_folder=core.opened.append, github=github or GithubService(),
         )  # fmt: skip
     )
     core.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=core.port, log_level="warning"))

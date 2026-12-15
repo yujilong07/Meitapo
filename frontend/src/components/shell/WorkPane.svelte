@@ -2,6 +2,7 @@
      conversation or review. With nothing open, a new conversation in the chosen place. -->
 <script lang="ts">
   import Check from "@lucide/svelte/icons/check";
+  import CircleDot from "@lucide/svelte/icons/circle-dot";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import ListStart from "@lucide/svelte/icons/list-start";
@@ -95,6 +96,7 @@
     const waiting = app.tasks.filter((t) => t.stage === "queued").sort(inQueue);
     if (task && task.stage === "queued" && waiting[0]?.id !== task.id && canRunNext(task, app.tasks))
       items.push({ icon: ListStart, label: t("task.menu.next"), run: () => runNext(task.id).catch(notify) });
+    if (task && project) items.push({ icon: CircleDot, label: t("task.menu.issue"), run: () => (app.overlay = { kind: "issue", task: task.id }) });
     if (project) items.push({ icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(project.id).catch(notify) });
     if (feature)
       items.push(

@@ -291,6 +291,29 @@ export interface ProjectMemory {
   exists: boolean;
 }
 
+/** A GitHub issue drafted from a task: the form the sheet shows, before the user creates it. */
+export interface IssueDraft {
+  title: string;
+  body: string;
+  repo: string; // owner/name, the project's GitHub remote
+  project: string; // the project's id
+}
+
+/** What the core knows about gh: where it is, its version, and the login (null: not known). */
+export interface GithubStatus {
+  available: boolean;
+  version: string;
+  logged_in: boolean | null;
+  source: "system" | "meitapo" | "";
+  path: string;
+  pinned_version: string; // what Meitapo installs when there is no gh
+}
+
+export interface IssueMade {
+  url: string;
+  installed: { version: string; path: string; source: string } | null; // set when this call installed gh
+}
+
 export interface ProjectSkill {
   name: string;
   shown: string;

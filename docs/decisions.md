@@ -2087,3 +2087,6 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   logged in exits with 1 (measured). Real gh 2.87.3 on this machine: the status says logged in, the remote of a
   scratch repo parses, and an issue against a repository that does not exist was refused by gh itself
   (`github.failed`, nothing created). Not checked: a real issue on a real repository (it would publish to GitHub).
+- CHECKED, interface: [check_issue.py](tools/ui-check/check_issue.py) in WebKitGTK, 11 of 11: the menu item, the sheet
+  with the model's draft and the repository, nothing created before create, empty title disables create, the body
+  reaches gh on stdin, the address shown; the sheet screenshot read. `npm run check` 0 errors 0 warnings; pytest 1008 passed.

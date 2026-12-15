@@ -3,7 +3,7 @@
 import { alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -11,6 +11,7 @@ export type Overlay =
   | { kind: "palette" }
   | { kind: "task"; text?: string } // a new task, with its text when it repeats an earlier request
   | { kind: "memory"; project: string } // a project's memory and skills
+  | { kind: "issue"; task: string } // a GitHub issue drafted from a task, for the user to create
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -482,6 +483,21 @@ export async function projectSkills(projectId: string): Promise<ProjectSkill[]> 
 /** Shows the project's folder in the file manager. The core does it; nothing is read or run. */
 export async function openProjectFolder(projectId: string): Promise<void> {
   await post(`/projects/${projectId}/open`);
+}
+
+/** GitHub: what gh the core has and whether it is logged in. Nothing is changed here. */
+export async function githubStatus(): Promise<GithubStatus> {
+  return api<GithubStatus>("/github/status");
+}
+
+/** The model drafts an issue from a task of a project. Nothing is created here. */
+export async function draftIssue(taskId: string): Promise<IssueDraft> {
+  return post<IssueDraft>(`/tasks/${taskId}/issue/draft`);
+}
+
+/** Creates the issue the user has read and approved. The core installs gh first when it has none. */
+export async function createIssue(projectId: string, title: string, body: string): Promise<IssueMade> {
+  return post<IssueMade>(`/projects/${projectId}/issues`, { title, body });
 }
 
 /** A big request split into features the model proposes. None starts by itself: the user starts each. */

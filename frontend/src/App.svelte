@@ -9,6 +9,7 @@
   import ModelStore from "./components/ModelStore.svelte";
   import Alerts from "./components/shell/Alerts.svelte";
   import NewTask from "./components/shell/NewTask.svelte";
+  import IssueDraft from "./components/shell/IssueDraft.svelte";
   import Palette from "./components/shell/Palette.svelte";
   import Sidebar from "./components/shell/Sidebar.svelte";
   import TaskList from "./components/shell/TaskList.svelte";
@@ -137,6 +138,8 @@
     {@const id = app.overlay.project}
     {@const project = app.projects.find((p) => p.id === id)}
     {#if project}<ProjectMemory {project} onclose={close} />{/if}
+  {:else if app.overlay?.kind === "issue"}
+    <IssueDraft task={app.overlay.task} onclose={close} />
   {:else if app.overlay?.kind === "project"}
     <NewProject onclose={close} />
   {:else if app.overlay?.kind === "review"}
