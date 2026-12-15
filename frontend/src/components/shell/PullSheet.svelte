@@ -1,13 +1,17 @@
 <!-- A pull request drafted from a task or a feature, in a sheet. The model wrote the title and the description from
      the request and the diff; the user reads them, ticks the files, and presses create. That press is the approval
      for all of it: a branch made from where the user is, one commit of the ticked files, the push to the remote,
-     and the pull request. The sheet says in one line what will happen, and afterwards shows the address. -->
+     and the pull request. The sheet says in one line what will happen, and afterwards shows the address.
+     A tick under the files asks Meitapo to merge it once the checks pass (decision 99): off at first. -->
 <script lang="ts">
   import { ApiError } from "../../lib/api";
   import { refusalText, t, tf } from "../../lib/i18n";
   import { createPull, draftFeaturePull, draftTaskPull, githubStatus, notify } from "../../lib/store.svelte";
-  import type { GithubStatus, IssueMade, PullDraft, PullMade } from "../../lib/types";
+  import type { GithubStatus, IssueMade, MergeMethod, PullDraft, PullMade } from "../../lib/types";
+  import Segmented from "../ui/Segmented.svelte";
   import Sheet from "../ui/Sheet.svelte";
+
+  const METHODS: readonly MergeMethod[] = ["squash", "merge", "rebase"];
 
   let { task, feature, onclose }: { task?: string; feature?: string; onclose: () => void } = $props();
 
@@ -24,6 +28,8 @@
   let busy = $state(false);
   let error = $state("");
   let made = $state<PullMade | null>(null);
+  let autoMerge = $state(false); // Meitapo merges it when the checks pass: the user's tick, never on by itself
+  let method = $state<MergeMethod>("squash");
 
   const resume = $derived(draft?.resume === true);
   const nothing = $derived(draft !== null && !resume && draft.files.length === 0);
@@ -96,6 +102,8 @@
         branch: branch.trim(),
         base: base.trim(),
         files: resume ? [] : ticked,
+        auto_merge: autoMerge,
+        merge_method: method,
       });
     } catch (e) {
       failed(e);
@@ -123,6 +131,7 @@
     <div class="made" role="status">
       <div>{t("pull.made")}</div>
       <code class="url">{made.url}</code>
+      {#if made.watch}<p class="hint">{t("pull.watching")}</p>{/if}
       <p class="hint">{tf("pull.on_branch", { branch: made.branch })}</p>
       {#if installed}
         <p class="hint">{tf("issue.installed", { version: installed.version, source: installed.source, path: installed.path })}</p>
@@ -177,6 +186,22 @@
       <p class="plan" hidden={made !== null}>
         {tf("pull.plan", { branch: branch || "…", from: draft.current || t("pull.detached"), count: String(ticked.length), base: base || "…" })}
       </p>
+    {/if}
+  {/if}
+
+  {#if draft}
+    <label class="merge" class:off={made !== null}>
+      <input type="checkbox" bind:checked={autoMerge} disabled={made !== null} />
+      <span>
+        <b>{t("pull.merge.label")}</b>
+        <small>{t("pull.merge.note")}</small>
+      </span>
+    </label>
+    {#if autoMerge && made === null}
+      <div class="method">
+        <span class="lbl">{t("pull.merge.method")}</span>
+        <Segmented options={METHODS} value={method} label={(v) => t(`pull.method.${v}`)} onpick={(v) => (method = v)} name={t("pull.merge.method")} />
+      </div>
     {/if}
   {/if}
 
@@ -288,6 +313,48 @@
   .why {
     font-size: 12px;
     color: var(--orange);
+  }
+
+  .merge {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 14px 0 0;
+    padding: 10px 12px;
+    border-radius: var(--r-s);
+    border: 1px solid var(--separator);
+    cursor: pointer;
+  }
+
+  .merge.off {
+    cursor: default;
+    opacity: 0.7;
+  }
+
+  .merge input {
+    margin-top: 3px;
+  }
+
+  .merge span {
+    display: grid;
+    gap: 2px;
+  }
+
+  .merge small {
+    color: var(--secondary);
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+
+  .method {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 8px 0 0;
+  }
+
+  .method .lbl {
+    margin: 0;
   }
 
   .made {

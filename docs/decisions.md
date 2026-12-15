@@ -2324,7 +2324,7 @@ Each was measured before it was fixed; one was not what it said.
 - Rejected: committing every changed file (a user's own work-in-progress file would go to GitHub); a force push (it can
   destroy a remote branch); `--no-verify` (the project's own checks are the user's); `gh auth setup-git` (it changes the
   user's git settings); choosing the base by a network call (`origin/HEAD` is known locally, and the user can edit it).
-- Not done: auto-merge (next, opt-in); a pull request for a code review; a draft pull request; assigning reviewers or
+- Not done: auto-merge (done in decision 99); a pull request for a code review; a draft pull request; assigning reviewers or
   labels; a base other than a branch on `origin`; a repository that is not on github.com.
 - CHECKED: [test_github_pull.py](tests/test_github_pull.py) 97 tests with real git in scratch repositories (a bare
   repository stands in for GitHub, a fake gh records its calls): the names, the changed files (modified, new, deleted,
@@ -2335,3 +2335,53 @@ Each was measured before it was fixed; one was not what it said.
   paths, the undo, the secret check, the folder filter). WebKitGTK [check_pull.py](tools/ui-check/check_pull.py) 17 of 17;
   screenshots read (the sheet, the failed push, the result at the top). Not checked: a real pull request on GitHub (it
   would publish a branch to a repository): gh is a fake, and git pushes to a local bare repository.
+
+## 99. Auto-merge: Meitapo merges a pull request when it is ready, only when the user ticked it (2026-12-15)
+
+- Problem: the owner wants a pull request merged "after a successful review and green checks", and wants it optional.
+  A merge publishes to the repository's main line and cannot be taken back, so it must be the user's act, for one pull
+  request, on facts GitHub reports, and never on a guess.
+- Decision: a tick in the pull request sheet, off at first, with the method (squash by default, merge commit, rebase).
+  The tick is the approval, and it is for that pull request, the commit that was pushed and that method. The watcher
+  ([pulls.py](src/meitapo/app/pulls.py)) keeps the list on disk (`pulls.json` in Meitapo's folder, which the model cannot
+  reach, so a watch can only come from the sheet), looks at each pull request about once a minute with `gh pr view --json`,
+  and when it is ready runs `gh pr merge --<method> --match-head-commit <the pushed commit>`. It runs while the app is
+  open; the list is looked at again when the app starts. The state is shown in Settings > Integrations (what it waits for,
+  the checks, a button to merge now, to stop, to remove), and a popup, the tune and a system notification say when it was
+  merged or why it was not. The user's own stop is silent.
+- Ready ([merge.py](src/meitapo/github/merge.py) `judge`, pure): the pull request is open and on the commit the user
+  approved; no check failed, none still runs, and at least one was reported; nobody asked for changes; the review the
+  repository requires, if it requires one, is given; the branch has no conflict and is not behind; GitHub says it is
+  mergeable. A check conclusion that is not known is not green. Everything else is a stop that says what (`checks_failed`,
+  `changes_requested`, `conflict`, `behind`, `head_changed`, `closed`) or a wait that says what for (checks, review, a draft,
+  the branch rules, GitHub still working it out). A wait of a day is given up and said so (`gave_up`).
+- No checks at all is not green: after three minutes for the first check to appear it stops (`no_checks`) and says it
+  will not merge without the user's word; the user's "merge now" is that word. The repository that has no CI is the
+  ordinary case here, so the button asks a second time, naming the base and the method, and then merges.
+- "Review": GitHub's own review decision is respected where the repository asks for a review (`REVIEW_REQUIRED` waits,
+  `CHANGES_REQUESTED` stops). Where it asks for none, no approval is demanded: the author cannot approve their own pull
+  request on GitHub, so demanding one would make a solo repository's auto-merge useless. A stricter mode can be added.
+- Safety: the merge names the approved commit, so a push made after the check is refused by GitHub, and the watch also
+  stops at once when the branch holds another commit (`head_changed`). Meitapo never uses `--admin` (it would skip the
+  repository's rules), never `--auto` (that needs the repository's setting), and does not delete the branch (the repository
+  may). "Merge now" still stops at a failed check, a change asked for, a conflict and a changed commit. A pull request the
+  user stopped is never merged, even when the stop came while gh was being asked. gh that is logged out ends the watch
+  (`not_logged_in`); gh that cannot be asked is tried again and ends it only after ten looks in a row (`error`). A merge gh
+  refuses is a stop with gh's own words (`merge_failed`) and is not retried by itself.
+- Rejected: GitHub's own auto-merge (`gh pr merge --auto`: it needs "allow auto-merge" in the repository settings, and it
+  would act when the app is closed, without the commit check this does); polling faster than a minute (the checks take
+  minutes, and the rate limit is shared with the user's own use); a merge queue handled specially (a merge gh reports as
+  accepted but GitHub does not show as merged stays watched, and the next look finds out).
+- Not done: a stricter mode that demands an approval; merging while the app is closed (a GitHub Action would be needed, and
+  that is the repository's, not ours); pulling the merged work into the user's checkout (the user switches back and pulls,
+  as decision 98 says); a pull request that was not made by the sheet.
+- CHECKED: [test_github_merge.py](tests/test_github_merge.py) 123 tests (what each kind of check and status is read as, the
+  judgement table, the exact gh calls, the watcher over a fake GitHub: a green merge once, a failure, no checks, a changed
+  commit, a login lost, ten failed looks in a row, a merge refused, a merge queue, a restart, a stop during a look, merge now
+  and its refusals, the list file) and the routes in [test_github_pull.py](tests/test_github_pull.py) (the watch made with
+  the pull request, refused before anything is made when there is no watcher, the token on every route). Sixteen
+  protections each make a test fail when removed (the commit named in the merge, the head check, an unknown conclusion,
+  no checks, a required review, a change asked for, a running or a failed check, the user's stop, the count of failed
+  looks, being due). WebKitGTK [check_merge.py](tools/ui-check/check_merge.py) 26 of 26 and the screenshots read.
+  The field names and the merge flags were checked against the real gh 2.87.3 (offline). Not checked: a real merge on
+  GitHub (it would change a repository): gh is a fake.

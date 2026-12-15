@@ -19,6 +19,7 @@ from meitapo.agent.workspace import Policy
 from meitapo.app.chat import ChatService, Message, ToolCall
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
+from meitapo.app.pulls import PullWatcher
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.errors import Refusal
@@ -80,6 +81,8 @@ class Gh:
         self.logged_in = logged_in
         self.pull_error = pull_error
         self.pulls: list[tuple[list[str], str]] = []
+        self.view: dict = {}  # what `pr view` says once a test sets it (decision 99)
+        self.merges: list[list[str]] = []
 
     def __call__(self, argv: list[str], stdin: str, timeout: float) -> subprocess.CompletedProcess[str]:
         if argv[0] == "git":
@@ -88,6 +91,12 @@ class Gh:
             return subprocess.CompletedProcess(argv, 0, "gh version 2.107.0 (fake)\n", "")
         if argv[1:] == ["auth", "status"]:
             return subprocess.CompletedProcess(argv, 0 if self.logged_in else 1, "", "")
+        if argv[1:3] == ["pr", "view"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.view), "")
+        if argv[1:3] == ["pr", "merge"]:
+            self.merges.append(list(argv))
+            self.view = self.view | {"state": "MERGED"}
+            return subprocess.CompletedProcess(argv, 0, "", "")
         self.pulls.append((list(argv), stdin))
         if self.pull_error:
             return subprocess.CompletedProcess(argv, 1, "", self.pull_error)
@@ -505,6 +514,7 @@ def api(tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch):
     ctx = AppContext(
         bus=EventBus(), runtime=ModelRuntime(EventBus()), chats=chats, token="secret", port=PORT, static_dir=static,
         settings_path=tmp_path / "settings.json", github=GithubService(runner=gh),
+        pulls=PullWatcher(tmp_path / "pulls.json", program=lambda: "/usr/bin/gh", runner=gh, interval=0.0),
     )  # fmt: skip
     return ctx, project.id, task.id, feature.id, shop, gh, asked
 
@@ -538,7 +548,12 @@ def test_the_approved_sheet_makes_the_branch_the_commit_the_push_and_the_pull_re
     with TestClient(create_app(ctx), base_url=ORIGIN) as client:
         made = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=body)
     assert made.status_code == 200
-    assert made.json() == {"url": PULL_URL, "number": 7, "branch": "meitapo/print-two", "installed": None}
+    head = sh(shop, "rev-parse", "refs/heads/meitapo/print-two").strip()
+    assert made.json() == {
+        "url": PULL_URL, "number": 7, "branch": "meitapo/print-two", "repo": "owner/repo", "head": head,
+        "installed": None, "watch": None,
+    }  # fmt: skip
+    assert ctx.pulls.views() == []  # nothing is merged by Meitapo unless the sheet said so
     assert subprocess.run(["git", "-C", str(remote), "show", "--name-only", "--format=%s", "meitapo/print-two"], capture_output=True, text=True).stdout.split() == ["Print", "two", "app.py"]
     assert gh.pulls[0][0][1:3] == ["pr", "create"] and sh(shop, "status", "--porcelain").strip() == "?? mine.py"
 
@@ -589,3 +604,101 @@ def test_every_pull_route_needs_the_session_token(api):
         for path in (f"/api/tasks/{task_id}/pull/draft", f"/api/features/{feature_id}/pull/draft"):
             assert client.post(path).status_code in (401, 403)
         assert client.post(f"/api/projects/{pid}/pulls", json={"title": "t", "body": "", "branch": "b", "base": "main"}).status_code in (401, 403)
+
+
+# -- merging it once it is ready (decision 99) -------------------------------------------------------
+
+SHEET = {"title": "Print two", "body": "Prints two.", "branch": "meitapo/print-two", "base": "main", "files": ["app.py"]}
+
+
+def green(head: str) -> dict:
+    return {
+        "state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+        "headRefOid": head, "statusCheckRollup": [{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+    }  # fmt: skip
+
+
+def test_a_ticked_sheet_makes_the_pull_request_and_watches_it_for_its_pushed_commit(api):
+    ctx, pid, _, _, shop, gh, _ = api
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        made = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True, "merge_method": "rebase"})
+        assert made.status_code == 200
+        head = sh(shop, "rev-parse", "refs/heads/meitapo/print-two").strip()
+        watch = made.json()["watch"]
+        assert (watch["state"], watch["head"], watch["method"], watch["repo"], watch["number"], watch["url"]) == (
+            "watching", head, "rebase", "owner/repo", 7, PULL_URL,
+        )  # fmt: skip
+        assert (watch["branch"], watch["base"], watch["title"]) == ("meitapo/print-two", "main", "Print two") and "failures" not in watch
+        assert client.get("/api/pulls", headers=HEADERS).json() == {"pulls": [watch]}
+        assert client.get("/api/state", headers=HEADERS).json()["pulls"] == [watch]
+    assert gh.merges == []  # watching is not merging
+
+
+def test_a_pull_request_that_failed_is_not_watched(api):
+    ctx, pid, _, _, shop, gh, _ = api
+    gh.pull_error = "GraphQL: something went wrong"
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        failed = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True})
+    assert failed.status_code == 502 and ctx.pulls.views() == []
+
+
+def test_auto_merge_without_a_watcher_is_refused_before_anything_is_made(api):
+    ctx, pid, _, _, shop, gh, _ = api
+    ctx.pulls = None
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        refused = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True})
+    assert refused.status_code == 404 and refused.json()["code"] == "github.not_ready"
+    assert sh(shop, "branch", "--list").split() == ["*", "main"] and gh.pulls == []
+
+
+@pytest.mark.parametrize("method", ["fast-forward", "--admin", ""])
+def test_a_merge_method_that_is_not_one_is_refused_by_the_request_itself(api, method: str):
+    ctx, pid, _, _, shop, gh, _ = api
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        refused = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True, "merge_method": method})
+    assert refused.status_code == 422 and gh.pulls == [] and sh(shop, "branch", "--list").split() == ["*", "main"]
+
+
+def test_the_user_merges_stops_and_removes_a_watched_pull_request(api):
+    ctx, pid, _, _, shop, gh, _ = api
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        first = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True}).json()["watch"]
+        gh.view = green(first["head"])
+        merged = client.post(f"/api/pulls/{first['id']}/merge", headers=HEADERS)
+        assert merged.status_code == 200 and merged.json()["state"] == "merged"
+        assert gh.merges == [["/usr/bin/gh", "pr", "merge", "7", "--repo=owner/repo", "--squash", f"--match-head-commit={first['head']}"]]
+        assert client.post(f"/api/pulls/{first['id']}/merge", headers=HEADERS).status_code == 409  # over: not merged twice
+        assert client.delete(f"/api/pulls/{first['id']}", headers=HEADERS).json() == {"ok": True}
+        assert client.get("/api/pulls", headers=HEADERS).json() == {"pulls": []}
+        assert client.post("/api/pulls/nope/stop", headers=HEADERS).status_code == 404
+        assert client.post("/api/pulls/nope/merge", headers=HEADERS).status_code == 404
+        assert client.delete("/api/pulls/nope", headers=HEADERS).status_code == 404
+
+
+def test_a_watch_that_is_stopped_stays_listed_and_one_that_is_watched_is_not_removed(api):
+    ctx, pid, _, _, shop, gh, _ = api
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        watch = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True}).json()["watch"]
+        assert client.delete(f"/api/pulls/{watch['id']}", headers=HEADERS).status_code == 409
+        assert client.post(f"/api/pulls/{watch['id']}/stop", headers=HEADERS).json()["state"] == "stopped"
+        assert client.get("/api/pulls", headers=HEADERS).json()["pulls"][0]["state"] == "stopped"
+        ctx.pulls.tick()
+    assert gh.merges == []
+
+
+def test_a_head_that_is_not_the_approved_one_is_not_merged_by_the_user_either(api):
+    ctx, pid, _, _, shop, gh, _ = api
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        watch = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True}).json()["watch"]
+        gh.view = green("f" * 40)  # someone pushed to the branch
+        refused = client.post(f"/api/pulls/{watch['id']}/merge", headers=HEADERS)
+    assert refused.status_code == 409 and refused.json()["code"] == "github.pull_not_ready" and gh.merges == []
+
+
+def test_every_watch_route_needs_the_session_token(api):
+    ctx, *_ = api
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        assert client.get("/api/pulls").status_code in (401, 403)
+        assert client.post("/api/pulls/x/merge").status_code in (401, 403)
+        assert client.post("/api/pulls/x/stop").status_code in (401, 403)
+        assert client.delete("/api/pulls/x").status_code in (401, 403)

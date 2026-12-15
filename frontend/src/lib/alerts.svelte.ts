@@ -5,15 +5,16 @@
 
 import { post } from "./api";
 import { tx } from "./i18n";
-import type { Task } from "./types";
+import type { PullWatch, Task } from "./types";
 
-export type AlertKind = "approval" | "done" | "question" | "report" | "error";
+export type AlertKind = "approval" | "done" | "question" | "report" | "error" | "pull_merged" | "pull_stopped";
 
 export interface Alert {
   id: number;
   kind: AlertKind;
-  chatId: string;
-  task: string; // the task's name, as the list shows it
+  chatId: string; // the task's chat; "" for a pull request's
+  pullId: string; // the watched pull request's id; "" for a task's
+  task: string; // the task's name, as the list shows it (a pull request's: its number and title, and why it stopped)
   sticky: boolean; // an approval stays while the task waits for it
 }
 
@@ -69,33 +70,82 @@ export function alertTasks(before: Task[], after: Task[], hearing: Hearing): voi
   for (const alert of alerts.filter((a) => a.sticky)) {
     if (!after.some((task) => task.chat_id === alert.chatId && task.stage === "waiting")) dismiss(alert.id);
   }
-  if (found.length) void say(found.slice(0, MAX_SHOWN), hearing);
+  if (found.length) void say(found.slice(0, MAX_SHOWN).map(({ task, kind }) => news(task, kind)), hearing);
+}
+
+/** What happened to the pull requests Meitapo watches between two lists of them: one that was watched
+ * and is over now (merged, or stopped for a reason). The user's own stop is silent. */
+export function alertPulls(before: PullWatch[], after: PullWatch[], hearing: Hearing): void {
+  const was = new Map(before.map((pull) => [pull.id, pull.state]));
+  const over = after.filter((pull) => was.get(pull.id) === "watching" && pull.state !== "watching" && pull.state !== "stopped");
+  for (const pull of over) raisePull(pull);
+  if (over.length) {
+    const items = over.slice(0, MAX_SHOWN).map((pull) => {
+      const kind: AlertKind = pull.state === "merged" ? "pull_merged" : "pull_stopped";
+      return { title: tx(`alert.${kind}`), body: pullName(pull), key: `pull:${pull.id}`, kind };
+    });
+    void say(items, hearing);
+  }
+}
+
+const pullName = (pull: PullWatch): string =>
+  pull.state === "merged" ? `#${pull.number} ${pull.title}` : `#${pull.number} ${pull.title} · ${tx(`pullwatch.short.${pull.state}`)}`;
+
+function raisePull(pull: PullWatch): void {
+  for (const old of alerts.filter((a) => a.pullId === pull.id)) dismiss(old.id);
+  const kind: AlertKind = pull.state === "merged" ? "pull_merged" : "pull_stopped";
+  const alert: Alert = { id: ++next, kind, chatId: "", pullId: pull.id, task: pullName(pull), sticky: false };
+  alerts.push(alert);
+  while (alerts.length > MAX_SHOWN) dismiss(alerts[0].id);
+  if (inFront()) timers.set(alert.id, setTimeout(() => dismiss(alert.id), SHOWN_FOR));
 }
 
 // The most urgent first: the user is wanted, then not all went well, then done.
-const URGENCY: News[] = ["wanted", "problem", "done"];
+const URGENCY: Style[] = ["wanted", "problem", "done"];
 
 const nameOf = (task: Task): string => (task.title || task.request).split("\n")[0].trim();
 
 function raise(task: Task, kind: AlertKind): void {
   for (const old of alerts.filter((a) => a.chatId === task.chat_id)) dismiss(old.id); // one per task
-  const alert: Alert = { id: ++next, kind, chatId: task.chat_id, task: nameOf(task), sticky: kind === "approval" };
+  const alert: Alert = { id: ++next, kind, chatId: task.chat_id, pullId: "", task: nameOf(task), sticky: kind === "approval" };
   alerts.push(alert);
   while (alerts.length > MAX_SHOWN) dismiss(alerts[0].id);
   if (!alert.sticky && inFront()) timers.set(alert.id, setTimeout(() => dismiss(alert.id), SHOWN_FOR));
 }
 
+/** One thing the user is told, in their language: its popup is raised apart, this is the tune and the system's notification. */
+interface News {
+  title: string;
+  body: string;
+  key: string; // the system's notification is replaced by a later one with the same key; a click shows it
+  kind: AlertKind;
+}
+
+const news = (task: Task, kind: AlertKind): News => ({ title: tx(`alert.${kind}`), body: nameOf(task), key: task.chat_id, kind });
+
+// The system's own notification has the kinds it has sounds for.
+const SYSTEM: Record<AlertKind, "approval" | "done" | "question" | "report" | "error"> = {
+  approval: "approval",
+  done: "done",
+  question: "question",
+  report: "report",
+  error: "error",
+  pull_merged: "done",
+  pull_stopped: "report",
+};
+
 /** Heard: one tune for what changed at once, the most urgent (several would play over each
  * other), wherever the window is (it plays minimised too). Seen while the window is not in
  * front: the system's notifications, the first with the system's sound when the tune did
  * not play (no click or key of the user's yet, a sound card that is gone). */
-async function say(found: { task: Task; kind: AlertKind }[], { sound, tune }: Hearing): Promise<void> {
+async function say(found: News[], { sound, tune }: Hearing): Promise<void> {
   const away = !inFront();
-  const ours = sound && canPlay() && (await chime(found[0].kind, tune));
+  const ordered = [...found].sort((a, b) => URGENCY.indexOf(NEWS[a.kind]) - URGENCY.indexOf(NEWS[b.kind]));
+  const ours = sound && canPlay() && (await chime(ordered[0].kind, tune));
   if (!away) return;
-  found.forEach(({ task, kind }, i) => {
+  ordered.forEach(({ title, body, key, kind }, i) => {
     // A desktop without notifications keeps the popup.
-    const said = { title: tx(`alert.${kind}`), body: nameOf(task), key: task.chat_id, kind, sound: sound && !ours && i === 0 };
+    const said = { title, body, key, kind: SYSTEM[kind], sound: sound && !ours && i === 0 };
     post("/notify", said).catch(() => {});
   });
 }
@@ -124,14 +174,16 @@ document.addEventListener("visibilitychange", () => inFront() && backInFront());
 // sad trombone in 8-bit) when not all went well.
 
 export type Tune = "chiptune" | "music_box" | "bell";
-type News = "done" | "wanted" | "problem";
+type Style = "done" | "wanted" | "problem";
 
-const NEWS: Record<AlertKind, News> = {
+const NEWS: Record<AlertKind, Style> = {
   done: "done",
   approval: "wanted",
   question: "wanted",
   report: "problem",
   error: "problem",
+  pull_merged: "done",
+  pull_stopped: "problem",
 };
 
 interface Voice {
@@ -160,7 +212,7 @@ const CHIP_BASS: Voice = { wave: "triangle", volume: 0.1, attack: 0.004, release
 const BOX: Voice = { wave: "sine", volume: 0.12, attack: 0.005, release: 1.2, held: false, overtone: 0.3, echo: true };
 const BELL: Voice = { wave: "sine", volume: 0.12, attack: 0.012, release: 0.6, held: false, overtone: 0.18 };
 
-const SCORES: Record<Tune, Record<News, Score>> = {
+const SCORES: Record<Tune, Record<Style, Score>> = {
   chiptune: {
     done: {
       beat: 0.07,

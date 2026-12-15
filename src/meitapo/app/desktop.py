@@ -24,6 +24,7 @@ from meitapo.app.github import GithubService
 from meitapo.app.jira import JiraService, account_of
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Notifier, dbus_listen
+from meitapo.app.pulls import PullWatcher
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
@@ -104,12 +105,14 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     token = new_token()
     picker = FolderPicker()
     notifier = Notifier(on_click=lambda chat_id: _revealed(bus, picker, chat_id))
+    github = GithubService()
+    pulls = PullWatcher(data_dir() / "pulls.json", program=github.program, bus=bus)
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
             mcp=hub, market=ModelMarket(runtime, bus), notify=notifier, open_folder=open_in_file_manager,
-            github=GithubService(),
+            github=github, pulls=pulls,
             jira=JiraService(account=lambda: account_of(load_settings().jira)),
         )  # fmt: skip
     )
@@ -124,6 +127,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         time.sleep(0.05)
 
     runtime.start()
+    pulls.start()
     url = f"http://{DEFAULT_HOST}:{port}/#token={token}"
     try:
         if window:
@@ -137,6 +141,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     except KeyboardInterrupt:
         pass
     finally:
+        pulls.close()
         hub.close()
         runtime.stop()
         server.should_exit = True

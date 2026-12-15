@@ -19,6 +19,8 @@ the internet except model downloads and, when the user approves it, web search.
    │                   planner, downloads beside the running model; models/market.py)
    ├──► app/github.py (issues and pull requests in the project's repository through the gh program; installs
    │                    the pinned gh when there is none; github/ holds the install and gh calls)
+   ├──► app/pulls.py (pull requests Meitapo merges when they are ready: the user's tick in the pull
+   │                   request sheet; a list on disk, a look about once a minute; github/merge.py judges; decision 99)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or
@@ -61,7 +63,7 @@ the internet except model downloads and, when the user approves it, web search.
 | `catalog/`, `models/` | model specs, GGUF headers, downloads | model data in `models.toml`; architecture read from GGUF, never guessed |
 | `planner/` | picks model, quant, context, placement | a pure function: profile in, plan out; tested on fixture profiles |
 | `engines/` | llama.cpp install, server process, bench, tuning | children started via the spawner thread (PR_SET_PDEATHSIG) |
-| `github/` | the gh program: pinned release install, probes, issue and pull request creation; `pull.py` the git side of a pull request (branch, one commit, push) | no shell; the login stays in gh; git runs with prompts off and literal paths; tests use a fake gh, real git in scratch repositories and `httpx.MockTransport` |
+| `github/` | the gh program: pinned release install, probes, issue and pull request creation; `pull.py` the git side of a pull request (branch, one commit, push); `merge.py` what gh says of a pull request, whether it is ready, and the merge | no shell; the login stays in gh; git runs with prompts off and literal paths; tests use a fake gh, real git in scratch repositories and `httpx.MockTransport` |
 | `jira/` | Jira Cloud issues through the REST API | the site must be https on atlassian.net; the token goes nowhere else; tests use `httpx.MockTransport` |
 | `calibration.py` | measured speeds and tuned flags per machine | speeds shown are estimates unless measured; say which |
 | `agent/` | tools, policy, changes, guided flows, trials, web | logic pure where possible; network takes an `httpx.Client` |

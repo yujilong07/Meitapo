@@ -233,6 +233,15 @@ def open_branch(folder: Path, branch: str, files: Sequence[str], message: str, r
     return Committed(branch=branch, commit=commit, previous=previous)
 
 
+def head_of(folder: Path, branch: str, runner: Runner) -> str:
+    """The commit `branch` points at: what was pushed, and what the user approved in the sheet."""
+    done = _git(folder, ["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], runner)
+    commit = done.stdout.strip()
+    if done.returncode != 0 or not commit:
+        raise _failed("git rev-parse", done)
+    return commit
+
+
 def push(folder: Path, branch: str, runner: Runner) -> None:
     """Push the branch to `origin` and make it the branch's upstream. Never forced. The commit stays
     where it is when this fails (the refusal names the branch)."""

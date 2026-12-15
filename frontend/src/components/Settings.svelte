@@ -37,6 +37,9 @@
     addHook,
     addMcpServer,
     forgetMcpTool,
+    forgetPull,
+    mergePull,
+    stopPull,
     removeMcpServer,
     restartMcpServer,
     setMcpEnabled,
@@ -48,7 +51,7 @@
     setThinking,
     setWorkspaces,
   } from "../lib/store.svelte";
-  import type { CommandRule, Hook, JiraPatch, Share, Speed, Workspace } from "../lib/types";
+  import type { CommandRule, Hook, JiraPatch, PullWatch, Share, Speed, Workspace } from "../lib/types";
   import Segmented from "./ui/Segmented.svelte";
   import Switch from "./ui/Switch.svelte";
 
@@ -127,7 +130,7 @@
       ],
     },
     { id: "access", icon: Shield, color: "#30b158", groups: [{ id: "folders" }, { id: "commands" }, { id: "hooks" }] },
-    { id: "integrations", icon: Plug, color: "#5e5ce6", groups: [{ id: "search" }, { id: "jira" }, { id: "mcp" }] },
+    { id: "integrations", icon: Plug, color: "#5e5ce6", groups: [{ id: "search" }, { id: "jira" }, { id: "pulls" }, { id: "mcp" }] },
     { id: "instructions", icon: FileText, color: "#f29a12", groups: [{ id: "instructions" }] },
     {
       id: "look",
@@ -265,6 +268,14 @@
       }),
     );
   }
+  // -- pull requests Meitapo merges when they are ready (decision 99) --
+  // The merge button is for one that waits or stopped for want of facts (no checks, a day of waiting).
+  const BY_HAND = ["watching", "no_checks", "gave_up", "merge_failed", "error", "not_logged_in"];
+  const pullWords = (pull: PullWatch): string => {
+    const base = pull.state === "watching" ? tx(`pullwatch.wait.${pull.waiting || "none"}`) : tx(`pullwatch.state.${pull.state}`);
+    return pull.detail && pull.state !== "merged" ? `${base}: ${pull.detail}` : base;
+  };
+  let asking = $state(""); // the watch whose "merge now" waits for the user's second press
   const removeJira = () => run(() => setJira({ site: "", email: "", token: "", project: "" }));
 
   // -- command rules (agent/permissions.py): the core checks each pattern ----------------
@@ -585,6 +596,42 @@
         </div>
       </form>
       <p class="note">{t("jira.hint")}</p>
+    </div>
+  {:else if group.id === "pulls"}
+    <div class="rows">
+      {#each app.pulls as pull (pull.id)}
+        <div class="pullrow" data-state={pull.state}>
+          <div class="tx">
+            <b><span class="num">#{pull.number}</span> {pull.title}</b>
+            <span class="psub">{pull.repo} · {pull.branch} → {pull.base}</span>
+            {#if asking === pull.id && BY_HAND.includes(pull.state)}
+              <span class="pstate asking">{tf("pullwatch.merge.ask", { base: pull.base, method: t(`pull.method.${pull.method}`) })}</span>
+            {:else}
+              <span class="pstate {pull.state}">{pullWords(pull)}</span>
+            {/if}
+            {#if pull.state === "watching" || pull.ok + pull.pending + pull.failed > 0}
+              <span class="psub">{tf("pullwatch.checks", { ok: String(pull.ok), pending: String(pull.pending), failed: String(pull.failed) })}</span>
+            {/if}
+          </div>
+          <div class="pacts">
+            {#if asking === pull.id && BY_HAND.includes(pull.state)}
+              <button class="btn small" onclick={() => (asking = "")}>{t("sheet.cancel")}</button>
+              <button class="btn small primary" onclick={() => { asking = ""; run(() => mergePull(pull.id)); }}>{t("pullwatch.merge.yes")}</button>
+            {:else}
+              {#if BY_HAND.includes(pull.state)}
+                <button class="btn small" onclick={() => (asking = pull.id)}>{t("pullwatch.merge")}</button>
+              {/if}
+              {#if pull.state === "watching"}
+                <button class="btn small" onclick={() => run(() => stopPull(pull.id))}>{t("pullwatch.stop")}</button>
+              {:else}
+                <button class="btn small danger" onclick={() => run(() => forgetPull(pull.id))}>{t("pullwatch.remove")}</button>
+              {/if}
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="srow"><div class="tx"><span class="psub">{t("pullwatch.none")}</span></div></div>
+      {/each}
     </div>
   {:else if group.id === "mcp"}
     <div class="rows">
@@ -1205,6 +1252,66 @@
     background: none;
     resize: vertical;
     line-height: 1.5;
+  }
+
+  .pullrow {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: calc(10px * var(--dense)) 14px;
+    border-top: 1px solid var(--separator);
+  }
+
+  .pullrow .tx {
+    display: grid;
+    gap: 2px;
+  }
+
+  .pullrow .num {
+    color: var(--secondary);
+    font-weight: 400;
+    font-family: var(--mono);
+  }
+
+  .psub {
+    color: var(--secondary);
+    font-size: 12px;
+  }
+
+  .pstate {
+    font-size: 12.5px;
+  }
+
+  .pstate.merged {
+    color: var(--green);
+  }
+
+  .pstate.asking {
+    color: var(--orange);
+  }
+
+  .pstate.checks_failed,
+  .pstate.changes_requested,
+  .pstate.conflict,
+  .pstate.behind,
+  .pstate.head_changed,
+  .pstate.merge_failed,
+  .pstate.not_logged_in,
+  .pstate.error {
+    color: var(--red);
+  }
+
+  .pstate.no_checks,
+  .pstate.gave_up,
+  .pstate.closed,
+  .pstate.stopped {
+    color: var(--orange);
+  }
+
+  .pacts {
+    display: flex;
+    flex: none;
+    gap: 8px;
   }
 
   .server {

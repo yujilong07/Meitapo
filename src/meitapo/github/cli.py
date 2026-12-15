@@ -110,7 +110,7 @@ def create_issue(binary: str, repo: str, title: str, body: str, runner: Runner =
     except (OSError, subprocess.SubprocessError) as exc:
         raise Refusal(f"gh could not run: {exc}", "github.failed", detail=exc) from exc
     if done.returncode != 0:
-        said = _last_line(done.stderr) or _last_line(done.stdout) or f"exit code {done.returncode}"
+        said = last_line(done.stderr) or last_line(done.stdout) or f"exit code {done.returncode}"
         raise Refusal(f"gh failed: {said}", "github.failed", detail=said)
     address = _issue_address(done.stdout)
     if address is None:
@@ -132,7 +132,7 @@ def create_pull(
         raise Refusal(f"gh could not run: {exc}", "github.failed", detail=exc) from exc
     address = pull_address(done.stdout) or (pull_address(done.stderr) if "already exists" in done.stderr else None)
     if done.returncode != 0 and address is None:
-        said = _last_line(done.stderr) or _last_line(done.stdout) or f"exit code {done.returncode}"
+        said = last_line(done.stderr) or last_line(done.stdout) or f"exit code {done.returncode}"
         raise Refusal(f"gh failed: {said}", "github.failed", detail=said)
     if address is None:
         raise Refusal("gh answered no pull request address", "github.failed", detail="no pull request address")
@@ -155,6 +155,6 @@ def _issue_address(text: str) -> str | None:
     return next((line for line in reversed(lines) if _ISSUE_URL.match(line)), None)
 
 
-def _last_line(text: str) -> str:
+def last_line(text: str) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     return lines[-1][:DETAIL_LENGTH] if lines else ""

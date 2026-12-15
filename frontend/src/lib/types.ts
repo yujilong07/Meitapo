@@ -326,20 +326,64 @@ export interface PullDraft {
   files: PullFile[];
 }
 
-/** What the user approved in the sheet. */
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+/** What the user approved in the sheet. `auto_merge`: Meitapo merges it when the checks pass (decision 99). */
 export interface PullRequestBody {
   title: string;
   body: string;
   branch: string;
   base: string;
   files: string[];
+  auto_merge?: boolean;
+  merge_method?: MergeMethod;
 }
 
 export interface PullMade {
   url: string;
   number: number;
   branch: string;
+  repo: string;
+  head: string;
   installed: { version: string; path: string; source: string } | null;
+  watch: PullWatch | null; // set when the user asked for the merge
+}
+
+export type PullWatchState =
+  | "watching"
+  | "merged"
+  | "closed"
+  | "checks_failed"
+  | "changes_requested"
+  | "conflict"
+  | "behind"
+  | "head_changed"
+  | "no_checks"
+  | "gave_up"
+  | "merge_failed"
+  | "not_logged_in"
+  | "error"
+  | "stopped";
+
+/** A pull request Meitapo merges when it is ready, or one it did (the list in the settings). */
+export interface PullWatch {
+  id: string;
+  repo: string; // owner/name
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+  base: string;
+  head: string; // the commit the user approved
+  method: MergeMethod;
+  created: number; // seconds since the epoch
+  state: PullWatchState;
+  waiting: "" | "checks" | "review" | "draft" | "blocked" | "unknown"; // why a watched one is not merged yet
+  detail: string; // the checks that failed, or what gh said
+  ok: number; // checks that passed, are running, failed
+  pending: number;
+  failed: number;
+  checked: number;
 }
 
 /** What the core knows about gh: where it is, its version, and the login (null: not known). */
@@ -527,4 +571,5 @@ export type AppEvent = (
   | { type: "settings"; settings: Settings }
   | { type: "mcp"; servers: McpStatus[] }
   | { type: "market"; downloads: Download[] }
+  | { type: "pulls"; pulls: PullWatch[] }
 ) & { seq?: number };

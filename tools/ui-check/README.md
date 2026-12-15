@@ -43,6 +43,14 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_jira.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_pull.py
+```
+
+```bash
+.venv/bin/python tools/ui-check/check_merge.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -69,6 +77,11 @@ when every check passes.
   (the work's ticked, the user's own not, a secret disabled), the one line that says what will happen, nothing changed
   before create, a push that cannot go (the reason is shown, the work stays on its branch), the same sheet pressed again
   carrying on, and what gh and the remote got (a fake gh; nothing reaches GitHub).
+- `check_merge.py`: the opt-in merge of a pull request: the tick in the sheet (off at first, then the
+  method), the created sheet saying it is watched, the settings listing it and what it waits for, a green one
+  merged with the approved commit and the chosen method and a popup saying so, a failed check (a popup that says
+  why, nothing merged), no checks (not merged by itself; the user's "merge now" asks a second time), and a stop
+  that is silent (a fake gh answers `pr view` and `pr merge`; the watcher is the real one, looked at by hand).
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),

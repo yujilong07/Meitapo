@@ -84,6 +84,8 @@ class PullMade(BaseModel):
     url: str
     number: int
     branch: str
+    repo: str  # owner/name
+    head: str  # the commit that was pushed and opened as the pull request
     installed: Installed | None = None  # set when this call installed gh
 
 
@@ -117,6 +119,12 @@ class GithubService:
             available=True, version=probe.version, logged_in=probe.logged_in,
             source=source, path=path, pinned_version=pinned,
         )  # fmt: skip
+
+    def program(self) -> str | None:
+        """The gh program to run now (the system's, else the one Meitapo installed); None when there is none.
+        Never installs: a pull request is only looked at, or merged, with a gh that is already here."""
+        found = self._locate()
+        return found[0] if found else None
 
     def repo_of(self, folder: Path) -> str:
         """The `owner/name` of the GitHub remote `origin` of the project's folder. Raises
@@ -203,8 +211,9 @@ class GithubService:
             pull.check_identity(folder, self._runner)
             pull.open_branch(folder, branch, files, f"{title}\n\n{body}".rstrip() + "\n", self._runner)
         pull.push(folder, branch, self._runner)
+        head = pull.head_of(folder, branch, self._runner)
         url = cli.create_pull(binary, repo, base, branch, title, body, self._runner)
-        return PullMade(url=url, number=cli.pull_number(url), branch=branch, installed=installed)
+        return PullMade(url=url, number=cli.pull_number(url), branch=branch, repo=repo, head=head, installed=installed)
 
     def _check_files(self, folder: Path, files: list[str]) -> None:
         """Each file is one that differs from HEAD inside the project's folder, and none holds a secret."""

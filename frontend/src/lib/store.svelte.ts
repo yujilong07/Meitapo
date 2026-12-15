@@ -1,9 +1,9 @@
 // The app's state, kept in sync with the core through events.
 
-import { alertTasks } from "./alerts.svelte";
+import { alertPulls, alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, PullDraft, PullMade, PullRequestBody, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, PullDraft, PullMade, PullRequestBody, PullWatch, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -36,6 +36,7 @@ interface AppState {
   canPickFolder: boolean; // the window can show its folder dialog (not in a browser tab)
   mcp: McpStatus[]; // the MCP servers, as they run now
   downloads: Download[]; // the model store's downloads, running and recent
+  pulls: PullWatch[]; // the pull requests Meitapo merges when they are ready, the newest first
 }
 
 export const app: AppState = $state({
@@ -57,6 +58,7 @@ export const app: AppState = $state({
   canPickFolder: false,
   mcp: [],
   downloads: [],
+  pulls: [],
 });
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -91,6 +93,15 @@ function noticeTasks(tasks: Task[], revision: number, say: boolean): void {
   alertTasks(before, tasks, { sound: hearing?.sound ?? true, tune: hearing?.tune ?? "chiptune" });
 }
 
+/** A pull request that Meitapo was watching and that is over now is said so (lib/alerts.svelte.ts); the list is taken in. */
+function noticePulls(pulls: PullWatch[], say: boolean): void {
+  const before = app.pulls;
+  app.pulls = pulls;
+  if (!say) return;
+  const hearing = app.settings?.notifications;
+  alertPulls(before, pulls, { sound: hearing?.sound ?? true, tune: hearing?.tune ?? "chiptune" });
+}
+
 async function refresh(): Promise<void> {
   const state = await api<{
     runtime: RuntimeState;
@@ -102,9 +113,11 @@ async function refresh(): Promise<void> {
     projects: Project[];
     can_pick_folder: boolean;
     mcp: McpStatus[];
+    pulls?: PullWatch[];
     market?: { downloads: Download[] };
   }>("/state");
   app.mcp = state.mcp;
+  noticePulls(state.pulls ?? [], app.loaded); // back after a lost connection: what happened meanwhile
   app.downloads = state.market?.downloads ?? [];
   app.canPickFolder = state.can_pick_folder;
   app.projects = state.projects;
@@ -162,8 +175,12 @@ function handle(event: AppEvent): void {
     case "review":
       if (app.review?.id === event.review.id) app.review = event.review;
       break;
+    case "pulls":
+      noticePulls(event.pulls, app.loaded);
+      break;
     case "reveal":
-      showTask?.(event.chat_id);
+      if (event.chat_id.startsWith("pull:")) app.overlay = { kind: "settings", section: "integrations" }; // a pull request's notification
+      else showTask?.(event.chat_id);
       break;
     case "chat":
       if (app.current?.id === event.chat.id) app.current = event.chat;
@@ -520,6 +537,21 @@ export async function draftFeaturePull(featureId: string): Promise<PullDraft> {
 /** Makes the branch, the commit, the push and the pull request the user has read and approved (`scope`: /projects/<id>). */
 export async function createPull(scope: string, request: PullRequestBody): Promise<PullMade> {
   return post<PullMade>(`${scope}/pulls`, request);
+}
+
+/** The user merges a watched pull request now (without waiting for the checks); the list follows by event. */
+export async function mergePull(id: string): Promise<void> {
+  await post(`/pulls/${id}/merge`);
+}
+
+/** The user stops waiting for a pull request: Meitapo will not merge it. */
+export async function stopPull(id: string): Promise<void> {
+  await post(`/pulls/${id}/stop`);
+}
+
+/** Takes a pull request that is over out of the list. */
+export async function forgetPull(id: string): Promise<void> {
+  await api(`/pulls/${id}`, { method: "DELETE" });
 }
 
 /** The model drafts an issue from one code review finding. Nothing is created here. */

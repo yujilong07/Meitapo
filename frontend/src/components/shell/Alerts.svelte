@@ -5,6 +5,7 @@
   import BellRing from "@lucide/svelte/icons/bell-ring";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
+  import GitMerge from "@lucide/svelte/icons/git-merge";
   import MessageCircleQuestion from "@lucide/svelte/icons/message-circle-question-mark";
   import X from "@lucide/svelte/icons/x";
   import type { Component } from "svelte";
@@ -21,10 +22,16 @@
     question: MessageCircleQuestion,
     report: CircleAlert,
     error: CircleAlert,
+    pull_merged: GitMerge,
+    pull_stopped: CircleAlert,
   };
 
   function open(alert: Alert) {
     if (!alert.sticky) dismiss(alert.id); // an approval leaves once it is answered
+    if (alert.pullId) {
+      app.overlay = { kind: "settings", section: "integrations" }; // a pull request: the list of them
+      return;
+    }
     app.overlay = null;
     reveal(chatKey(alert.chatId)).catch(notify);
   }
@@ -106,13 +113,15 @@
     color: var(--accent);
   }
 
-  .done .icon {
+  .done .icon,
+  .pull_merged .icon {
     background: var(--green-soft);
     color: var(--green);
   }
 
   .approval .icon,
-  .report .icon {
+  .report .icon,
+  .pull_stopped .icon {
     background: var(--orange-soft);
     color: var(--orange);
   }

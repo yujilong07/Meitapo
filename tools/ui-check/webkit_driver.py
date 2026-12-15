@@ -14,6 +14,7 @@ import json
 import threading
 import time
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from meitapo.agent.workspace import Policy  # noqa: E402
 from meitapo.app.chat import ChatService  # noqa: E402
 from meitapo.app.github import GithubService  # noqa: E402
 from meitapo.app.jira import JiraService, account_of  # noqa: E402
+from meitapo.app.pulls import PullWatcher  # noqa: E402
 from meitapo.settings import load_settings  # noqa: E402
 from meitapo.app.desktop import STATIC_DIR  # noqa: E402
 from meitapo.app.events import EventBus  # noqa: E402
@@ -62,6 +64,7 @@ class Core:
     opened: list[Path] = field(default_factory=list)  # the folders the interface asked to open
     server: uvicorn.Server | None = None
     reviews: ReviewService | None = None
+    pulls: PullWatcher | None = None  # the pull requests Meitapo merges when ready (set when a check asks for it)
 
     def add_review(self, review: Review) -> None:
         """Puts a finished review into the core's review store, as a run would (it is saved and listed)."""
@@ -77,11 +80,14 @@ class Core:
 def start_core(
     root: Path, *, sidebar: int = 236, list_width: int = 336, model_url: str | None = None,
     github: GithubService | None = None, jira: JiraService | None = None,
+    pulls: Callable[[EventBus], PullWatcher] | None = None,
 ) -> Core:
     """A core with a home folder under `root`, serving the built interface; the widths are saved
     in its settings, as the interface's own edges keep them. `model_url`: a model server to draft
     with (none by default); `github`: the GitHub service (the real gh when none is given); `jira`: the Jira
-    service (the real one when none is given: it reaches Jira only when the settings name a site and a token)."""
+    service (the real one when none is given: it reaches Jira only when the settings name a site and a token);
+    `pulls`: makes the pull request watcher from the core's event bus (none by default; its thread is never started
+    here: a check calls `core.pulls.tick()` when it wants a look, so nothing happens by itself)."""
     if not (STATIC_DIR / "index.html").exists():
         raise SystemExit("the interface is not built: run `npm --prefix frontend run build` first")
     home = root / "home"
@@ -102,11 +108,12 @@ def start_core(
         root=root / "reviews", language="English",
     )  # fmt: skip
     core = Core(home=home, port=free_port(), token=new_token(), chats=chats, reviews=reviews)
+    core.pulls = pulls(bus) if pulls else None
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=core.token, port=core.port, static_dir=STATIC_DIR,
             settings_path=settings, open_folder=core.opened.append, github=github or GithubService(), reviews=reviews,
-            jira=jira or JiraService(account=lambda: account_of(load_settings(settings).jira)),
+            jira=jira or JiraService(account=lambda: account_of(load_settings(settings).jira)), pulls=core.pulls,
         )  # fmt: skip
     )
     core.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=core.port, log_level="warning"))

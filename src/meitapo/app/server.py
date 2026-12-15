@@ -41,11 +41,13 @@ from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
 from meitapo.app.jira import JiraService
+from meitapo.app.pulls import PullWatcher
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Kind
 from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.errors import Refusal
+from meitapo.github.merge import Method
 from meitapo.jira import api as jira_api
 from meitapo.planner import SpeedPreference
 from meitapo.settings import Appearance, Notifications, Settings, load_settings, update_settings
@@ -77,6 +79,7 @@ class AppContext:
     market: ModelMarket | None = None  # the model store
     github: GithubService | None = None  # GitHub issues through the gh program (app/github.py)
     jira: JiraService | None = None  # Jira Cloud issues through its REST API (app/jira.py)
+    pulls: PullWatcher | None = None  # the pull requests Meitapo merges when they are ready (app/pulls.py)
     # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
     notify: Callable[[str, str, str, Kind, bool], bool] | None = None
     # Shows a project's folder in the file manager (app/folders.py); None where there is no desktop (tests).
@@ -123,6 +126,8 @@ class PullRequestBody(BaseModel):
     branch: str
     base: str
     files: list[str] = []  # none, with the branch already checked out: push it and open the pull request
+    auto_merge: bool = False  # Meitapo merges it once the checks pass (decision 99): the user's tick in the sheet
+    merge_method: Method = "squash"
 
 
 class JiraIssueRequest(BaseModel):
@@ -137,6 +142,7 @@ _GITHUB_STATUS = {
     "github.download_failed": 502, "github.failed": 502, "github.push_failed": 502,
     "github.bad_branch": 422, "github.bad_file": 422, "github.secret_file": 422, "github.no_changes": 422,
     "github.title_empty": 422, "github.title_long": 422, "github.body_long": 422,
+    "github.pull_unknown": 404, "github.pull_not_ready": 409, "github.pull_watching": 409,
 }  # fmt: skip
 # Jira's refusals: what Jira or its network did is 502 (a rejection too); what the user typed is 422.
 _JIRA_STATUS = {
@@ -389,6 +395,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "reviews": ctx.reviews.list() if ctx.reviews else [],
             "settings": settings.view(),
             "mcp": ctx.mcp.status() if ctx.mcp else [],
+            "pulls": ctx.pulls.views() if ctx.pulls else [],
             "can_pick_folder": ctx.pick_folder is not None,
             "market": ctx.market.view() if ctx.market else {"downloads": []},
         }
@@ -937,10 +944,43 @@ def create_app(ctx: AppContext) -> FastAPI:
             folder = ctx.chats.project_folder(project_id)
         except ProjectError as exc:
             raise _project_refusal(exc) from exc
+        if req.auto_merge and ctx.pulls is None:
+            raise _refuse(404, "no pull request watcher", "github.not_ready")  # refused before anything is made
         made = await asyncio.to_thread(
             _github_call, lambda: _github().create_pull(folder, req.branch, req.base, req.files, req.title, req.body)
         )
-        return made.model_dump(mode="json")
+        watch = None
+        if req.auto_merge and ctx.pulls is not None:
+            watch = ctx.pulls.watch(
+                repo=made.repo, number=made.number, url=made.url, title=req.title, branch=made.branch,
+                base=req.base.strip(), head=made.head, method=req.merge_method,
+            )  # fmt: skip
+        return made.model_dump(mode="json") | {"watch": watch.model_dump(mode="json", exclude={"failures"}) if watch else None}
+
+    # -- Pull requests Meitapo merges when they are ready (decision 99) ---------------------------
+
+    def _pulls() -> PullWatcher:
+        if ctx.pulls is None:
+            raise _refuse(404, "no pull request watcher", "github.not_ready")
+        return ctx.pulls
+
+    @app.get("/api/pulls")
+    def list_pulls() -> dict:
+        return {"pulls": _pulls().views()}
+
+    @app.post("/api/pulls/{watch_id}/merge")
+    async def merge_pull(watch_id: str) -> dict:
+        watch = await asyncio.to_thread(_github_call, lambda: _pulls().merge_now(watch_id))
+        return watch.model_dump(mode="json", exclude={"failures"})
+
+    @app.post("/api/pulls/{watch_id}/stop")
+    def stop_pull(watch_id: str) -> dict:
+        return _github_call(lambda: _pulls().stop(watch_id)).model_dump(mode="json", exclude={"failures"})
+
+    @app.delete("/api/pulls/{watch_id}")
+    def forget_pull(watch_id: str) -> dict:
+        _github_call(lambda: _pulls().forget(watch_id))
+        return {"ok": True}
 
     # -- Jira issues (app/jira.py, decision 95): the same sheet, created on approval -----------
 
