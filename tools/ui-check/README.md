@@ -1,0 +1,62 @@
+# UI checks in WebKitGTK
+
+Developer tools: they open the built interface in the same engine the desktop app uses
+(WebKitGTK), offscreen and in private mode, click through it, and check what the page shows
+and does. The core runs in the same process, on 127.0.0.1, with a home folder of its own; no
+model is needed and nothing reaches the network.
+
+They are not part of the test suite. pytest does not run them: they need a display, GTK 3
+and WebKit2 4.1. Run them when a change touches the interface, after the checks in CLAUDE.md.
+
+## Requirements
+
+- Linux with GTK 3 and WebKit2 4.1. On Fedora: `sudo dnf install webkit2gtk4.1 gtk3 python3-gobject`.
+- The project's virtualenv must see PyGObject. It is made with `--system-site-packages`, as
+  `.venv` is, so `.venv/bin/python -c "import gi"` works.
+- The interface built: `npm --prefix frontend run build`.
+
+## Run
+
+From the repository root, one command per line:
+
+```bash
+npm --prefix frontend run build
+```
+
+```bash
+.venv/bin/python tools/ui-check/check_panes.py
+```
+
+```bash
+.venv/bin/python tools/ui-check/check_projects.py
+```
+
+Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
+its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
+the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
+when every check passes.
+
+## What they check
+
+- `check_panes.py`: the work pane keeps 360 px at four window sizes (1180, 860 with the default
+  and with the largest saved widths, 600 px), the sidebar and the list give way in that order,
+  dragging the sidebar edge widens it, and the page reports no content-policy or script errors.
+  It fails on the layout from before decision 88.
+- `check_projects.py`: the task menu (what it offers and what it no longer repeats), new task with
+  the chat's earlier request, run next from the menu and from a queued card (the core's queue
+  order is read after each click), open folder (the core's opener gets the project's folder), and
+  the project memory sheet (read, save by button and Ctrl+Enter, discard, skills listed).
+
+## What they do not check
+
+- The desktop window itself (pywebview's window and its minimum size): they use an offscreen
+  WebKit window of the given size.
+- A real file manager: the opener is a recorder.
+- A real model: the runtime is marked ready and the tasks are added to the store directly.
+- Looks beyond what the scripts measure: read the screenshots for that.
+
+## Files
+
+- `webkit_driver.py`: starts the core, opens the window, and has the helpers the scripts share
+  (evaluate, wait, click, type, snapshot, the report of checks).
+- `check_panes.py`, `check_projects.py`: the scenarios.
