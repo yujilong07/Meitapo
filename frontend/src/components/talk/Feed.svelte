@@ -69,14 +69,27 @@
   // the end is never reached exactly.
   const NEAR_END = 48;
 
+  // A move up that ends away from the end is the user's. The browser also moves the view when
+  // the text re-wraps (a pane is dragged): it clamps to the end, and that is no move away from it.
   function onScroll() {
     if (!scroller) return;
     const top = scroller.scrollTop;
     const gap = scroller.scrollHeight - top - scroller.clientHeight;
-    if (top < lastTop) following = false;
-    else if (gap <= NEAR_END) following = true;
+    if (top < lastTop && gap > NEAR_END) following = false;
+    else if (top >= lastTop && gap <= NEAR_END) following = true;
     lastTop = top;
   }
+
+  // A pane changes width: the text re-wraps, and a view that follows stays at the end.
+  $effect(() => {
+    if (!scroller) return;
+    const view = scroller;
+    const resized = new ResizeObserver(() => {
+      if (following) view.scrollTop = view.scrollHeight;
+    });
+    resized.observe(view);
+    return () => resized.disconnect();
+  });
 
   // The user's hand is seen before the scroll it makes, so no word lands in between.
   function onWheel(event: WheelEvent) {
