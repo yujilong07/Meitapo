@@ -18,6 +18,7 @@
   import Plug from "@lucide/svelte/icons/plug";
   import Search from "@lucide/svelte/icons/search";
   import Shield from "@lucide/svelte/icons/shield";
+  import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import ShieldOff from "@lucide/svelte/icons/shield-off";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
@@ -248,6 +249,9 @@
       {:else if call.approved === "always" && mcp}
         <span class="ok"><Shield size={11} />{t("act.by.tool.kept")}</span>
       {/if}
+      {#if call.command?.risks.length}
+        <span class="risk"><CircleAlert size={11} />{t("guard.asked")}: {call.command.risks.map((risk) => tx(`guard.${risk}`)).join(", ")}</span>
+      {/if}
       {#if call.command?.sandbox === "on"}
         <span class="ok"><ShieldCheck size={11} />{t("act.sandbox.on")}</span>
       {:else if call.command?.sandbox === "off"}
@@ -321,6 +325,13 @@
 </Row>
 
 <style>
+  .risk {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--orange);
+  }
+
   .where {
     color: var(--tertiary);
   }

@@ -492,6 +492,15 @@ def _lex(command: str) -> list[list[str]] | None:
     return None if split is None else [words for words, _ in split]
 
 
+def commands_in(command: str) -> list[list[str]] | None:
+    """Every command a line runs, each as its words, past the wrappers (`sudo rm x` is both
+    `sudo rm x` and `rm x`); None when the app cannot read the line."""
+    lexed = _lex(command)
+    if lexed is None:
+        return None
+    return [found for words in lexed for found in _commands_in(words)]
+
+
 def _split(command: str) -> list[tuple[list[str], str]] | None:
     """The simple commands of a shell line, each as its words after quoting is read and the
     operator after it (`&&`, `||`, `|`, `|&`, `&`, `;`, a line break; "" at the end); None

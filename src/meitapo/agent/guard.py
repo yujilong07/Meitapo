@@ -1,0 +1,82 @@
+"""The guard: what a command may do that the user should see before it runs (decision 94).
+
+A rule of the user's allows a command in advance: `rm *` would let `rm -rf ~` run unasked.
+The guard reads the words of every command a line runs, wrappers included (`xargs rm`,
+`sudo …`), and names the risks they show. A command with a risk is asked every time,
+whatever the rules say, with the risks on its card, and no rule is offered for it.
+
+It reads words only. A model that reads the command as well is the next step (the planner's
+guard role, when a model fits alongside). The sandbox (agent/sandbox.py) limits what a
+command can touch; the guard decides whether the user is asked first.
+
+A risk is a code the interface translates (`guard.<code>`); the English is nowhere.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from meitapo.agent import permissions
+
+DELETES = "deletes"  # removes files, or work that is not committed
+SENDS = "sends"  # sends data out: the internet, a remote host, GitHub, a package registry
+ELEVATES = "elevates"  # runs with more rights than the user's account
+INSTALLS = "installs"  # installs software for the whole system (or globally)
+STOPS = "stops"  # stops programs, or the machine
+
+_DELETE = {"rm", "rmdir", "unlink", "shred"}
+_SEND = {"curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "telnet", "ftp", "gh"}
+_PUBLISH = {
+    ("npm", "publish"), ("pnpm", "publish"), ("yarn", "publish"), ("cargo", "publish"), ("gem", "push"),
+    ("docker", "push"), ("twine", "upload"),
+}  # fmt: skip
+_ELEVATE = {"sudo", "doas", "su", "pkexec"}
+_INSTALL = {"apt", "apt-get", "dnf", "yum", "zypper", "pacman", "apk", "brew", "snap", "flatpak"}
+_STOP = {"kill", "killall", "pkill", "xkill", "shutdown", "reboot", "poweroff", "halt"}
+_GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree"}  # git's options that take the next word
+
+
+def assess(command: str) -> tuple[str, ...]:
+    """The risks in a command line, each once, in the order found. () when none; also () when
+    the app cannot read the line, which the rules then ask about (`permissions.judge`)."""
+    found: list[str] = []
+    for words in permissions.commands_in(command) or []:
+        for risk in _risks(words):
+            if risk not in found:
+                found.append(risk)
+    return tuple(found)
+
+
+def _risks(words: Sequence[str]) -> list[str]:
+    name = permissions.program(words[0])
+    args = list(words[1:])
+    sub = _subcommand(name, args)
+    risks: list[str] = []
+    if (
+        name in _DELETE
+        or (name == "find" and "-delete" in args)
+        or (name == "git" and (sub == "clean" or (sub == "reset" and "--hard" in args)))
+    ):
+        risks.append(DELETES)
+    if name in _SEND or (name == "git" and sub == "push") or (name, sub) in _PUBLISH:
+        risks.append(SENDS)
+    if name in _ELEVATE:
+        risks.append(ELEVATES)
+    if name in _INSTALL or (name == "npm" and sub == "install" and ("-g" in args or "--global" in args)):
+        risks.append(INSTALLS)
+    if name in _STOP:
+        risks.append(STOPS)
+    return risks
+
+
+def _subcommand(name: str, args: Sequence[str]) -> str:
+    """The first word that is not an option: `push` in `git -C repo push`."""
+    skip = False
+    for word in args:
+        if skip:
+            skip = False
+        elif name == "git" and word in _GIT_VALUE_OPTIONS:
+            skip = True
+        elif not word.startswith("-"):
+            return word
+    return ""

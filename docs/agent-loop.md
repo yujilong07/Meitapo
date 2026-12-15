@@ -236,6 +236,8 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   assignment before the command, or a word naming a secret or Meitapo's data are always
   shown to the user. "Always allow" on a command card keeps the rules shown on the card,
   for the chat's project (else the folder it ran in). Only the user makes rules.
+- **Guard** (`agent/guard.py`, decision 94): the words of each command are read for risks (deletes, sends, elevates,
+  installs, stops). A command with a risk is asked every time, whatever the rules say; no rule is offered for it.
 - **Sandbox** (`agent/sandbox.py`, decision 93): an approved command runs in bubblewrap where it works. The system
   is read-only; the command's folder, the project's and `~/.cache` are writable; secrets and Meitapo's own data are
   hidden; `/tmp` is private. Where bubblewrap cannot run, the command runs as before and its card says why. The

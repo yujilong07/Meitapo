@@ -125,6 +125,7 @@ export interface CommandView {
   scopes: string[]; // where each of them counts; "" for everywhere
   sandbox: "" | "on" | "off"; // "on": run in a sandbox; "off": without one, sandbox_code says why
   sandbox_code: string; // the note code (note.sandbox.missing, note.sandbox.failed) when "off"
+  risks: string[]; // the guard's risks in its words (guard.deletes, guard.sends, ...): asked each time
   seconds: number | null; // how long it ran
 }
 

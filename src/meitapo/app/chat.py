@@ -44,7 +44,7 @@ from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
-from meitapo.agent import codecheck, mcp, permissions, sandbox
+from meitapo.agent import codecheck, guard, mcp, permissions, sandbox
 from meitapo.agent import issue_draft
 from meitapo.agent import split as feature_split
 from meitapo.agent import hooks as userhooks
@@ -396,6 +396,8 @@ class CommandView(BaseModel):
     # why (the Note's code: sandbox.missing, sandbox.failed). Known from the card's first state.
     sandbox: Literal["", "on", "off"] = ""
     sandbox_code: str = ""
+    # The risks the guard found in its words (agent/guard.py): such a command is asked every time.
+    risks: list[str] = []
 
 
 class McpView(BaseModel):
@@ -3404,6 +3406,12 @@ class ChatService:
             if verdict.decision == "deny":
                 call.command = call.command.model_copy(update={"status": "rejected", "rules": list(verdict.rules)})
                 return self._finish(chat, answer, call, "rejected", RULE_DENIED.format(rule=verdict.rules[0]))
+            # The guard: a risk in the words asks the user each time, whatever the rules allow, and
+            # no rule is offered for it (a rule would not be kept for it: it would never run unasked).
+            risks = guard.assess(command.command)
+            if risks:
+                verdict = permissions.Verdict("ask")
+                call.command = call.command.model_copy(update={"risks": list(risks)})
             # The user's checks for the model's command, before it is asked about or run: a
             # failure refuses it (what the check said is what to fix). The app's own checks
             # are not gated: they only look at the work.

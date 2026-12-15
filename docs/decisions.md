@@ -2152,3 +2152,28 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   files), `npm --prefix frontend run check` 0 errors 0 warnings, build OK. WebKitGTK
   [check_sandbox.py](tools/ui-check/check_sandbox.py) 3 of 3 (the card reads "in a sandbox" and "without a sandbox:
   ..."; screenshot read).
+
+## 94. The guard: a risk in a command's words asks the user every time, whatever the rules allow (2026-12-15)
+
+- Problem: a rule of the user's matches the words of a command, not what it does. `rm *` allows `rm -rf ~` as
+  well as `rm build`; `curl *` sends data out on the same terms. The rules decide whether to ask (decision 44), so a
+  broad rule let a risky command run unasked, and the sandbox (decision 93) limits only what it can touch.
+- Decision: [guard.py](src/meitapo/agent/guard.py) reads the words of every command a line runs, wrappers included
+  (`xargs rm`, `sudo …`, `git -C repo push`), and names the risks it finds: `deletes` (rm, find -delete, git clean,
+  git reset --hard), `sends` (curl, wget, ssh, scp, rsync, nc, gh, git push, npm publish, docker push…), `elevates`
+  (sudo, doas, su, pkexec), `installs` (system package managers, npm install -g), `stops` (kill, pkill, shutdown…).
+  A command with a risk is asked every time, whatever the rules say, with its risks on the card; no rule is offered
+  for it, so nothing is kept that would never run unasked. The user's deny rules still refuse first.
+- A command the app cannot read (`$(…)`, `bash -c`) is asked by the rules as before; the guard does not judge it.
+- Rejected: letting a kept rule allow a risky command (that is the case this guards against); refusing risky commands
+  outright (the user may want `rm` for build output: they are asked, not stopped); a model that judges every command
+  now (no model is guaranteed alongside, and the planner's guard role is for when one fits).
+- Not done: the model check (the planner's guard role: a small model reads the proposed command when one fits);
+  writes to files that run code later (`.github/workflows`, `.githooks`) in folders trusted with "auto" are not
+  guarded yet; `dd`, `chmod -R`, `git checkout -- .` are not in the list; a rule the user keeps for a risky command
+  is not kept (by design), so `curl` asks every time.
+- CHECKED: [test_guard.py](tests/test_guard.py) 32 of 32 (the risk table, wrappers, a line the app cannot read, a
+  rule that allows `rm *` but the user refuses: the file stays, no rule is offered; the user allows it once; a safe
+  command still runs by its rule); pytest 1069 passed by default and 1068 passed with 1 skipped with
+  `MEITAPO_TESTS_SANDBOXED=1`; ruff and mypy clean (98 files); WebKitGTK [check_sandbox.py](tools/ui-check/check_sandbox.py)
+  4 of 4 (a card with the risks reads "asked each time: deletes files, sends data out"; screenshot read).
