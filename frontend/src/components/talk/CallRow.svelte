@@ -249,8 +249,9 @@
       {:else if call.approved === "always" && mcp}
         <span class="ok"><Shield size={11} />{t("act.by.tool.kept")}</span>
       {/if}
-      {#if call.command?.risks.length}
-        <span class="risk"><CircleAlert size={11} />{t("guard.asked")}: {call.command.risks.map((risk) => tx(`guard.${risk}`)).join(", ")}</span>
+      {#if call.command?.risks.length || call.change?.risks.length}
+        {@const risks = call.command?.risks ?? call.change?.risks ?? []}
+        <span class="risk"><CircleAlert size={11} />{t("guard.asked")}: {risks.map((risk) => tx(`guard.${risk}`)).join(", ")}</span>
       {/if}
       {#if call.command?.sandbox === "on"}
         <span class="ok"><ShieldCheck size={11} />{t("act.sandbox.on")}</span>

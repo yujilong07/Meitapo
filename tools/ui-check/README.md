@@ -61,9 +61,9 @@ when every check passes.
 - `check_jira.py`: a Jira issue from a feature, through the settings form: the token is saved and never shown
   back, the sheet takes the project key from the settings, nothing is sent before create, the address of the
   issue is shown, and Jira (a mock transport, nothing reaches Atlassian) got the approved title and body.
-- `check_sandbox.py`: the command cards of a chat: one run in a sandbox, one without it (bubblewrap
-  missing; the reason comes from its code), and one the guard found risks in (asked each time). The window has
-  no script errors.
+- `check_sandbox.py`: the cards of a chat: a command run in a sandbox, one without it (bubblewrap
+  missing; the reason comes from its code), commands the guard found risks in (asked each time), a trial run in
+  a sandbox, and a write to a CI workflow (asked even in an "auto" folder). The window has no script errors.
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),

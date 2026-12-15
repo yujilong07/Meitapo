@@ -31,6 +31,12 @@ from pydantic import BaseModel, ConfigDict, field_validator
 # "auto": changes here are applied without asking too (they can be undone).
 Access = Literal["read", "auto"]
 PROTECTED_PARTS = {".git", ".hg", ".svn"}
+# Files that run code when something happens (a commit, a push, a CI run), with the rights of the
+# user or of the repository's account: a change there is asked about even in an "auto" folder.
+# Each entry is the folder or file's names in a row, anywhere below the home folder.
+CODE_RUNNERS = (
+    (".github", "workflows"), (".githooks",), (".husky",), (".gitlab-ci.yml",), (".circleci",),
+)  # fmt: skip
 # Relative to the home folder: credentials and private data the model never sees.
 SECRET_PLACES = (
     ".ssh", ".gnupg", ".password-store", ".local/share/keyrings", ".pki", ".aws", ".azure", ".kube",
@@ -146,7 +152,14 @@ class Policy:
         if PROTECTED_PARTS & set(real.relative_to(self.home).parts):
             raise PathError("version-control internals cannot be changed")
         trusted = self._trusted(real)
-        return trusted is not None and trusted.access == "auto"
+        return trusted is not None and trusted.access == "auto" and not self.runs_code(real)
+
+    def runs_code(self, real: Path) -> bool:
+        """The file is one that runs code when a git or CI event happens (`CODE_RUNNERS`)."""
+        parts = real.relative_to(self.home).parts if _inside(real, self.home) else real.parts
+        return any(
+            parts[i : i + len(runner)] == runner for runner in CODE_RUNNERS for i in range(len(parts) - len(runner) + 1)
+        )
 
     def show(self, real: Path) -> str:
         """How a path is shown to the model and the user."""

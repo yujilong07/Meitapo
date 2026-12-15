@@ -9,8 +9,10 @@ are skipped where the real probe fails; the suite's other tests run without a sa
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -18,7 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from meitapo.agent import sandbox
+from meitapo.agent import sandbox, trial
+from meitapo.agent.hooks import Hook
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.tools import Command, run_command
 from meitapo.agent.workspace import PathError, Policy
@@ -249,3 +252,158 @@ def test_a_command_card_says_it_ran_in_a_sandbox_and_the_file_is_made(home: Path
     card = _commands(chat)[0].command
     assert (home / "project" / "made").exists()
     assert card.sandbox == "on" and card.sandbox_code == ""
+
+
+# -- hooks and trial runs run in the same sandbox ------------------------------------------
+
+
+def _hook_task(home: Path, tmp_path: Path, probe, command: str):
+    """A command the rule allows, and a user's hook before it that runs `command`."""
+    project = (home / "project").resolve()
+    gate = Hook(event="before_command", command=command, match="touch *", folder=str(project))
+    step = call("run_command", {"command": "touch made", "cwd": "~/project"})
+    return run_task(
+        home, tmp_path, "Запусти.", [sse(step), words("Готово.")], guided=[DONE], trusted=(), decide="reject",
+        rules=[allow("touch *")], hooks=[gate], sandbox_probe=probe,
+    )  # fmt: skip
+
+
+def _hook_cards(chat):
+    return [c for m in chat.messages for c in m.tool_calls if c.name == "hook"]
+
+
+def test_a_hook_card_says_it_ran_without_a_sandbox_and_it_still_runs(home: Path, tmp_path: Path):
+    leak = home / "leak"
+    missing = lambda: sandbox.Probe(None, Note(code="sandbox.missing", message="x"))  # noqa: E731
+    chat, _ = _hook_task(home, tmp_path, missing, f"touch {leak}")
+    card = _hook_cards(chat)[0].command
+    assert leak.exists()  # no sandbox: the user's check does what it did before
+    assert card.sandbox == "off" and card.sandbox_code == "sandbox.missing"
+
+
+@needs_bubblewrap
+def test_a_hook_runs_in_the_sandbox_it_writes_the_project_but_not_home(outside_tmp: Path, tmp_path: Path):
+    home = outside_tmp
+    chat, _ = _hook_task(home, tmp_path, REAL_PROBE, f"touch {home}/leak && touch {home}/project/inside; touch {home}/project/after")
+    card = _hook_cards(chat)[0].command
+    assert card.sandbox == "on" and card.sandbox_code == ""
+    assert not (home / "leak").exists()  # home is read-only for the check too
+    assert not (home / "project" / "inside").exists()  # && stopped at the refused write
+    assert (home / "project" / "after").exists()  # the project is writable
+    assert (home / "project" / "made").exists()  # the hook's own exit was 0: the command went on
+
+
+@needs_bubblewrap
+def test_a_hook_cannot_read_a_secret(outside_tmp: Path, tmp_path: Path):
+    home = outside_tmp
+    chat, _ = _hook_task(home, tmp_path, REAL_PROBE, f"cat {home}/.ssh/id_ed25519 {home}/.config/gh/hosts.yml; exit 1")
+    card = _hook_cards(chat)[0].command
+    assert "PRIVATE KEY" not in card.output and "GHTOKEN" not in card.output
+    assert card.exit_code == 1
+
+
+def test_a_trial_gets_the_sandbox_of_its_copy_where_only_the_copy_is_writable(home: Path):
+    project = (home / "project").resolve()
+    copy = home / "copy"
+    copy.mkdir()
+    policy = policy_for(home, base=project)
+    own = sandbox.confine(fake(), policy, copy, project=False)
+    assert own is not None and project not in own.writable and copy.resolve() in own.writable
+    assert project in sandbox.confine(fake(), policy, copy).writable  # a command in a copy still writes the project
+
+
+def test_a_trial_without_a_sandbox_runs_as_before(tmp_path: Path):
+    (tmp_path / "ok.py").write_text("print('done')\n")
+    asked: list[Path] = []
+
+    def none(copy: Path):
+        asked.append(copy)
+        return None
+
+    result = trial.trial(f"{shlex.quote(sys.executable)} ok.py", tmp_path, "program", confine=none)
+    assert result.ok and "done" in result.output
+    assert len(asked) == 1 and asked[0] != tmp_path  # asked for the copy's folder, never the project's
+
+
+TRIAL_PROGRAM = """\
+import pathlib, sys
+home, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+pathlib.Path("in-the-copy.txt").write_text("ok")  # the copy: allowed
+for name, target in (("project", root / "leak.txt"), ("home", home / "leak.txt")):
+    try:
+        target.write_text("x")
+        print(name, "WRITTEN")
+    except OSError as exc:
+        print(name, "refused", type(exc).__name__)
+try:
+    print((home / ".ssh" / "id_ed25519").read_text())
+except OSError as exc:
+    print("secret refused", type(exc).__name__)
+"""
+
+
+@needs_bubblewrap
+def test_a_trial_run_writes_only_in_its_copy_and_cannot_read_a_secret(outside_tmp: Path):
+    home = outside_tmp
+    project = (home / "project").resolve()
+    (project / "check.py").write_text(TRIAL_PROGRAM)
+    policy = policy_for(home, base=project)
+    found = REAL_PROBE()
+    result = trial.trial(
+        f"{shlex.quote(sys.executable)} check.py {home} {project}", project, "program",
+        confine=lambda copy: sandbox.confine(found, policy, copy, project=False),
+    )  # fmt: skip
+    assert "project refused" in result.output and "home refused" in result.output
+    assert "secret refused" in result.output and "PRIVATE KEY" not in result.output
+    assert "WRITTEN" not in result.output
+    assert not (project / "leak.txt").exists() and not (home / "leak.txt").exists()
+    assert not (project / "in-the-copy.txt").exists()  # it wrote in the copy, which is gone
+    assert result.ok
+
+
+@needs_bubblewrap
+def test_a_server_in_the_sandbox_is_still_reached_from_outside(outside_tmp: Path):
+    project = (outside_tmp / "project").resolve()
+    (project / "server.py").write_text(
+        "import os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n        self.send_response(200); self.end_headers(); self.wfile.write(b'<p>hi</p>')\n"
+        "    def log_message(self, *a): pass\n"
+        "HTTPServer(('127.0.0.1', int(os.environ['PORT'])), H).serve_forever()\n"
+    )
+    policy = policy_for(outside_tmp, base=project)
+    found = REAL_PROBE()
+    result = trial.trial(
+        f"{shlex.quote(sys.executable)} server.py", project, "server", wait=15,
+        confine=lambda copy: sandbox.confine(found, policy, copy, project=False),
+    )  # fmt: skip
+    assert result.url is not None and result.pages >= 1 and result.ok, result.report()
+
+
+def _repair_task(home: Path, tmp_path: Path, probe):
+    project = home / "project" / "calc"
+    project.mkdir()
+    (project / "check.py").write_text("print('PASS')\n")
+    return run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[words("Усе працює, check.py проходить.")],
+        guided=[json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"})],
+        sandbox_probe=probe,
+    )  # fmt: skip
+
+
+def _trial_cards(chat):
+    return [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+
+
+def test_a_trial_card_says_it_ran_without_a_sandbox_and_why(home: Path, tmp_path: Path):
+    chat, _ = _repair_task(home, tmp_path, lambda: sandbox.Probe(None, Note(code="sandbox.failed", message="x")))
+    card = _trial_cards(chat)[0].command
+    assert card.status == "done" and card.sandbox == "off" and card.sandbox_code == "sandbox.failed"
+
+
+@needs_bubblewrap
+def test_a_trial_card_says_it_ran_in_a_sandbox(outside_tmp: Path, tmp_path: Path):
+    chat, _ = _repair_task(outside_tmp, tmp_path, REAL_PROBE)
+    card = _trial_cards(chat)[0].command
+    assert card.status == "done" and "PASS" in card.output and card.sandbox == "on"

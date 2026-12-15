@@ -3036,7 +3036,9 @@ class ChatService:
         policy = self._policy_for(chat.id)
         assert policy is not None
         call = ToolCall(id=_id(), name="trial_run", arguments=json.dumps({"command": start}, ensure_ascii=False), app=True)
-        call.command = CommandView(command=start, cwd=policy.show(root))
+        # It runs the program in a copy, in the sandbox where there is one: only the copy is writable.
+        found = await asyncio.to_thread(self._sandbox_result)
+        call.command = CommandView(command=start, cwd=policy.show(root), **self._sandbox_state(found))
         answer.tool_calls.append(call)
         self._doing(chat, call)
         try:
@@ -3048,7 +3050,10 @@ class ChatService:
             call.command = call.command.model_copy(update={"status": "running"})
             self._publish_message(chat, answer)
             started = time.monotonic()
-            outcome = await asyncio.to_thread(trial.trial, start, root, kind, chain.bin if chain else "")
+            outcome = await asyncio.to_thread(
+                trial.trial, start, root, kind, chain.bin if chain else "",
+                confine=lambda copy: sandbox.confine(found, policy, copy, project=False),
+            )  # fmt: skip
         except asyncio.CancelledError:
             call.command = call.command.model_copy(update={"status": "rejected"})
             self._cut_short(chat, answer, call)
@@ -3122,7 +3127,7 @@ class ChatService:
         except asyncio.CancelledError:
             if call.change and call.change.status == "pending":
                 self.changes.reject(call.change.id)
-                call.change = _view(self.changes.get(call.change.id))
+                call.change = self._change_card(chat, self.changes.get(call.change.id))
             if call.access and call.access.status == "pending":
                 call.access = call.access.model_copy(update={"status": "denied"})
             if call.command and call.command.status == "pending":
@@ -3180,9 +3185,15 @@ class ChatService:
             self._finish(chat, answer, call, "error", said)
             return call, False, said
         assert line is not None
+        # The user's check runs in the same sandbox as the commands: it runs what the model
+        # wrote (a test suite, a linter plugin), though the user set the check (decision 93).
+        found = await asyncio.to_thread(self._sandbox_result)
+        confinement = sandbox.confine(found, policy, folder) if policy is not None else None
+        call.command = call.command.model_copy(update=self._sandbox_state(found))  # type: ignore[union-attr]
         try:
             code, output = await self._execute(
-                chat, answer, call, Command(command=line, cwd=folder, shown_cwd=shown), timeout=userhooks.TIMEOUT
+                chat, answer, call, Command(command=line, cwd=folder, shown_cwd=shown, confinement=confinement),
+                timeout=userhooks.TIMEOUT,
             )
         except asyncio.CancelledError:
             self._cut_short(chat, answer, call)
@@ -3198,6 +3209,18 @@ class ChatService:
         if self._sandbox_found is None:
             self._sandbox_found = self._probe_sandbox()
         return self._sandbox_found
+
+    def _change_card(self, chat: Chat, change: Change) -> ChangeView:
+        """What the card of a file change shows: the change, and why it is asked about when its
+        folder would not ask (a file that runs code by itself, agent/guard.py)."""
+        policy = self._policy_for(chat.id)
+        runs = policy is not None and policy.runs_code(Path(change.path))
+        return _view(change, (guard.RUNS_CODE,) if runs else ())
+
+    @staticmethod
+    def _sandbox_state(found: sandbox.Probe) -> dict[str, Any]:
+        """What a card says about the sandbox its command runs in (CommandView's fields)."""
+        return {"sandbox": "on" if found.program else "off", "sandbox_code": "" if found.note is None else found.note.code}
 
     async def _execute(
         self, chat: Chat, answer: Message, call: ToolCall, command: Command, timeout: float | None = None
@@ -3358,22 +3381,22 @@ class ChatService:
             self._publish_message(chat, answer)
 
         if result.change is not None:
-            call.change = _view(result.change)
+            call.change = self._change_card(chat, result.change)
             if result.applied:
                 call.approved = "folder"
                 return self._finish(chat, answer, call, "done", result.output)
             if await self._ask(chat, answer, call) == "reject":
                 self.changes.reject(result.change.id)
-                call.change = _view(self.changes.get(result.change.id))
+                call.change = self._change_card(chat, self.changes.get(result.change.id))
                 return self._finish(chat, answer, call, "rejected", result.note + _not_allowed("this change"))
             try:
                 applied = await asyncio.to_thread(self.changes.apply, result.change.id)
-                call.change = _view(applied)
+                call.change = self._change_card(chat, applied)
                 said = result.note + applied_message(applied, self._policy_for(chat.id))
                 return self._finish(chat, answer, call, "done", said)
             except ChangeError as exc:
                 try:
-                    call.change = _view(self.changes.get(result.change.id))
+                    call.change = self._change_card(chat, self.changes.get(result.change.id))
                 except ChangeError:
                     pass  # the record is gone: the call keeps the change as it was shown
                 return self._finish(chat, answer, call, "error", f"Error: {exc}")
@@ -3392,12 +3415,7 @@ class ChatService:
             # the first state, so the user sees what will run before deciding.
             found = await asyncio.to_thread(self._sandbox_result)
             command = replace(command, confinement=sandbox.confine(found, policy, command.cwd))
-            call.command = CommandView(
-                command=command.command,
-                cwd=command.shown_cwd,
-                sandbox="on" if found.program else "off",
-                sandbox_code="" if found.note is None else found.note.code,
-            )
+            call.command = CommandView(command=command.command, cwd=command.shown_cwd, **self._sandbox_state(found))
             rules = tuple(self._command_rules())
             verdict = await asyncio.to_thread(  # its patterns are expanded on disk
                 permissions.judge, command.command, command.cwd, rules,

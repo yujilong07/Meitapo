@@ -119,8 +119,8 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
 5. ✅ Web search and reading (Brave Search with your key, DuckDuckGo, Wikipedia; each request
    approved); context help (✅ finished tasks
    compacted, ✅ search in files)
-6. ✅ Guard (before actions: a risk in a command's words is asked every time; a model check is next) and ✅ review loop (after tasks: the supervisor)
-7. Coding toolset (✅ sandboxed shell: approved commands run in bubblewrap, trial runs next; tests) and ✅ evals; ✅ engine flags tuned per machine;
+6. ✅ Guard (before actions: a risk in a command's words, or a file that runs code, is asked every time; a model check is next) and ✅ review loop (after tasks: the supervisor)
+7. Coding toolset (✅ sandboxed shell: commands, hooks and trial runs run in bubblewrap; tests) and ✅ evals; ✅ engine flags tuned per machine;
    ✅ tasks on a board, ✅ projects with features (✅ issues in GitHub and ✅ in Jira); ✅ a project's
    memory and skills; ✅ a big request split into features the user starts one by one
 8. Images (understanding and generation) and offline voice

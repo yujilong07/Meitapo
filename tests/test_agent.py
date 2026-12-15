@@ -93,6 +93,16 @@ def test_writing_rules(home: Path):
         p.check_write(home / "project" / ".git" / "config")
 
 
+def test_a_file_that_runs_code_is_never_written_without_approval_even_in_an_auto_folder(home: Path):
+    p = policy(home, ("project", "auto"))
+    for runner in (".github/workflows/ci.yml", ".githooks/pre-commit", ".husky/pre-commit", ".gitlab-ci.yml", "a/.circleci/c.yml"):
+        assert p.runs_code(home / "project" / runner)
+        assert p.check_write(home / "project" / runner) is False, runner
+    for plain in (".github/CODEOWNERS", "githooks/readme.md", "src/workflows/x.py", "ci.yml"):
+        assert not p.runs_code(home / "project" / plain)
+        assert p.check_write(home / "project" / plain) is True, plain
+
+
 def test_old_settings_values_are_read_safely():
     assert Workspace.model_validate({"path": "/x", "access": "write"}).access == "read"
 

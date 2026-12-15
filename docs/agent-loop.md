@@ -236,17 +236,20 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   assignment before the command, or a word naming a secret or Meitapo's data are always
   shown to the user. "Always allow" on a command card keeps the rules shown on the card,
   for the chat's project (else the folder it ran in). Only the user makes rules.
-- **Guard** (`agent/guard.py`, decision 94): the words of each command are read for risks (deletes, sends, elevates,
-  installs, stops). A command with a risk is asked every time, whatever the rules say; no rule is offered for it.
-- **Sandbox** (`agent/sandbox.py`, decision 93): an approved command runs in bubblewrap where it works. The system
-  is read-only; the command's folder, the project's and `~/.cache` are writable; secrets and Meitapo's own data are
-  hidden; `/tmp` is private. Where bubblewrap cannot run, the command runs as before and its card says why. The
-  app's trial runs are not sandboxed yet (decision 93).
+- **Guard** (`agent/guard.py`, decisions 94 and 96): the words of each command are read for risks (deletes or
+  overwrites, sends, elevates, installs, stops, rewrites a tree's rights). A command with a risk is asked every
+  time, whatever the rules say; no rule is offered for it. A write to a file that runs code by itself
+  (`CODE_RUNNERS`: CI workflows, git hooks) is asked even in an "auto" folder, with the risk `runs_code` on its card.
+- **Sandbox** (`agent/sandbox.py`, decisions 93 and 96): an approved command, a hook and a trial run run in
+  bubblewrap where it works. The system is read-only; the command's folder, the project's and `~/.cache` are
+  writable (a trial: its copy and `~/.cache` only); secrets and Meitapo's own data are hidden; `/tmp` is private.
+  Where bubblewrap cannot run, they run as before and the card says why.
 - **Hooks** (`agent/hooks.py`, decision 60) are the user's commands at points of the
   work, each for one folder: `after_write` (a file pattern; `{file}` is the file, quoted),
   `before_command` (a command pattern, matched as a deny rule matches; only the model's
   own commands) and `task_end` (when the model finishes a task that changed code files,
-  before the supervisor, or when an app-led build passes its check). They run without asking (the user wrote them), each as an app
+  before the supervisor, or when an app-led build passes its check). They run without asking (the user wrote them), in the
+  command sandbox (decision 96), each as an app
   step named `hook` with its output live, and stop with the task. What they print goes
   to the model as facts: after a write in the hook's result (the file stays written);
   before a command as the refusal (`HOOK_REFUSED`); at the end as a `hook` note that

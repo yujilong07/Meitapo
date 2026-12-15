@@ -106,6 +106,7 @@ export interface ChangeView {
   removed: number;
   new_file: boolean;
   status: "pending" | "applied" | "rejected" | "undone";
+  risks: string[]; // why it is asked about in a folder that would not ask (agent/guard.py)
 }
 
 export interface AccessView {

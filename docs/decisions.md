@@ -2139,10 +2139,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: refusing to run commands without a sandbox (it would stop the app on machines that forbid namespaces,
   and the user approves each command anyway); a read-only home with no `~/.cache` (pip, npm and pytest caches would
   fail); a shared `/tmp` (a command's /tmp file would reach the host, and an ssh-agent socket with it).
-- Not done: the app's trial runs (`agent/trial.py`: the generated program started in its copy) are not sandboxed
-  yet: they start with `Popen`, not through `run_command`. Their copy is in the system's temp folder, so the next
-  step is to start them through the same confinement with the copy as the writable folder. Hooks (the user's own
-  commands) run without a sandbox. The model is not told in its result that a command is sandboxed (a "Read-only
+- Not done (the trial runs and the hooks: done in decision 96): the app's trial runs (`agent/trial.py`: the
+  generated program started in its copy) are not sandboxed yet: they start with `Popen`, not through `run_command`.
+  Their copy is in the system's temp folder, so the next step is to start them through the same confinement with the
+  copy as the writable folder. Hooks (the user's own commands) run without a sandbox. The model is not told in its result that a command is sandboxed (a "Read-only
   file system" error is what it sees). Folders under `/tmp` other than the work's are invisible to a command (a
   limit of the private `/tmp`).
 - CHECKED: [test_sandbox.py](tests/test_sandbox.py) 18 of 18 with bubblewrap here (the mounts, the secrets hidden
@@ -2168,10 +2168,11 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: letting a kept rule allow a risky command (that is the case this guards against); refusing risky commands
   outright (the user may want `rm` for build output: they are asked, not stopped); a model that judges every command
   now (no model is guaranteed alongside, and the planner's guard role is for when one fits).
-- Not done: the model check (the planner's guard role: a small model reads the proposed command when one fits);
-  writes to files that run code later (`.github/workflows`, `.githooks`) in folders trusted with "auto" are not
-  guarded yet; `dd`, `chmod -R`, `git checkout -- .` are not in the list; a rule the user keeps for a risky command
-  is not kept (by design), so `curl` asks every time.
+- Not done (files that run code and the longer list: done in decision 96): the model check (the planner's guard
+  role: a small model reads the proposed command when one fits); writes to files that run code later
+  (`.github/workflows`, `.githooks`) in folders trusted with "auto" are not guarded yet; `dd`, `chmod -R`,
+  `git checkout -- .` are not in the list; a rule the user keeps for a risky command is not kept (by design), so
+  `curl` asks every time.
 - CHECKED: [test_guard.py](tests/test_guard.py) 32 of 32 (the risk table, wrappers, a line the app cannot read, a
   rule that allows `rm *` but the user refuses: the file stays, no rule is offered; the user allows it once; a safe
   command still runs by its rule); pytest 1069 passed by default and 1068 passed with 1 skipped with
@@ -2213,3 +2214,44 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   the address is shown, the mock Jira got the title and body); [check_issue.py](tools/ui-check/check_issue.py) 14 of 14
   (the GitHub sheet unchanged), and the other checks pass (projects 19, panes 13, sandbox 4). Screenshots read: the
   settings form and the sheet.
+
+## 96. Trial runs and the user's hooks run in the sandbox; the guard reads more commands and files that run code (2026-12-15)
+
+- Problem: three gaps left by decisions 93 and 94. The app's trial runs started the program with `Popen`, outside
+  the sandbox, and so did the user's hooks, though both run what the model wrote (a program, a test suite). The guard
+  did not know `dd`, `chmod -R` or `git checkout -- .`, and a file that runs code later (a CI workflow, a git hook)
+  was written without asking in a folder the user set to "auto".
+- Decision, sandbox: a trial run starts through `sandbox.argv` ([trial.py](src/meitapo/agent/trial.py)) with the
+  copy as the only writable folder: `sandbox.confine(…, project=False)` leaves out the project's own folder, so the
+  program cannot touch the original, and a write to an absolute path (a database at `/home/…`), which the copy could
+  not redirect before, is refused. A server in the sandbox is still reached on 127.0.0.1 (the network is not
+  confined). A hook runs in the same confinement as a command in its folder ([chat.py](src/meitapo/app/chat.py)
+  `_run_hook`). Both cards say "in a sandbox" or "without a sandbox" and why, through the same `_sandbox_state`.
+- Decision, guard: `deletes` now also covers `dd`, `truncate`, `mkfs*`, `wipefs`, `fdisk`, `parted`, and git
+  commands that throw work away (`checkout -- …` and `checkout .`, `restore` of the working tree, `stash drop` and
+  `stash clear`, `branch -D`); a new risk `rewrites` is `chmod`, `chown` and `chgrp` with `-R`. A file that runs code
+  by itself (`.github/workflows`, `.githooks`, `.husky`, `.gitlab-ci.yml`, `.circleci`: `CODE_RUNNERS` in
+  [workspace.py](src/meitapo/agent/workspace.py)) is never written without approval, even in an "auto" folder
+  (`Policy.check_write` is False for it); its card carries the risk `runs_code`.
+- Not touched on purpose: `git checkout main` (it moves, it throws nothing away), `git restore --staged` (it only
+  unstages), `chmod +x file` (one file), `sed -i`, `mv` (too common: asking each time would teach the user to press
+  through).
+- Rejected: leaving hooks outside the sandbox because the user set them (what a hook runs is mostly the model's
+  work: tests, linters over its files, and the user can still make a hook that needs more by working outside the
+  app); the project's folder writable for a trial (the copy exists so the original stays as it is).
+- Not done: the model check of the guard. It needs a second model resident beside the main one: the planner can
+  assign the guard role, but the runtime does not serve it yet, and a prompt on the main model would replace its
+  cache (minutes on a CPU). It can only add questions, never remove one, so it is safe to add later; it needs a
+  bounded run on a real model (the smallest and the largest a plan can pick) to be believed. Limits that remain: a
+  program that needs `~/.npm` or another cache outside `~/.cache` fails read-only in the sandbox, as a command does;
+  the files that run code are a list (`CODE_RUNNERS`), not every file a tool may execute (`Makefile`, `package.json`
+  scripts: a command the user approves runs those).
+- CHECKED: [test_sandbox.py](tests/test_sandbox.py) 27 of 27 with bubblewrap here (a trial writes only its copy and
+  cannot read `~/.ssh`: it fails when the sandbox is switched off; a server in the sandbox is reached; a hook writes
+  the project and not home and cannot read a secret; the cards, with and without a sandbox);
+  [test_guard.py](tests/test_guard.py) (the longer table, and a write to a workflow or a git hook asked in an "auto"
+  folder, refused and allowed, while `.github/CODEOWNERS` is written as before); [test_agent.py](tests/test_agent.py)
+  (`check_write` and `runs_code`); pytest 1154 passed by default and 1153 passed with 1 skipped with
+  `MEITAPO_TESTS_SANDBOXED=1`; ruff and mypy clean; `npm --prefix frontend run check` 0 errors 0 warnings; build OK.
+  WebKitGTK [check_sandbox.py](tools/ui-check/check_sandbox.py) 7 of 7 (the trial run and the chmod and write cards;
+  screenshot read).

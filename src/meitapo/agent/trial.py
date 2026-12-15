@@ -15,8 +15,11 @@ Whatever the language or framework, a program is checked from the outside:
 What goes wrong is reported in plain words, followed by the program's own output:
 that is where its error messages and stack traces are, in any language.
 
-Limits: code that writes to an absolute path (a database at /home/...) still writes
-there; the copy cannot redirect another process's file access.
+It runs in the sandbox of agent/sandbox.py when there is one (decision 93): only the copy
+and ~/.cache are writable, secrets are hidden, so code that writes to an absolute path (a
+database at /home/...) is refused there, in the report's output. Without a sandbox (none
+installed, or Windows) such a write still goes through: the copy cannot redirect another
+process's file access.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,6 +41,7 @@ import httpx
 import psutil
 
 from meitapo.agent import pages as html_pages
+from meitapo.agent import sandbox
 
 SERVER_WAIT = 30.0  # seconds a server gets to start: a slow laptop imports a framework slowly
 PROGRAM_WAIT = 20.0
@@ -102,9 +107,17 @@ class TrialResult:
         return re.sub(r"\d+", "#", "\n".join(self.problems) + "\n" + last)
 
 
-def trial(command: str, root: Path, kind: str, bin_dir: str = "", wait: float | None = None) -> TrialResult:
+def trial(
+    command: str,
+    root: Path,
+    kind: str,
+    bin_dir: str = "",
+    wait: float | None = None,
+    confine: Callable[[Path], sandbox.Confinement | None] | None = None,
+) -> TrialResult:
     """Run `command` (a shell command; {port} is filled in) as a trial of the project in
-    `root`. `kind` is what the plan expects: "server" or "program"."""
+    `root`. `kind` is what the plan expects: "server" or "program". `confine` gives the
+    sandbox for the copy's folder (None, or returning None: no sandbox)."""
     with tempfile.TemporaryDirectory(prefix="meitapo-trial-") as temp:
         copy = Path(temp) / (root.name or "project")
         in_copy = _copy_project(root, copy)
@@ -124,7 +137,7 @@ def trial(command: str, root: Path, kind: str, bin_dir: str = "", wait: float | 
         )  # fmt: skip
         if bin_dir and (root / bin_dir).is_dir():
             env["PATH"] = f"{root / bin_dir}{os.pathsep}{env.get('PATH', '')}"
-        process = _start(command.replace("{port}", str(port)), where, env)
+        process = _start(command.replace("{port}", str(port)), where, env, confine(where) if confine else None)
         output = _Output(process)
         result = TrialResult(ok=True)
         try:
@@ -372,10 +385,15 @@ def _copy_project(root: Path, copy: Path) -> bool:
     return True
 
 
-def _start(command: str, cwd: Path, env: dict[str, str]) -> subprocess.Popen:
+def _start(
+    command: str, cwd: Path, env: dict[str, str], confinement: sandbox.Confinement | None = None
+) -> subprocess.Popen:
     posix = os.name == "posix"
+    line: list[str] | str = ["bash", "-lc", command] if posix else command
+    if confinement is not None:
+        line = sandbox.argv(confinement, command, cwd)
     return subprocess.Popen(
-        ["bash", "-lc", command] if posix else command,
+        line,
         cwd=cwd,
         env=env,
         stdout=subprocess.PIPE,

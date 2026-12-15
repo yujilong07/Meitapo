@@ -10,7 +10,7 @@ from __future__ import annotations
 import difflib
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -183,9 +183,10 @@ class ChangeView(BaseModel):
     removed: int
     new_file: bool
     status: Status
+    risks: list[str] = []  # why the user is asked in a folder that does not ask (agent/guard.py)
 
 
-def view(change: Change) -> ChangeView:
+def view(change: Change, risks: Sequence[str] = ()) -> ChangeView:
     summary = change.summary()
     return ChangeView(
         id=change.id,
@@ -195,4 +196,5 @@ def view(change: Change) -> ChangeView:
         removed=summary["removed"],
         new_file=summary["new_file"],
         status=change.status,
+        risks=list(risks),
     )

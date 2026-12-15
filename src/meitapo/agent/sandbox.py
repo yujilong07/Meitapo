@@ -75,21 +75,22 @@ def probe(
     return Probe(program, None)
 
 
-def confine(found: Probe, policy: Policy, folder: Path) -> Confinement | None:
+def confine(found: Probe, policy: Policy, folder: Path, project: bool = True) -> Confinement | None:
     """The confinement for a command that runs in `folder`, or None when there is no
-    sandbox (the probe failed)."""
+    sandbox (the probe failed). `project` False: the project's own folder is not writable
+    (a trial run works in a copy and must leave the original as it is)."""
     if found.program is None:
         return None
-    return Confinement(program=found.program, writable=writable(policy, folder), hidden=hidden(policy))
+    return Confinement(program=found.program, writable=writable(policy, folder, project), hidden=hidden(policy))
 
 
-def writable(policy: Policy, folder: Path) -> tuple[Path, ...]:
+def writable(policy: Policy, folder: Path, project: bool = True) -> tuple[Path, ...]:
     """The folders a command may write: where it runs and the project's folder. Never the
     home folder or the disk's root (a command run in ~ writes its own folder only, and
     ~/.bashrc stays read-only)."""
     home = policy.home.resolve()
     roots = [folder.resolve()]
-    if policy.base is not None:
+    if project and policy.base is not None:
         roots.append(policy.base.resolve())
     roots.extend((home / place).resolve() for place in CACHES)
     out: list[Path] = []

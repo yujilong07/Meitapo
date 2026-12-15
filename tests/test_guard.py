@@ -46,6 +46,30 @@ DONE = json.dumps({"waits": False, "goes_on": False, "options": []})
         ("dnf install x", ("installs",)),
         ("kill 1234", ("stops",)),
         ("pkill -f server", ("stops",)),
+        # overwriting, and work that is not committed
+        ("dd if=/dev/zero of=/dev/sda", ("deletes",)),
+        ("truncate -s 0 data.db", ("deletes",)),
+        ("mkfs.ext4 /dev/sdb1", ("deletes",)),
+        ("git checkout -- .", ("deletes",)),
+        ("git checkout .", ("deletes",)),
+        ("git -C repo checkout -- file.py", ("deletes",)),
+        ("git restore src/app.py", ("deletes",)),
+        ("git restore --staged src/app.py", ()),  # only unstages
+        ("git stash drop", ("deletes",)),
+        ("git stash", ()),
+        ("git stash pop", ()),
+        ("git branch -D old", ("deletes",)),
+        ("git branch -d merged", ()),
+        ("git checkout main", ()),  # moves; nothing is thrown away
+        ("git checkout -b feature", ()),
+        ("git diff -- .", ()),
+        # a whole tree of files
+        ("chmod -R 777 .", ("rewrites",)),
+        ("chmod -Rv u+x bin", ("rewrites",)),
+        ("chown --recursive me .", ("rewrites",)),
+        ("chmod +x run.sh", ()),  # one file is an ordinary edit
+        ("chmod -x run.sh", ()),
+        ("ls -R", ()),
     ],
 )
 def test_the_words_show_the_risks_of_a_command(command: str, risks: tuple[str, ...]):
@@ -106,3 +130,45 @@ def test_a_command_without_a_risk_runs_by_the_rule_as_before(home: Path, tmp_pat
     card = _commands(chat)[0]
     assert (home / "project" / "made").exists()
     assert card.command.status == "done" and card.command.risks == [] and card.command.rules == ["touch *"]
+
+
+# -- a file that runs code by itself is asked about, even in a folder that does not ask ------
+
+
+def _write_task(home: Path, tmp_path: Path, path: str, decide: str):
+    step = call("write_file", {"path": path, "content": "echo hi\n"})
+    return run_task(
+        home, tmp_path, "Запиши.", [sse(step), words("Готово.")], guided=[DONE], trusted=(("project", "auto"),),
+        decide=decide,
+    )  # fmt: skip
+
+
+def _writes(chat):
+    return [c for m in chat.messages for c in m.tool_calls if c.name == "write_file"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["~/project/.github/workflows/ci.yml", "~/project/.githooks/pre-commit", "~/project/.husky/pre-push",
+     "~/project/.gitlab-ci.yml", "~/project/sub/.circleci/config.yml"],
+)  # fmt: skip
+def test_a_file_that_runs_code_is_asked_about_in_an_auto_folder_and_can_be_refused(home: Path, tmp_path: Path, path: str):
+    chat, _ = _write_task(home, tmp_path, path, decide="reject")
+    card = _writes(chat)[0]
+    assert not Path(str(home) + path[1:]).exists()  # the folder is "auto", yet nothing was written
+    assert card.status == "rejected" and card.change.status == "rejected"
+    assert card.change.risks == ["runs_code"]
+
+
+def test_the_user_may_allow_a_file_that_runs_code(home: Path, tmp_path: Path):
+    chat, _ = _write_task(home, tmp_path, "~/project/.github/workflows/ci.yml", decide="approve")
+    card = _writes(chat)[0]
+    assert (home / "project" / ".github" / "workflows" / "ci.yml").read_text() == "echo hi\n"
+    assert card.change.status == "applied" and card.approved == "once" and card.change.risks == ["runs_code"]
+
+
+def test_an_ordinary_file_in_an_auto_folder_is_still_written_without_asking(home: Path, tmp_path: Path):
+    chat, _ = _write_task(home, tmp_path, "~/project/.github/CODEOWNERS", decide="reject")  # not a workflow
+    card = _writes(chat)[0]
+    assert (home / "project" / ".github" / "CODEOWNERS").exists()
+    assert card.approved == "folder" and card.change.risks == []
