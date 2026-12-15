@@ -45,6 +45,9 @@ WINDOWS_TOAST = (
     ".Show([Windows.UI.Notifications.ToastNotification]::new($xml))\n"
 )
 CREATE_NO_WINDOW = 0x08000000  # Windows: no console flashes up for the PowerShell above
+DEFAULT_ACTION = "default"  # the freedesktop action a click on the notification invokes
+NOTIFICATIONS = "org.freedesktop.Notifications"
+NOTIFICATIONS_PATH = "/org/freedesktop/Notifications"
 
 Kind = Literal["approval", "done", "question", "report", "error"]
 # The system's own sound with a notification, by what it says (the freedesktop sound theme
@@ -128,7 +131,8 @@ def dbus_notify(title: str, body: str, replaces: int, sound: str | None) -> int 
         else:
             hints["suppress-sound"] = GLib.Variant("b", True)
         text = body_text(body, _reads_markup(bus, Gio, GLib))
-        args: tuple[object, ...] = (APP_NAME, replaces, str(ICON), title, text, [], hints, -1)
+        # The default action is a click on the notification itself: no button, so no words of ours.
+        args: tuple[object, ...] = (APP_NAME, replaces, str(ICON), title, text, [DEFAULT_ACTION, ""], hints, -1)
         reply = bus.call_sync(
             "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
             "Notify", GLib.Variant("(susssasa{sv}i)", args), GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE,
@@ -138,6 +142,34 @@ def dbus_notify(title: str, body: str, replaces: int, sound: str | None) -> int 
     except Exception as exc:  # GLib.Error: no notification service on this desktop
         log.info("no D-Bus notification: %s", exc)
         return None
+
+
+def dbus_listen(on_invoked: Callable[[int], None]) -> bool:
+    """Calls `on_invoked` with the id of each notification the user clicks (its default
+    action). Call it from the main thread before the window's loop runs: GLib delivers the
+    signal in the context the subscription was made in. False where there is no service."""
+    try:
+        from gi.repository import Gio  # the window's toolkit brings it (typed as in dbus_notify)
+    except ImportError:
+        return False
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    except Exception as exc:  # GLib.Error: no session bus
+        log.info("notification clicks are not heard: %s", exc)
+        return False
+
+    def invoked(_connection: Any, _sender: Any, _path: Any, _interface: Any, _signal: Any, params: Any, *_: Any) -> None:
+        notification_id, action = params.unpack()
+        if action == DEFAULT_ACTION:
+            try:
+                on_invoked(int(notification_id))
+            except Exception:
+                log.exception("a notification click was not handled")
+
+    bus.signal_subscribe(
+        NOTIFICATIONS, NOTIFICATIONS, "ActionInvoked", NOTIFICATIONS_PATH, None, Gio.DBusSignalFlags.NONE, invoked, None
+    )
+    return True
 
 
 class Notifier:
@@ -151,10 +183,20 @@ class Notifier:
         run: Run = subprocess.run,
         which: Callable[[str], str | None] = shutil.which,
         bus: Bus = dbus_notify,
+        on_click: Callable[[str], None] | None = None,
     ) -> None:
         self._platform, self._run, self._which, self._bus = platform, run, which, bus
         self._shown: dict[str, int] = {}  # key -> the notification shown for it (D-Bus)
         self._lock = threading.Lock()
+        self._on_click = on_click  # called with the key (a task) whose notification was clicked
+
+    def clicked(self, notification_id: int) -> None:
+        """The user clicked a notification this shows: its key is passed on. A notification
+        already replaced by a newer one for its task is not that task's any more."""
+        with self._lock:
+            key = next((k for k, shown in self._shown.items() if shown == notification_id), "")
+        if key and self._on_click is not None:
+            self._on_click(key)
 
     def __call__(self, title: str, body: str, key: str = "", kind: Kind = "done", sound: bool = False) -> bool:
         """Whether the system took it. `sound`: with the system's sound for this `kind`."""

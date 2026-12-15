@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Literal
 import uvicorn
 
 from meitapo.app.market import ModelMarket
-from meitapo.app.notifier import Notifier
+from meitapo.app.notifier import Notifier, dbus_listen
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
@@ -100,11 +100,12 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     port = port or free_port()
     token = new_token()
     picker = FolderPicker()
+    notifier = Notifier(on_click=lambda chat_id: _revealed(bus, picker, chat_id))
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
-            mcp=hub, market=ModelMarket(runtime, bus), notify=Notifier(),
+            mcp=hub, market=ModelMarket(runtime, bus), notify=notifier,
         )  # fmt: skip
     )
 
@@ -121,6 +122,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     url = f"http://{DEFAULT_HOST}:{port}/#token={token}"
     try:
         if window:
+            dbus_listen(notifier.clicked)  # on the main thread: the window's loop delivers the click
             _open_window(url, picker, debug=debug)
         else:
             print(f"Meitapo is running. Open this address in the window or a browser:\n  {url}")
@@ -175,6 +177,16 @@ def _keep_mcp_tool(bus: EventBus, hub: McpHub, server: str, tool: str) -> None:
     settings = update_settings(add)
     bus.publish("settings", settings=settings.view())
     hub.refresh()  # the running server's `allowed` follows
+
+
+def _revealed(bus: EventBus, picker: FolderPicker, chat_id: str) -> None:
+    """A click on a task's notification: the window comes up, and the task is shown (the
+    interface reveals it on the event)."""
+    window = picker.window
+    if window is not None:
+        window.restore()
+        window.show()
+    bus.publish("reveal", chat_id=chat_id)
 
 
 def _open_window(url: str, picker: FolderPicker, *, debug: bool) -> None:

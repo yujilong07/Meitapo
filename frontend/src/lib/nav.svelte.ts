@@ -4,7 +4,7 @@
 
 import { api, initialChat, post } from "./api";
 import { lang, t, tf, toolText, tx } from "./i18n";
-import { app, cancelledEarly, wanting } from "./store.svelte";
+import { app, cancelledEarly, notify, onReveal, wanting } from "./store.svelte";
 import type { Chat, ChatSummary, Project, Review, ReviewSummary, Task } from "./types";
 
 /** A place in the sidebar: what waits for the user, what runs, a project (its id), or the
@@ -269,6 +269,11 @@ export function reveal(key: string): Promise<void> {
   const item = all.find((i) => i.key === key);
   return go(item?.project?.id ?? "loose", key);
 }
+
+// A click on a task's system notification: the core sends the chat, the task is shown.
+onReveal((chatId) => {
+  reveal(chatKey(chatId)).catch(notify);
+});
 
 /** The project a task lives in, if any. */
 export function placeOfKey(key: string | null): Project | null {

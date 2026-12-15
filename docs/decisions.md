@@ -1769,3 +1769,28 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Not done: `find_files` still answers "no files found" without the pattern and the place.
 - CHECKED: `test_searches_a_file_name_as_text_and_takes_the_file_for_missing` (fails on the
   old "no matches"); `test_agent.py` pins the new text. Full suite 900 passed; ruff, mypy clean.
+
+## 76. A click on a system notification shows its task (Linux, 2026-12-15)
+- Seen by the owner: a notification said a task ended or waits for an answer, and a click on
+  it did nothing. The app's own popup in the window already opened the task; the system's
+  notification did not.
+- Fix: the notification asks for the `default` action (a click on the notification itself, no
+  button, so no words of ours in it). The core listens for `ActionInvoked` (`notifier.dbus_listen`),
+  subscribed in the main thread before the window's loop runs: GLib delivers the signal in the
+  context it was subscribed in. `Notifier.clicked(id)` maps the notification's id to the task it
+  was shown for; a notification a newer one for its task replaced is no longer that task's.
+  `desktop._revealed` restores and shows the window and publishes `reveal` with the chat id; the
+  interface reveals it. The store does not import the navigation module (it registers a handler
+  with `onReveal`, and navigation registers its `reveal`): no import cycle, no dynamic import.
+- Rejected: an "Open" button (its label would be words in the core, or a translation of ours the
+  core would send); listening from the API's worker threads (the signal would reach a loop nobody
+  runs); naming the sender by its unique name (the service's name is stable, its unique name is not).
+- Not done: macOS and Windows. The notification still shows there, but a click is not heard.
+- CHECKED: `test_notifier.py` (14 pass, including the click mapping and the window and event path);
+  the D-Bus part on the real session bus: `dbus_listen` did not hear a signal that `gdbus emit` sent
+  (a sender other than the service's name owner); a process that owns a name received its own signal
+  through a subscription by that name (Gio's sender filter is right). `dbus_listen` itself was not run
+  against an owner's click.
+  NOT CHECKED: a real click on a notification the desktop showed: no one clicked it in the test
+  run (`click_check.py` waits 30 s for one). The interface build has no warnings; svelte-check 0 errors.
+  Full suite 903 passed; ruff, mypy clean.

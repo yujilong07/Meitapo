@@ -108,6 +108,62 @@ def test_two_notifications_of_one_task_at_once_still_replace_each_other():
     assert sent == [0, 7]
 
 
+def test_a_click_passes_on_the_task_of_the_notification_it_was_shown_for():
+    """The service reports a click by the notification's id. A notification that a newer one
+    for its task replaced is no longer that task's: its click reveals nothing."""
+    clicked: list[str] = []
+    ids = iter([7, 8])
+    notifier = Notifier(platform="linux", run=Runs(), which=lambda _: None, bus=lambda *_: next(ids), on_click=clicked.append)
+    assert notifier("first", "Задача", key="chat1")
+    assert notifier("then", "Задача", key="chat1")
+    notifier.clicked(7)
+    assert clicked == []
+    notifier.clicked(8)
+    notifier.clicked(99)  # not one of ours
+    assert clicked == ["chat1"]
+
+
+def test_a_notification_without_a_task_has_no_click_to_pass_on():
+    clicked: list[str] = []
+    notifier = Notifier(platform="linux", run=Runs(), which=lambda _: None, bus=lambda *_: 5, on_click=clicked.append)
+    assert notifier("Meitapo", "Тест")  # no key: not a task's notification
+    notifier.clicked(5)
+    assert clicked == []
+    Notifier(platform="linux", run=Runs(), which=lambda _: None, bus=lambda *_: 5).clicked(5)  # no listener: no error
+
+
+def test_a_click_brings_the_window_up_and_sends_the_task_to_the_interface():
+    """The window comes to the front (restored, then shown), and the core says which task to
+    show: the interface reveals it on that event. Without a window there is only the event."""
+    from meitapo.app.desktop import FolderPicker, _revealed
+
+    class Window:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def restore(self) -> None:
+            self.calls.append("restore")
+
+        def show(self) -> None:
+            self.calls.append("show")
+
+    class Bus:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, dict]] = []
+
+        def publish(self, kind: str, **data: object) -> None:
+            self.sent.append((kind, data))
+
+    bus, picker = Bus(), FolderPicker()
+    picker.window = window = Window()
+    _revealed(bus, picker, "chat1")
+    assert window.calls == ["restore", "show"]
+    assert bus.sent == [("reveal", {"chat_id": "chat1"})]
+    picker.window = None
+    _revealed(bus, picker, "chat2")
+    assert bus.sent[-1] == ("reveal", {"chat_id": "chat2"})
+
+
 def test_the_body_is_escaped_only_for_a_service_that_reads_markup():
     assert body_text("A & <B>", markup=True) == "A &amp; &lt;B&gt;"
     assert body_text("A & <B>", markup=False) == "A & <B>"  # it would show "&amp;"

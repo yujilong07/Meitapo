@@ -408,6 +408,7 @@ export interface Download {
 
 export type AppEvent = (
   | { type: "review"; review: Review }
+  | { type: "reveal"; chat_id: string }
   | { type: "reviews"; reviews: ReviewSummary[] }
   | { type: "runtime"; state: RuntimeState }
   | { type: "chats"; chats: ChatSummary[] }

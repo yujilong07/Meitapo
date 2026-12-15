@@ -121,6 +121,14 @@ async function refresh(): Promise<void> {
   }
 }
 
+// Shows a task on the core's word (a click on the system's notification). Set by the navigation
+// module, which imports this one: a registration, not an import, so the two do not depend on each other.
+let showTask: ((chatId: string) => void) | undefined;
+
+export function onReveal(show: (chatId: string) => void): void {
+  showTask = show;
+}
+
 function handle(event: AppEvent): void {
   switch (event.type) {
     case "runtime":
@@ -150,6 +158,9 @@ function handle(event: AppEvent): void {
       break;
     case "review":
       if (app.review?.id === event.review.id) app.review = event.review;
+      break;
+    case "reveal":
+      showTask?.(event.chat_id);
       break;
     case "chat":
       if (app.current?.id === event.chat.id) app.current = event.chat;
