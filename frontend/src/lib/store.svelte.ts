@@ -11,7 +11,7 @@ export type Overlay =
   | { kind: "palette" }
   | { kind: "task"; text?: string } // a new task, with its text when it repeats an earlier request
   | { kind: "memory"; project: string } // a project's memory and skills
-  | { kind: "issue"; task: string } // a GitHub issue drafted from a task, for the user to create
+  | { kind: "issue"; task?: string; feature?: string } // a GitHub issue drafted from a task or a feature, for the user to create
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -488,6 +488,11 @@ export async function openProjectFolder(projectId: string): Promise<void> {
 /** GitHub: what gh the core has and whether it is logged in. Nothing is changed here. */
 export async function githubStatus(): Promise<GithubStatus> {
   return api<GithubStatus>("/github/status");
+}
+
+/** The model drafts an issue from a feature of a project (its title and description). Nothing is created here. */
+export async function draftFeatureIssue(featureId: string): Promise<IssueDraft> {
+  return post<IssueDraft>(`/features/${featureId}/issue/draft`);
 }
 
 /** The model drafts an issue from a task of a project. Nothing is created here. */

@@ -22,6 +22,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 from webkit_driver import Report, Window, settle, start_core
 
@@ -34,10 +35,13 @@ TASK = "Add a cart page that lists the items"
 
 
 class StubModel(BaseHTTPRequestHandler):
-    """Answers a chat request with the draft, as a model server would (one JSON answer)."""
+    """Answers a chat request with the draft, as a model server would (one JSON answer); keeps what it was asked."""
+
+    asked: ClassVar[list[str]] = []
 
     def do_POST(self) -> None:
-        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        StubModel.asked.append(json.loads(raw)["messages"][1]["content"])
         answer = {"choices": [{"message": {"content": json.dumps(DRAFT)}, "finish_reason": "stop"}]}
         body = json.dumps(answer).encode()
         self.send_response(200)
@@ -82,7 +86,7 @@ def main(out: Path) -> int:
     shop = core.home / "shop"
     shop.mkdir(parents=True, exist_ok=True)
     project = core.chats.new_project(str(shop), "Shop")
-    feature = core.chats.new_feature(project.id, "Cart", "")
+    feature = core.chats.new_feature(project.id, "Cart", "Show the items in the cart.")
     core.chats.tasks.add(feature.chat_id, TASK, False)
     shots = out / "shots"
     window = Window()
@@ -95,6 +99,8 @@ def main(out: Path) -> int:
 
         window.until("document.querySelector('#issue-title') && document.querySelector('#issue-title').value === 'Cart page'")
         report.check("the sheet shows the model's title", True)
+        report.check("the model was asked with the feature's title and description",
+                     StubModel.asked == ["Request:\nCart\n\nShow the items in the cart."], str(StubModel.asked))
         report.check("the sheet shows the body the model wrote",
                      window.ev("document.querySelector('#issue-body').value") == DRAFT["body"])
         report.check("the sheet names the repository of the project's remote",

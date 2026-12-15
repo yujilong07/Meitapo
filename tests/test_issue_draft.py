@@ -19,6 +19,7 @@ from meitapo.agent.workspace import Policy
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
+from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 
@@ -214,3 +215,42 @@ def test_without_a_github_service_or_project_the_api_says_why(api):
         missing = client.post("/api/projects/none/issues", headers=HEADERS, json={"title": "T", "body": ""})
     assert missing.status_code == 404
     assert missing.json()["code"] == "project.missing"
+
+
+def test_a_feature_becomes_a_draft_from_its_title_and_description(tmp_path: Path, home: Path):
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"][1]["content"])
+        return reply(form("Cart page", "Show the cart."))
+
+    chats = ChatService(
+        EventBus(), lambda: "http://model", root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        policy=lambda: Policy(home=home, private=(home / ".local" / "share" / "meitapo",)),
+        changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
+    )  # fmt: skip
+    project = chats.new_project(str(home / "shop"), "Shop")
+    feature = chats.new_feature(project.id, "Cart", "Show the items in the cart.")
+    project_id, draft = asyncio.run(chats.draft_feature_issue(feature.id))
+    assert project_id == project.id
+    assert draft == issue_draft.Draft("Cart page", "Show the cart.")
+    assert sent == ["Request:\nCart\n\nShow the items in the cart."]
+
+
+def test_a_feature_that_is_not_there_is_refused(tmp_path: Path, home: Path):
+    with pytest.raises(ProjectError) as refused:
+        asyncio.run(service(tmp_path, home).draft_feature_issue("nope"))
+    assert refused.value.code == "feature.missing"
+
+
+def test_a_feature_draft_goes_through_the_api_and_a_missing_one_is_404(api):
+    ctx, pid, _ = api
+    feature_id = ctx.chats.projects.get(pid).features[0].id
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        draft = client.post(f"/api/features/{feature_id}/issue/draft", headers=HEADERS)
+        assert draft.status_code == 200
+        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "project": pid}
+        missing = client.post("/api/features/none/issue/draft", headers=HEADERS)
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "feature.missing"

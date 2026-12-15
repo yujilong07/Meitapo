@@ -2078,7 +2078,9 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   installing gh with `dnf` (it needs the root password); a version check of gh at each run (the install folder is
   per version, and the system gh is used as it is).
 - Language: issues are in English, as the owner's rule says for GitHub; the user edits the English text in the sheet.
-- Not done: drafts from a feature or a review (tasks only); the pull request and its merge (step 3 of the plan);
+- Drafts come from a task or a feature (the feature's title and description, as it starts). Not done: drafts from a
+  review's findings (a review is not in a project: its folder, one issue per finding or one for all, is the owner's
+  choice); the pull request and its merge (step 3 of the plan);
   Jira (decision 89); editing or closing an issue.
 - CHECKED: [test_github_install.py](tests/test_github_install.py), [test_github_cli.py](tests/test_github_cli.py),
   [test_github_service.py](tests/test_github_service.py), [test_issue_draft.py](tests/test_issue_draft.py) (no network:
@@ -2087,6 +2089,10 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   logged in exits with 1 (measured). Real gh 2.87.3 on this machine: the status says logged in, the remote of a
   scratch repo parses, and an issue against a repository that does not exist was refused by gh itself
   (`github.failed`, nothing created). Not checked: a real issue on a real repository (it would publish to GitHub).
+- CHECKED, features: the draft from a feature sends its title and description to the model (test and the click-through).
+  The install path with no gh on PATH (the app's own flow, real download): the pinned gh 2.107.0 was installed into a
+  scratch folder, checksum matched, the program ran and reported logged in, GitHub refused a nonexistent repository,
+  and the folder holds only `bin/gh`; the status then reports source `meitapo`.
 - CHECKED, interface: [check_issue.py](tools/ui-check/check_issue.py) in WebKitGTK, 11 of 11: the menu item, the sheet
   with the model's draft and the repository, nothing created before create, empty title disables create, the body
   reaches gh on stdin, the address shown; the sheet screenshot read. `npm run check` 0 errors 0 warnings; pytest 1008 passed.

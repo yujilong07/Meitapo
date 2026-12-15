@@ -4,11 +4,14 @@
 <script lang="ts">
   import { ApiError } from "../../lib/api";
   import { refusalText, t, tf } from "../../lib/i18n";
-  import { createIssue, draftIssue, githubStatus, notify } from "../../lib/store.svelte";
+  import { createIssue, draftFeatureIssue, draftIssue, githubStatus, notify } from "../../lib/store.svelte";
   import type { GithubStatus, IssueDraft, IssueMade } from "../../lib/types";
   import Sheet from "../ui/Sheet.svelte";
 
-  let { task, onclose }: { task: string; onclose: () => void } = $props();
+  // The draft comes from a task or from a feature (its title and description).
+  let { task, feature, onclose }: { task?: string; feature?: string; onclose: () => void } = $props();
+
+  const source = $derived(task ? `task:${task}` : `feature:${feature ?? ""}`);
 
   let draft = $state<IssueDraft | null>(null); // as the model wrote it; the repository comes with it
   let title = $state("");
@@ -28,26 +31,26 @@
     else notify(e);
   }
 
-  // The draft and gh's state, once for this task.
+  // The draft and gh's state, once for this source.
   $effect(() => {
-    const id = task;
+    const id = source;
     loaded = false;
     error = "";
     githubStatus()
       .then((found) => {
-        if (id === task) status = found;
+        if (id === source) status = found;
       })
       .catch(failed);
-    draftIssue(id)
+    (task ? draftIssue(task) : draftFeatureIssue(feature ?? ""))
       .then((found) => {
-        if (id !== task) return;
+        if (id !== source) return;
         draft = found;
         title = found.title;
         body = found.body;
       })
       .catch(failed)
       .finally(() => {
-        if (id === task) loaded = true;
+        if (id === source) loaded = true;
       });
   });
 

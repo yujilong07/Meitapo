@@ -50,8 +50,8 @@ when every check passes.
   the chat's earlier request, run next from the menu and from a queued card (the core's queue
   order is read after each click), open folder (the core's opener gets the project's folder), and
   the project memory sheet (read, save by button and Ctrl+Enter, discard, skills listed).
-- `check_issue.py`: a GitHub issue from a task: the menu item, the draft the model wrote (a stub model
-  server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
+- `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
+  feature's title and description (a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),
   and the address of the issue is shown.
 

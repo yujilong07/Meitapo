@@ -96,7 +96,10 @@
     const waiting = app.tasks.filter((t) => t.stage === "queued").sort(inQueue);
     if (task && task.stage === "queued" && waiting[0]?.id !== task.id && canRunNext(task, app.tasks))
       items.push({ icon: ListStart, label: t("task.menu.next"), run: () => runNext(task.id).catch(notify) });
-    if (task && project) items.push({ icon: CircleDot, label: t("task.menu.issue"), run: () => (app.overlay = { kind: "issue", task: task.id }) });
+    if (project && feature)
+      items.push({ icon: CircleDot, label: t("task.menu.issue"), run: () => (app.overlay = { kind: "issue", feature: feature.id }) });
+    else if (project && task)
+      items.push({ icon: CircleDot, label: t("task.menu.issue"), run: () => (app.overlay = { kind: "issue", task: task.id }) });
     if (project) items.push({ icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(project.id).catch(notify) });
     if (feature)
       items.push(

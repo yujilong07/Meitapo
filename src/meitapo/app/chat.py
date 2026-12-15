@@ -1323,15 +1323,23 @@ class ChatService:
         project = self._project_of(self.get(task.chat_id))
         if project is None:
             raise ChatError("the task is not in a project: only a project's task becomes an issue", "github.no_project")
+        return project[0].id, await self._draft_issue(project[0].id, task.request)
+
+    async def draft_feature_issue(self, feature_id: str) -> tuple[str, issue_draft.Draft]:
+        """A GitHub issue drafted from a feature: its title and description, as the feature starts."""
+        project, feature = self.projects.find_feature(feature_id)  # ProjectError when it is gone
+        request = f"{feature.title}\n\n{feature.details}" if feature.details else feature.title
+        return project.id, await self._draft_issue(project.id, request)
+
+    async def _draft_issue(self, project_id: str, request: str) -> issue_draft.Draft:
         base_url = self._base_url()
         if base_url is None:
             raise ChatError("the model is not ready yet", "model.not_ready")
         async with self._client_factory() as client:
             try:
-                draft = await issue_draft.derive(client, base_url, task.request, home=str(Path.home()))
+                return await issue_draft.derive(client, base_url, request, home=str(Path.home()))
             except (structured.StructuredError, httpx.HTTPError) as exc:
                 raise ChatError(f"the issue could not be drafted: {exc}", "github.draft_failed", detail=exc) from exc
-        return project[0].id, draft
 
     def update_feature(
         self, feature_id: str, title: str | None = None, details: str | None = None, done: bool | None = None
