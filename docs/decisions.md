@@ -1750,10 +1750,13 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Rejected: taking the first place (the edit would change a place the model did not name, and
   the refusal exists for that reason); refusing every ambiguous edit to a check file (a check
   file may need one edit in two places, and the line list is enough for that).
-- NOT MEASURED: a real Qwen3 1.7B run of py-average after this change. The scripted tests pin
-  the refusal and the lines (`test_repeats_an_ambiguous_edit_of_the_failed_check_until_stuck`,
-  `test_says_on_which_lines_an_edit_text_is_found`); the test on the old code failed on the
-  repeated edit.
+- RUN ONCE (2026-12-15, Qwen3 1.7B, py-average, 2 minutes, no reviewer): PASS in 22 steps. The
+  refused check edit came twice, with its reason, and the model went on to `stats.py`. But 11 of 23
+  calls failed, and `stuck:repeat` came from another repeat: it sent the same write to `stats.py`
+  with a literal `\n` in it. The loop on the failed check is gone in this run; the scenario still
+  repeats calls. One run is not a rate. The scripted tests pin the refusal and the lines
+  (`test_repeats_an_ambiguous_edit_of_the_failed_check_until_stuck`,
+  `test_says_on_which_lines_an_edit_text_is_found`).
 
 ## 75. A search that finds nothing says what it searched (2026-12-15)
 - Seen in the eval: Qwen3 1.7B, py-average, searched `~/.cache/meitapo-eval/py-average` for
@@ -1794,3 +1797,23 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   NOT CHECKED: a real click on a notification the desktop showed: no one clicked it in the test
   run (`click_check.py` waits 30 s for one). The interface build has no warnings; svelte-check 0 errors.
   Full suite 903 passed; ruff, mypy clean.
+
+## 77. A project's memory is a file the model keeps and the user approves (2026-12-15)
+
+- Problem: a fact the model learns in one chat (how the project runs or is tested, where a
+  thing lives) is gone in the next. The owner's plan asked for memory across chats.
+- Fix: `.meitapo/memory.md` in the project's folder, read when a task starts like the project's
+  instructions ([instructions.py](src/meitapo/agent/instructions.py)): shown in the system prompt,
+  cut at a line, within half the instructions' room. Where there is no file yet, the model is told at
+  each task start that it may save a fact there, with write_file. A save is an ordinary write, so the
+  user sees it as a diff and approves it. Only a file inside the project and not a link to secrets or
+  Meitapo's data is read (the same check as the instructions).
+- Rejected: facts in Meitapo's own data folder (the project would lose them when moved, and the user
+  could not review them as files); the app writing facts from the model's last words (words are not
+  facts, and no change may reach the file without the user's approval); a `remember` tool (one more
+  tool on every request, when the write already shows the diff).
+- NOT MEASURED: whether a real model saves a useful fact without being asked. A short real run would
+  show it; the scripted tests pin the prompt, the cut and the approved write.
+- CHECKED: [test_memory.py](tests/test_memory.py) (5 pass: shown and cached, told how to start, a link to
+  secrets not read, cut at a line, a write saves it); [test_instructions.py](tests/test_instructions.py)
+  still passes.
