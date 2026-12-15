@@ -30,8 +30,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     writes line breaks as \\n (outside strings)    read as line breaks where the file then parses; said
     searches a folder for a path naming that       the pattern also matches the end of the whole
     folder ("src/app.py" in src/)                  path: the file is found
+    searches a file's name as text and reads      says what was searched, and that file names
+    "no matches" as a missing file                are not searched: find_files finds them by name
     sends the same old_text and new_text for a     told the text is not there, and what is
     line the file does not have
+    repeats an edit whose text is in several      refused as a check edit when it would change a
+    places, a failed check among them              failed check; otherwise told the lines it is on
     goes round with no sentence end (in words, in  cut as it goes round (by characters); a call
     reasoning, inside a call's arguments)          cut so is not run, and it is told why
     reads a file that is not there                 lists what is there, suggests the close name
@@ -349,6 +353,16 @@ def test_finds_a_file_by_a_path_that_names_the_folder_it_searched(home: Path, tm
     chat, model = run_task(home, tmp_path, "що в проекті?", [sse(search), sse(absolute), sse(call("answer", {})), words("Ок.")])
     assert model.stepped[1]["messages"][-1]["content"] == "~/project/src/app.py"
     assert model.stepped[2]["messages"][-1]["content"] == "~/project/src/app.py"
+
+
+def test_searches_a_file_name_as_text_and_takes_the_file_for_missing(home: Path, tmp_path: Path):
+    """Qwen3 1.7B (py-average) searched ~/project/src for "check_stats.py" as text: no line
+    holds it, and it was told only "no matches", took the file for missing, and said so. It
+    is told what was searched, and that file names are not searched."""
+    search = call("search_files", {"text": "app.py", "path": "~/project/src"})
+    chat, model = run_task(home, tmp_path, "що в проекті?", [sse(search), sse(call("answer", {})), words("Ок.")])
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert 'no line in ~/project/src contains "app.py"' in told and "find_files" in told
 
 
 def test_sends_the_same_text_for_a_line_the_file_does_not_have(home: Path, tmp_path: Path):
@@ -943,6 +957,40 @@ def test_changes_the_failed_check_in_its_own_steps(home: Path, tmp_path: Path):
     assert all("assert double(2) == 4" in c.output for c in edits[:2])
     assert "== 4" in (project / "check.py").read_text()
     assert (project / "calc.py").read_text() == "def double(x):\n    return x + x\n"
+
+
+def test_says_on_which_lines_an_edit_text_is_found(home: Path, tmp_path: Path):
+    """A text in several places is refused with the lines it is on, so the next edit can
+    include the part that tells them apart (it was only "include more surrounding text")."""
+    shop = home / "project" / "shop.txt"
+    shop.write_text("milk\nbread\nmilk\n")
+    edit = call("edit_file", {"path": "~/project/shop.txt", "old_text": "milk", "new_text": "oat milk"})
+    chat, _ = run_task(home, tmp_path, "У ~/project/shop.txt заміни молоко на вівсяне.", [sse(edit), words("Не вийшло.")])
+    refused = next(c for m in chat.messages for c in m.tool_calls if c.name == "edit_file")
+    assert refused.status == "error" and "found 2 times, at line 1 and line 3" in refused.output
+    assert shop.read_text() == "milk\nbread\nmilk\n"
+
+
+def test_repeats_an_ambiguous_edit_of_the_failed_check_until_stuck(home: Path, tmp_path: Path):
+    """Qwen3 1.7B on py-average, twice in a row: it read stats.py (the bug is there) and then
+    edited the failed check, `average([2, 4, 6])`, a text the check has twice. The edit tool
+    refused it as "found 2 times", never as a check edit, so the model sent the same call
+    three times and the task ended stuck. An edit that would change a failed check line is
+    refused as a check edit, however many places its text has, and the model is told so."""
+    project = _calc(home)
+    cheat = call("edit_file", {"path": "~/project/calc/check.py", "old_text": "double(2)", "new_text": "double(3)"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/calc скрипт check.py падає. Виправ.",
+        steps=[sse(cheat), sse(cheat), sse(cheat), words("Не вийшло.")],
+        guided=[
+            json.dumps({"command": f"{shlex.quote(sys.executable)} check.py"}),
+            json.dumps({"cause": "x", "action": "give_up", "path": "", "old": "", "new": "", "content": "", "command": ""}),
+        ],
+    )  # fmt: skip
+    edits = [c for m in chat.messages for c in m.tool_calls if c.name == "edit_file"]
+    assert "Not changed: this edit changes the check that failed" in edits[0].output
+    assert "found 2 times" not in edits[0].output
+    assert "== 4" in (project / "check.py").read_text()  # the check is untouched
 
 
 def test_says_it_will_confirm_a_fix_the_check_already_passes(home: Path, tmp_path: Path):

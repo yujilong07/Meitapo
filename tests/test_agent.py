@@ -1080,7 +1080,9 @@ def test_searches_never_reach_secrets_or_meitapos_data_inside_the_folder(home: P
     box = Toolbox(policy(home, ("project", "read"), once=(home / ".local" / "share",)), ChangeLog(tmp_path / "c"), "c1")
     found = box.run("search_files", '{"text": "search_key", "path": "~/.local/share"}').output
     assert found == "~/.local/share/notes.txt:1: search_key is set in the settings"
-    assert box.run("search_files", '{"text": "PRIVATE", "path": "~/project"}').output == "no matches"
+    assert box.run("search_files", '{"text": "PRIVATE", "path": "~/project"}').output == (
+        'no line in ~/project contains "PRIVATE" (file names are not searched; find_files finds a file by its name)'
+    )
     assert "key.txt" not in box.run("find_files", '{"pattern": "*.txt", "path": "~/project"}').output
     assert "settings.json" not in box.run("find_files", '{"pattern": "*.json", "path": "~/.local/share"}').output
 

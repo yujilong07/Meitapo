@@ -17,6 +17,7 @@ import json
 import os
 import platform
 import re
+from collections import Counter
 import signal
 import subprocess
 import threading
@@ -207,6 +208,13 @@ def language_reminder(language: str | None, text: str) -> str:
     return LANGUAGE_REMINDERS.get(language, f"(Reply in {language}.)")
 
 
+def _lines_of(text: str, needle: str) -> str:
+    """Where a text is in a file, by line, as facts for the model's next edit: "line 3", or
+    "line 3 and line 7" ("line 3 (2 times)" when a line has it twice)."""
+    spots = Counter(text.count("\n", 0, match.start()) + 1 for match in re.finditer(re.escape(needle), text))
+    return " and ".join(f"line {n}" + (f" ({k} times)" if k > 1 else "") for n, k in sorted(spots.items()))
+
+
 @dataclass(frozen=True)
 class Command:
     command: str
@@ -370,7 +378,10 @@ class Toolbox:
                             return ToolResult(
                                 "\n".join(matches) + f"\n[stopped at {MATCH_LIMIT} matches]", counts=_found(matches, more=True)
                             )
-        return ToolResult("\n".join(matches) or "no matches", counts=_found(matches))
+        # Only the lines are searched, never file names: Qwen3 1.7B searched for "check_stats.py",
+        # was told "no matches", and concluded the file was not there. It was: the check ran.
+        none = f'no line in {self.policy.show(root)} contains "{text}" (file names are not searched; find_files finds a file by its name)'
+        return ToolResult("\n".join(matches) or none, counts=_found(matches))
 
     def _walked(self, folder: str, dirs: list[str]) -> list[str]:
         """The subfolders a walk goes into: not skipped ones, hidden ones, or ones that
@@ -470,7 +481,7 @@ class Toolbox:
             moved = f"old_text is not in {path}; it is in {self.policy.show(owner)}, so that file was changed. "
             return self._propose(owner, other.replace(old_text, new_text, 1), self.policy.check_write(owner), moved + notes + note)
         if count != 1:
-            found = "not found" if count == 0 else f"found {count} times; include more surrounding text"
+            found = "not found" if count == 0 else f"found {count} times, at {_lines_of(current, old_text)}; include more surrounding text"
             hint = self._edit_help(target, old_text, current) if count == 0 else ""
             raise ValueError(f"old_text must appear exactly once in {path}: {found}.{hint}")
         return self._propose(target, current.replace(old_text, new_text, 1), auto, notes)

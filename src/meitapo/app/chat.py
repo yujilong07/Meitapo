@@ -3785,7 +3785,15 @@ def _edited_content(located: Path, call: ToolCall) -> str | None:
     if call.name == "edit_file":
         current = _read_text(located)
         old, new = str(args.get("old_text") or ""), str(args.get("new_text") or "")
-        return guided.apply_edit(current, old, new) if current is not None and old else None
+        if current is None or not old:
+            return None
+        edited = guided.apply_edit(current, old, new)
+        # A text in several places is refused by the edit tool, but each place it is in would
+        # change: a failed check's line among them is still a check edit (Qwen3 1.7B repeated
+        # such an edit of its check, and was never told that is what it was doing).
+        if edited is None and current.count(old) > 1:
+            return current.replace(old, new)
+        return edited
     return None
 
 

@@ -1734,3 +1734,38 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   rule); the new eval scenario `txt-new-hello` on Qwen3 1.7B through the real app: on the
   old code the file became `print('привіт')` and the check failed; with the fix it passed
   in one step. Full suite 896 passed; ruff, mypy clean.
+
+## 74. An ambiguous edit to a failed check is a check edit (2026-12-15)
+- Seen in the eval: Qwen3 1.7B, py-average, failed in 2 of 3 runs with `stuck:repeat`. It
+  repeated `edit_file` on `check_stats.py` with old_text `average([2, 4, 6])`, which the
+  file has twice. The edit tool refused each time ("found 2 times; include more surrounding
+  text"), and the model sent the same call again.
+- Cause: `_breaks_check` decides from `_edited_content`, which uses `guided.apply_edit`. That
+  returns None for a text found more than once, so the check guard never saw the change and
+  the model got only the count.
+- Fix: for an ambiguous edit, `_edited_content` applies the replacement to every place. A
+  failed check's text among them is then refused as a check edit (`CHECK_EDIT`), the same as
+  an unambiguous one. Where no failed check is touched, the edit tool names the lines the
+  text is on ("found 2 times, at line 3 and line 7"), so the model can give more of the text.
+- Rejected: taking the first place (the edit would change a place the model did not name, and
+  the refusal exists for that reason); refusing every ambiguous edit to a check file (a check
+  file may need one edit in two places, and the line list is enough for that).
+- NOT MEASURED: a real Qwen3 1.7B run of py-average after this change. The scripted tests pin
+  the refusal and the lines (`test_repeats_an_ambiguous_edit_of_the_failed_check_until_stuck`,
+  `test_says_on_which_lines_an_edit_text_is_found`); the test on the old code failed on the
+  repeated edit.
+
+## 75. A search that finds nothing says what it searched (2026-12-15)
+- Seen in the eval: Qwen3 1.7B, py-average, searched `~/.cache/meitapo-eval/py-average` for
+  `check_stats.py`; the answer was "no matches", and the model wrote that the file is not in
+  the directory and that `stats.py` should be changed. The file was there: the check had just
+  run it.
+- Cause: `search_files` looks for text in the lines of files, never in file names, and its
+  "no matches" did not say what it searched or where.
+- Fix: the answer names the place and the text, and says that file names are not searched
+  and `find_files` finds a file by its name. A search that finds a line is unchanged.
+- Rejected: searching names too (two different questions under one tool; the model would stop
+  reading which one it asked).
+- Not done: `find_files` still answers "no files found" without the pattern and the place.
+- CHECKED: `test_searches_a_file_name_as_text_and_takes_the_file_for_missing` (fails on the
+  old "no matches"); `test_agent.py` pins the new text. Full suite 900 passed; ruff, mypy clean.
