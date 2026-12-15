@@ -19,7 +19,15 @@ export interface Appearance {
   language: Language;
   reduce_motion: boolean; // no animations; the system's own setting does the same
   detail: Detail; // the timeline: each action with its details, or one row each (opened by a click)
+  sidebar_width: number; // px: the edge between the sidebar and the task list (PANES)
+  list_width: number; // px: the edge between the task list and the work pane (PANES)
 }
+
+/** The widths the edges between the panes can take, and where they start. */
+export const PANES = {
+  sidebar: { min: 180, max: 320, fallback: 236 },
+  list: { min: 260, max: 560, fallback: 336 },
+} as const;
 
 export const ACCENTS: Accent[] = ["blue", "teal", "purple", "pink", "graphite"];
 export const SIZES = [12, 13, 14, 15, 16];
@@ -33,7 +41,14 @@ export const DEFAULT_LOOK: Appearance = {
   language: "system",
   reduce_motion: false,
   detail: "full",
+  sidebar_width: PANES.sidebar.fallback,
+  list_width: PANES.list.fallback,
 };
+
+/** A width kept as a whole number in its range; anything else is the default. */
+function inRange(value: unknown, pane: { min: number; max: number; fallback: number }): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= pane.min && value <= pane.max ? value : pane.fallback;
+}
 
 function pick<T>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
@@ -55,6 +70,8 @@ function loadAppearance(): Appearance {
     language: pick(saved.language, ["system", "uk", "en"] as const, DEFAULT_LOOK.language),
     reduce_motion: saved.reduce_motion === true,
     detail: pick(saved.detail, ["full", "brief"] as const, DEFAULT_LOOK.detail),
+    sidebar_width: inRange(saved.sidebar_width, PANES.sidebar),
+    list_width: inRange(saved.list_width, PANES.list),
   };
 }
 
@@ -74,6 +91,12 @@ export function applyAppearance(): void {
 
 // "As the system" follows the system when it switches between light and dark.
 systemLight.addEventListener("change", applyAppearance);
+
+/** A pane's width while the edge is dragged: shown at once; the core keeps it when the drag ends
+ * (setLook). */
+export function movePane(key: "sidebar_width" | "list_width", value: number): void {
+  look[key] = value;
+}
 
 /** Change one setting: applied at once, then kept by the core for the next launch. */
 export async function setLook<K extends keyof Appearance>(key: K, value: Appearance[K]): Promise<void> {

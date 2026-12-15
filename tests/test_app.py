@@ -695,7 +695,7 @@ def test_the_appearance_is_kept_by_the_core_and_served_with_the_page(tmp_path: P
     with TestClient(app, base_url=ORIGIN) as client:
         assert served(client.get("/").text)["theme"] == "system"
         look = {"theme": "dark", "accent": "teal", "density": "compact", "size": 16, "language": "en",
-                "reduce_motion": True, "detail": "brief"}
+                "reduce_motion": True, "detail": "brief", "sidebar_width": 236, "list_width": 336}
         shown = client.patch("/api/settings", headers=headers, json={"appearance": look}).json()
         assert shown["appearance"] == look
         page = client.get("/")
@@ -707,6 +707,22 @@ def test_the_appearance_is_kept_by_the_core_and_served_with_the_page(tmp_path: P
     assert load_settings(tmp_path / "settings.json").appearance.accent == "teal"
     (tmp_path / "settings.json").write_text('{"speed": "fast"}')  # saved by a version without it
     assert load_settings(tmp_path / "settings.json").appearance.theme == "system"
+
+
+def test_the_pane_widths_are_kept_by_the_core_within_their_range(tmp_path: Path):
+    """The edges between the panes are dragged by the user: the widths are part of the look,
+    kept by the core. A width out of range is refused, and one in a saved file falls back alone."""
+    app, _ = _app(tmp_path)
+    headers = {TOKEN_HEADER: "secret"}
+    with TestClient(app, base_url=ORIGIN) as client:
+        shown = client.patch("/api/settings", headers=headers, json={"appearance": {"sidebar_width": 300, "list_width": 420}}).json()
+        assert shown["appearance"]["sidebar_width"] == 300 and shown["appearance"]["list_width"] == 420
+        for bad in ({"sidebar_width": 100}, {"list_width": 900}):
+            assert client.patch("/api/settings", headers=headers, json={"appearance": bad}).status_code == 422
+    assert load_settings(tmp_path / "settings.json").appearance.list_width == 420
+    (tmp_path / "settings.json").write_text(json.dumps({"appearance": {"sidebar_width": 9999, "list_width": 400}}))
+    look = load_settings(tmp_path / "settings.json").appearance
+    assert (look.sidebar_width, look.list_width) == (236, 400)
 
 
 def test_a_look_saved_by_another_version_never_resets_the_settings(tmp_path: Path):

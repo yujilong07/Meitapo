@@ -13,12 +13,20 @@
   import TaskList from "./components/shell/TaskList.svelte";
   import WorkPane from "./components/shell/WorkPane.svelte";
   import Sheet from "./components/ui/Sheet.svelte";
+  import Splitter from "./components/ui/Splitter.svelte";
+  import { PANES, look, movePane, setLook } from "./lib/appearance.svelte";
   import { t } from "./lib/i18n";
   import { pop } from "./lib/motion";
   import { chooseStart, keepPlace } from "./lib/nav.svelte";
   import { app, notify, start } from "./lib/store.svelte";
 
   let pickingModel = $state(false);
+
+  // The work pane keeps at least this much; the task list gives way to it in a narrow window.
+  const WORK_MIN = 360;
+  let viewport = $state(innerWidth);
+  const listMax = $derived(Math.max(PANES.list.min, Math.min(PANES.list.max, viewport - look.sidebar_width - WORK_MIN)));
+  const listWidth = $derived(Math.min(look.list_width, listMax));
   const close = () => (app.overlay = null);
   const changeModel = () => {
     close();
@@ -75,7 +83,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={keydown} bind:innerWidth={viewport} />
 
 {#if !app.runtime}
   <div class="splash">
@@ -84,10 +92,30 @@
     <p>{t("status.connecting")}</p>
   </div>
 {:else}
-  <div class="app">
+  <div class="app" style:--sidebar-w="{look.sidebar_width}px" style:--list-w="{listWidth}px">
     <Sidebar onChangeModel={changeModel} />
     <TaskList />
     <WorkPane />
+    <Splitter
+      value={look.sidebar_width}
+      min={PANES.sidebar.min}
+      max={PANES.sidebar.max}
+      fallback={PANES.sidebar.fallback}
+      at="var(--sidebar-w)"
+      label={t("split.sidebar")}
+      onmove={(width) => movePane("sidebar_width", width)}
+      onend={(width) => setLook("sidebar_width", width).catch(notify)}
+    />
+    <Splitter
+      value={listWidth}
+      min={PANES.list.min}
+      max={listMax}
+      fallback={PANES.list.fallback}
+      at="calc(var(--sidebar-w) + var(--list-w))"
+      label={t("split.list")}
+      onmove={(width) => movePane("list_width", width)}
+      onend={(width) => setLook("list_width", width).catch(notify)}
+    />
   </div>
 
   {#if app.overlay?.kind === "settings"}
@@ -130,8 +158,9 @@
 
 <style>
   .app {
+    position: relative;
     display: grid;
-    grid-template-columns: var(--sidebar) 336px minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-w) var(--list-w) minmax(0, 1fr);
     height: 100%;
   }
 

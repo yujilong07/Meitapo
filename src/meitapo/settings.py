@@ -44,6 +44,10 @@ class Appearance(BaseModel):
     # The timeline of a task: each action with its output, file text or diff ("full"), or
     # one row each, opened by a click ("brief"). A request for approval always shows all.
     detail: Literal["full", "brief"] = "full"
+    # The widths of the sidebar and of the task list, in px: the user drags the edges between
+    # the panes. A value out of range falls back to the default, as any other part of the look.
+    sidebar_width: int = Field(default=236, ge=180, le=320)
+    list_width: int = Field(default=336, ge=260, le=560)
 
     @field_validator("accent", mode="before")
     @classmethod
