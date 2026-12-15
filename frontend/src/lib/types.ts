@@ -245,6 +245,7 @@ export interface Task {
   steps: number;
   plan_done: number; // steps of the model's plan marked done; 0 of 0: no plan
   plan_total: number;
+  first_at: number | null; // when the user put it next in the queue; null: in the order it was sent
   outcome: "" | "answered" | "asked" | "reported" | "rejected" | "stopped" | "error" | "interrupted";
   created: number;
   started: number | null;
@@ -281,6 +282,19 @@ export interface Project {
   instructions: string; // the project's instruction file the model is told (AGENTS.md), or ""
   features: Feature[];
   created: number;
+}
+
+/** A project's memory file as the core gives it: "" and exists false until something is saved. */
+export interface ProjectMemory {
+  path: string; // as shown: ~/shop/.meitapo/memory.md
+  text: string;
+  exists: boolean;
+}
+
+export interface ProjectSkill {
+  name: string;
+  shown: string;
+  description: string; // the skill's first line, as the file has it
 }
 
 export type Speed = "fast" | "balanced" | "quality";

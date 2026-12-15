@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import NewProject from "./components/NewProject.svelte";
   import NewReview from "./components/NewReview.svelte";
+  import ProjectMemory from "./components/ProjectMemory.svelte";
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
   import ModelStore from "./components/ModelStore.svelte";
@@ -125,7 +126,11 @@
   {:else if app.overlay?.kind === "palette"}
     <Palette onclose={close} onChangeModel={changeModel} />
   {:else if app.overlay?.kind === "task"}
-    <NewTask onclose={close} />
+    <NewTask onclose={close} text={app.overlay.text} />
+  {:else if app.overlay?.kind === "memory"}
+    {@const id = app.overlay.project}
+    {@const project = app.projects.find((p) => p.id === id)}
+    {#if project}<ProjectMemory {project} onclose={close} />{/if}
   {:else if app.overlay?.kind === "project"}
     <NewProject onclose={close} />
   {:else if app.overlay?.kind === "review"}

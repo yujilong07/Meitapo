@@ -2,10 +2,11 @@
      started, finished by day), or a project's tasks as a board. Rows move to their new place
      when a task changes group; the open one is marked by a highlight that slides. -->
 <script lang="ts">
-  import BookOpen from "@lucide/svelte/icons/book-open";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
   import GitCompare from "@lucide/svelte/icons/git-compare";
+  import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Plus from "@lucide/svelte/icons/plus";
   import Trash from "@lucide/svelte/icons/trash-2";
@@ -17,7 +18,7 @@
   import { day, grouped, itemsOf, listed, placeProject, select, stamp, startTask } from "../../lib/nav.svelte";
   import type { Item } from "../../lib/nav.svelte";
   import { place } from "../../lib/slide";
-  import { app, deleteProject, notify, renameProject } from "../../lib/store.svelte";
+  import { app, deleteProject, notify, openProjectFolder, renameProject } from "../../lib/store.svelte";
   import { composing, focusSelect } from "../../lib/focus";
   import Menu from "../ui/Menu.svelte";
   import type { MenuItem } from "../ui/Menu.svelte";
@@ -105,8 +106,12 @@
   const menu = $derived.by((): MenuItem[] => {
     if (!project) return [];
     const p = project;
-    const items: MenuItem[] = [{ icon: GitCompare, label: t("project.menu.review"), run: () => (app.overlay = { kind: "review", folder: p.path }) }];
-    if (p.exists && !p.instructions) items.push({ icon: BookOpen, label: t("project.instructions.write"), run: composeAgents });
+    // The instruction file is offered by the banner above the list when it is missing, not here.
+    const items: MenuItem[] = [
+      { icon: GitCompare, label: t("project.menu.review"), run: () => (app.overlay = { kind: "review", folder: p.path }) },
+      { icon: NotebookPen, label: t("project.menu.memory"), run: () => (app.overlay = { kind: "memory", project: p.id }) },
+      { icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(p.id).catch(notify) },
+    ];
     items.push(
       "-",
       { icon: Pencil, label: t("project.rename"), run: () => (naming = p.name) },

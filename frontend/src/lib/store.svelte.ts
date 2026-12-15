@@ -3,13 +3,14 @@
 import { alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, Listing, McpStatus, Offer, Project, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
   | { kind: "settings"; section?: string }
   | { kind: "palette" }
-  | { kind: "task" } // a new task
+  | { kind: "task"; text?: string } // a new task, with its text when it repeats an earlier request
+  | { kind: "memory"; project: string } // a project's memory and skills
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -232,6 +233,20 @@ export function cancelledEarly(task: Task): boolean {
   return task.started == null && task.outcome === "stopped";
 }
 
+/** The queue in the order the core runs it (tasks/tasks.py queued()): the task put next most
+ * recently first, then the rest in the order they were sent. */
+export function inQueue(a: Task, b: Task): number {
+  if ((a.first_at == null) !== (b.first_at == null)) return a.first_at == null ? 1 : -1;
+  if (a.first_at != null && b.first_at != null && a.first_at !== b.first_at) return b.first_at - a.first_at;
+  return a.number - b.number;
+}
+
+/** Whether a waiting task can be put next: no earlier request of its chat waits (the core
+ * refuses the same, task.chat_order). */
+export function canRunNext(task: Task, tasks: Task[]): boolean {
+  return task.stage === "queued" && !tasks.some((t) => t.stage === "queued" && t.chat_id === task.chat_id && t.number < task.number);
+}
+
 export function wanting(tasks: Task[]): Task[] {
   return tasks.filter(
     (task) =>
@@ -243,6 +258,11 @@ export function wanting(tasks: Task[]): Task[] {
 
 export async function cancelTask(id: string): Promise<void> {
   await post(`/tasks/${id}/cancel`);
+}
+
+/** A waiting task runs next, after the one that runs now. */
+export async function runNext(taskId: string): Promise<void> {
+  await post(`/tasks/${taskId}/next`);
 }
 
 /** A stopped or interrupted task goes on where it stopped (the chat's last request only). */
@@ -444,6 +464,24 @@ export async function deleteProject(id: string): Promise<void> {
     app.sel = null;
   }
   if (app.nav === id) app.nav = "loose";
+}
+
+/** A project's memory: what earlier tasks learned about it. The user's save is the approval. */
+export async function projectMemory(projectId: string): Promise<ProjectMemory> {
+  return api<ProjectMemory>(`/projects/${projectId}/memory`);
+}
+
+export async function saveProjectMemory(projectId: string, text: string): Promise<ProjectMemory> {
+  return api<ProjectMemory>(`/projects/${projectId}/memory`, { method: "PUT", body: JSON.stringify({ text }) });
+}
+
+export async function projectSkills(projectId: string): Promise<ProjectSkill[]> {
+  return (await api<{ skills: ProjectSkill[] }>(`/projects/${projectId}/skills`)).skills;
+}
+
+/** Shows the project's folder in the file manager. The core does it; nothing is read or run. */
+export async function openProjectFolder(projectId: string): Promise<void> {
+  await post(`/projects/${projectId}/open`);
 }
 
 /** A big request split into features the model proposes. None starts by itself: the user starts each. */

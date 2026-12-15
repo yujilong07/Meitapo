@@ -2,18 +2,18 @@
      conversation or review. With nothing open, a new conversation in the chosen place. -->
 <script lang="ts">
   import Check from "@lucide/svelte/icons/check";
-  import Copy from "@lucide/svelte/icons/copy";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
-  import MessageSquare from "@lucide/svelte/icons/message-square";
+  import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import ListStart from "@lucide/svelte/icons/list-start";
+  import MessageSquarePlus from "@lucide/svelte/icons/message-square-plus";
   import Pencil from "@lucide/svelte/icons/pencil";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Square from "@lucide/svelte/icons/square";
   import Trash from "@lucide/svelte/icons/trash-2";
-  import X from "@lucide/svelte/icons/x";
   import { t, tf, tx } from "../../lib/i18n";
   import { STAGES, listed, stageMarks } from "../../lib/nav.svelte";
   import type { StageMark } from "../../lib/nav.svelte";
-  import { app, cancelTask, deleteChat, deleteReview, notify, placeOf, renameChat, stop, stopReview, updateFeature } from "../../lib/store.svelte";
+  import { app, canRunNext, deleteChat, deleteReview, inQueue, notify, openProjectFolder, placeOf, renameChat, runNext, stopReview, updateFeature } from "../../lib/store.svelte";
   import { composing, focusSelect } from "../../lib/focus";
   import Feed from "../talk/Feed.svelte";
   import ReviewView from "../ReviewView.svelte";
@@ -75,8 +75,6 @@
     naming = renaming = null;
   });
 
-  const answer = $derived(chat?.messages.findLast((m) => m.role === "assistant" && m.content.trim())?.content ?? "");
-
   const menu = $derived.by((): MenuItem[] => {
     const items: MenuItem[] = [];
     if (app.review && item?.kind === "review") {
@@ -89,11 +87,15 @@
     }
     if (!chat) return items;
     const id = chat.id;
-    if (answer) items.push({ icon: Copy, label: t("task.menu.copy"), run: () => void navigator.clipboard.writeText(answer).catch(notify) });
+    // Only what the board and the composer do not already offer: the chat's own actions, the
+    // request again, the queue, and its project's folder. Stop and cancel are on the cards.
     items.push({ icon: Pencil, label: t("task.menu.rename"), run: startRename });
-    items.push({ icon: MessageSquare, label: t("task.menu.follow"), run: () => (app.overlay = { kind: "task" }) });
-    if (item?.group === "work" || item?.group === "wait") items.push({ icon: Square, label: t("task.menu.stop"), run: () => stop().catch(notify) });
-    if (item?.group === "queue" && task) items.push({ icon: X, label: t("task.cancel"), run: () => cancelTask(task.id).catch(notify) });
+    const asked = chat.messages.findLast((m) => m.role === "user")?.content ?? "";
+    if (asked) items.push({ icon: MessageSquarePlus, label: t("task.menu.again"), run: () => (app.overlay = { kind: "task", text: asked }) });
+    const waiting = app.tasks.filter((t) => t.stage === "queued").sort(inQueue);
+    if (task && task.stage === "queued" && waiting[0]?.id !== task.id && canRunNext(task, app.tasks))
+      items.push({ icon: ListStart, label: t("task.menu.next"), run: () => runNext(task.id).catch(notify) });
+    if (project) items.push({ icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(project.id).catch(notify) });
     if (feature)
       items.push(
         feature.done

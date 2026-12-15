@@ -4,7 +4,7 @@
 
 import { api, initialChat, post } from "./api";
 import { lang, t, tf, toolText, tx } from "./i18n";
-import { app, cancelledEarly, notify, onReveal, wanting } from "./store.svelte";
+import { app, cancelledEarly, inQueue, notify, onReveal, wanting } from "./store.svelte";
 import type { Chat, ChatSummary, Project, Review, ReviewSummary, Task } from "./types";
 
 /** A place in the sidebar: what waits for the user, what runs, a project (its id), or the
@@ -162,7 +162,7 @@ export const GROUPS: Group[] = ["wait", "work", "queue", "new", "done"];
 export function grouped(list: Item[]): { group: Group; items: Item[] }[] {
   return GROUPS.map((group) => {
     const of = list.filter((item) => item.group === group);
-    if (group === "queue") of.sort((a, b) => (a.task?.number ?? 0) - (b.task?.number ?? 0));
+    if (group === "queue") of.sort((a, b) => (a.task && b.task ? inQueue(a.task, b.task) : 0));
     else of.sort((a, b) => b.when - a.when);
     return { group, items: of };
   }).filter((g) => g.items.length > 0);

@@ -21,6 +21,8 @@ the internet except model downloads and, when the user approves it, web search.
    │                     waits while the window is not in front; decision 71)
    ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py,
    │                  projects and their features in app/projects.py)
+   │       ├── app/project_files.py a project's memory and skills, read and saved by the user
+   │       └── app/folders.py      opens a project's folder in the file manager (a desktop action)
    │       ├── agent/tools.py      the model's tools (files, commands, web)
    │       ├── agent/workspace.py  where the model may read and write; when to ask
    │       ├── agent/changes.py    proposed edits as diffs: approve, apply, undo

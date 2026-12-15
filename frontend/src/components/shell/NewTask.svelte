@@ -9,9 +9,11 @@
   import { app, notify, setThinking, splitProject } from "../../lib/store.svelte";
   import Sheet from "../ui/Sheet.svelte";
 
-  let { onclose }: { onclose: () => void } = $props();
+  // `text`: the request again, when the sheet repeats an earlier one (the work pane's menu).
+  let { onclose, text: repeat = "" }: { onclose: () => void; text?: string } = $props();
 
-  let text = $state("");
+  // svelte-ignore state_referenced_locally
+  let text = $state(repeat);
   // svelte-ignore state_referenced_locally
   let where = $state(placeProject()?.id ?? placeOfKey(app.sel)?.id ?? "");
   let busy = $state(false);

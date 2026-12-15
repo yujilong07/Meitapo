@@ -1934,3 +1934,74 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - Not done: free RAM and swap as the owner's reference shows them; per-account usage meters.
 - CHECKED: WebKitGTK window: the card and the counts render with the stub data, the values do not cut in a
   236 px sidebar (the name above the value); the board view in the narrowest list (260 px) stays readable.
+
+## 84. The ⋯ menus hold what the board and the composer do not already offer (2026-12-15)
+
+- Problem: the task menu repeated actions the cards and the composer have (copy, stop, cancel), offered
+  "continue in a new task" as an empty sheet, and lacked what the owner does after the model works: reopen
+  the request, run a waiting task next, open the folder. The project menu offered writing AGENTS.md while the
+  banner above the list offers the same.
+- Fix: the task menu is rename, new task with this text (the chat's last request), run next (a waiting task
+  that is not first), open folder (a project's task), the feature's done or reopen, and delete at the bottom.
+  The project menu is project memory, open folder, review changes, rename, and remove at the bottom. Stop
+  stays on the composer, cancel and run next on the queued card, copy on each message
+  ([WorkPane.svelte](frontend/src/components/shell/WorkPane.svelte), [TaskList.svelte](frontend/src/components/shell/TaskList.svelte)).
+- Rejected: moving the feature's done or reopen to a header chip (a layout change not asked for; it stays in
+  the menu for now).
+- CHECKED: WebKitGTK, the menu items per task and per project, with the items that are gone checked absent
+  (see decision 85 for the memory sheet).
+
+## 85. A project's memory is read and saved by the user; the save is the approval (2026-12-15)
+
+- Problem: the model adds to `.meitapo/memory.md` only through a change the user approves, one line at a
+  time in a diff. The user could not see the whole file, nor delete a line that was wrong.
+- Fix: `GET` and `PUT /api/projects/{id}/memory` (the whole file as text) and `GET /api/projects/{id}/skills`
+  (name and first line of each skill). The memory sheet shows the file, lets the user edit and delete lines,
+  and saves with the button or Ctrl+Enter; the skills are listed under it, not edited
+  ([project_files.py](src/meitapo/app/project_files.py), [ProjectMemory.svelte](frontend/src/components/ProjectMemory.svelte)).
+  The user's save is their approval, so no diff is shown. The model reads the memory when a task starts
+  (decision 77), so an edit reaches the next task, not the one running.
+- Limits: a memory over 64 KiB (65536 bytes) is refused, not cut, so a save cannot drop what was never shown;
+  a file or a link that leads to secrets, to Meitapo's data or outside the project is refused; a missing
+  project folder is refused (a save does not build it back).
+- Rejected: a delete button per line (a line is deleted by deleting it in the text; the sheet is one text);
+  editing skills here (a skill is a file the user writes; the list is enough for now); a live update while
+  a task runs (the prompt is cached; decision 48).
+- CHECKED: [test_project_files.py](tests/test_project_files.py) (round trip, no temporary file left, the size
+  limit both ways, links to secrets and outside refused, a folder where the file should be, a missing folder,
+  skills listed and links left out, the routes and their codes); WebKitGTK: the sheet shows the file and the
+  skills, Save is off until a change, saving writes the file in the project, Ctrl+Enter saves, Discard puts
+  the saved text back.
+
+## 86. A waiting task can be put next; the one put next most recently runs first (2026-12-15)
+
+- Problem: the queue ran in the order the requests were sent. The owner wants a request to run after the
+  one that runs now, without cancelling and sending it again.
+- Fix: `Task.first_at` is set by `POST /api/tasks/{id}/next` (for a waiting task only). `TaskStore.queued()`
+  sorts the waiting tasks by the time they were put next, the latest first, then by number; the interface
+  sorts the queue the same way ([tasks.py](src/meitapo/app/tasks.py), [chat.py](src/meitapo/app/chat.py) `run_next`,
+  [store.svelte.ts](frontend/src/lib/store.svelte.ts) `inQueue`). A request cannot be put next while an earlier
+  request of its own chat waits (`task.chat_order`): the chat's messages would be answered out of order. A
+  task sent back to the queue (after a stop) is back in the order it was sent.
+- Rejected: a numeric priority (a number asks the user to order everything; "next" is the one thing asked);
+  pausing the running task (not asked); dragging in the queue (not asked).
+- CHECKED: [test_tasks.py](tests/test_tasks.py) (the order with a running task, the latest put next first, the
+  refusals `task.not_queued`, `task.chat_order`, `task.missing`); [test_app.py](tests/test_app.py) (the route's
+  404 code); WebKitGTK: run next from the menu of the second task and from the queued card of the third; the
+  queue order in the core after each.
+
+## 87. Opening a project's folder is the user's action, not the model's (2026-12-15)
+
+- Problem: after a model works in a project the most common next step is to open the folder, and the
+  interface had no way to do it.
+- Fix: `POST /api/projects/{id}/open` shows the project's folder in the file manager: `open` on macOS,
+  `xdg-open` elsewhere, `os.startfile` on Windows. The command gets the folder as one argument, with no shell,
+  and the folder comes from the project store, never from the request. The desktop passes the opener to the core
+  (`desktop.py`); a test passes a recorder ([folders.py](src/meitapo/app/folders.py)).
+- The model has no tool for it: the model is not involved, nothing is read, changed or run, so no approval.
+- Rejected: opening files in an editor (a different action); a model tool to open a folder (the point is the user's).
+- Not done: a message when the file manager fails to start beyond "no program can open the folder" (the
+  refusal says so; the exit status of the started program is not read).
+- CHECKED: [test_project_files.py](tests/test_project_files.py) (the route with a recorder, the refusal code
+  when there is no opener, 404 for a missing project); WebKitGTK: "Open folder" from the task menu reached the
+  core's opener with the project folder. Not checked: a real file manager opening on the owner's desktop.

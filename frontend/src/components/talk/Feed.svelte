@@ -14,7 +14,7 @@
   import { placeProject, startTask } from "../../lib/nav.svelte";
   import { speed, tokens } from "../../lib/format";
   import { t, tf, tn } from "../../lib/i18n";
-  import { app, cancelTask, notify, placeOf, resumeTask, send, startFeature, undoChange } from "../../lib/store.svelte";
+  import { app, canRunNext, cancelTask, inQueue, notify, placeOf, resumeTask, runNext, send, startFeature, undoChange } from "../../lib/store.svelte";
   import type { Message } from "../../lib/types";
   import Composer from "../Composer.svelte";
   import CallRow from "./CallRow.svelte";
@@ -30,7 +30,7 @@
   // requests of this chat that wait their turn: not in the chat until they start
   const queued = $derived(mine.filter((t) => t.stage === "queued"));
   // the whole queue, in the order it starts
-  const line = $derived(app.tasks.filter((t) => t.stage === "queued").sort((a, b) => a.number - b.number).map((t) => t.id));
+  const line = $derived(app.tasks.filter((t) => t.stage === "queued").sort(inQueue).map((t) => t.id));
   const busy = $derived(mine.some((t) => t.stage !== "done" && t.stage !== "stopped" && t.stage !== "queued"));
   const feed = $derived(chat ? blocks(chat, queued, busy) : []);
   // The chat's last request that started: stopped or interrupted, it can go on where it stopped.
@@ -209,7 +209,12 @@
                 <span class="ic"><Layers size={16} /></span>
                 <span class="tt"><b>{tf("talk.queued", { n: String(line.indexOf(task.id) + 1) })}</b><span>{t(task.message_id ? "talk.queued.resume.sub" : "talk.queued.sub")}</span></span>
               </div>
-              <div class="acts"><button class="btn" onclick={() => act(() => cancelTask(task.id))}>{t("task.cancel")}</button></div>
+              <div class="acts">
+                {#if line.indexOf(task.id) > 0 && canRunNext(task, app.tasks)}
+                  <button class="btn" onclick={() => act(() => runNext(task.id))}>{t("task.next")}</button>
+                {/if}
+                <button class="btn" onclick={() => act(() => cancelTask(task.id))}>{t("task.cancel")}</button>
+              </div>
             </div>
           {/if}
         {/each}
