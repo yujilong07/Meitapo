@@ -43,7 +43,7 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
-from meitapo.agent import facts, guided, instructions, structured, supervisor, toolchains, trial, web, workflows
+from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, mcp, permissions
 from meitapo.agent import hooks as userhooks
 from meitapo.agent import contract as taskcontract
@@ -1298,15 +1298,19 @@ class ChatService:
         found = self._project_of(chat)
         policy = self._policy_for(chat.id)
         project = None
-        memory = ""
+        memory = listing = ""
         if found is not None and policy is not None:
             folder = Path(found[0].path)
             limit = instructions.budget(self._context())
-            memory = instructions.memory(folder, policy, limit // 2)  # half the room: the project's own files keep the rest
-            project = instructions.read(folder, policy, max(limit - len(user) - len(memory), limit // 2))
+            room = max(limit - len(user), limit // 2)
+            # Memory takes at most a third of the room and the skill list a sixth; the project's
+            # own instructions keep at least half, so the three together never pass the room.
+            memory = instructions.memory(folder, policy, room // 3)
+            listing = skills.section(folder, policy, room // 6)
+            project = instructions.read(folder, policy, max(room - len(memory) - len(listing), room // 2))
             if project is not None and project.kept == project.lines:  # the model is shown it whole
                 self._seen.setdefault(chat.id, {})[project.path] = _digest(_read_text(project.path) or "")
-        return "\n\n".join(part for part in (instructions.section(user, project), memory) if part)
+        return "\n\n".join(part for part in (instructions.section(user, project), memory, listing) if part)
 
     def _placed(self, chat: Chat, request: str) -> str:
         """The request as the app reads it: in a project's chat, a request that names no

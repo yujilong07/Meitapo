@@ -1817,3 +1817,25 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - CHECKED: [test_memory.py](tests/test_memory.py) (5 pass: shown and cached, told how to start, a link to
   secrets not read, cut at a line, a write saves it); [test_instructions.py](tests/test_instructions.py)
   still passes.
+
+## 78. A project's skills are its own guides: listed in the prompt, read on demand (2026-12-15)
+
+- Problem: the owner's plan wanted reusable guidance for a kind of work (a release, a migration, a
+  checklist for a review) that the model follows when a task is that kind. Decision 48 keeps task
+  guidance out of the system prompt, so the guidance cannot simply be loaded into it.
+- Fix: `.meitapo/skills/<name>.md` in the project's folder. The system prompt lists each skill by its
+  name, its first line and its path (at most 20; the rest are said to be in the folder). When a task
+  is that kind of work, the model reads the skill with read_file. No new tool: the list and read_file
+  are enough, and the tool list stays the same ([skills.py](src/meitapo/agent/skills.py)).
+- The room: memory takes at most a third of it, the skill list a sixth, and the project's own
+  instructions keep at least half, so the three together stay within it (decision 77).
+- Rejected: every skill's body in the prompt (decision 48); a `load_skill` tool (one more tool on every
+  request, when a skill is only a file the user already reads); the model writing skills (a skill is
+  the user's guidance; the model may propose a change like any other write, and the user approves it).
+- Not done: starting a skill with `/name` in the composer. The model judges from the one-line
+  description whether a skill fits.
+- NOT MEASURED: whether a small model reads the listed skill when it should. The scripted tests pin
+  the listing, its cut, the cached prompt and the read.
+- CHECKED: [test_skills.py](tests/test_skills.py) (the naming rule, links to secrets and files that are
+  not .md left out, the listing, a long listing cut and said, the prompt, read_file); memory and
+  instruction tests still pass.
