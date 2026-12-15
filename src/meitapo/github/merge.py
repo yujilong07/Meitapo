@@ -32,8 +32,8 @@ State = Literal[
     "watching", "merged", "closed", "checks_failed", "changes_requested", "conflict", "behind",
     "head_changed", "no_checks", "gave_up", "merge_failed", "not_logged_in", "error", "stopped",
 ]  # fmt: skip
-# Why a `watching` one has not merged yet.
-Waiting = Literal["", "checks", "review", "draft", "blocked", "unknown"]
+# Why a `watching` one has not merged yet (`merging`: GitHub accepted the merge and has not finished it, as a merge queue does).
+Waiting = Literal["", "checks", "review", "draft", "blocked", "unknown", "merging"]
 
 CHECKS_GRACE = 180.0  # seconds after the pull request was made that GitHub has to report its first check
 WATCH_LIMIT = 24 * 3600.0  # seconds a pull request is waited for: after that the wait is given up, said so
@@ -121,9 +121,12 @@ def _checks(rollup: list[object]) -> Checks:
     return Checks(ok=ok, pending=pending, failed=tuple(failed))
 
 
-def judge(view: PullView, approved: str, age: float, *, grace: float = CHECKS_GRACE, limit: float = WATCH_LIMIT) -> Verdict:
+def judge(
+    view: PullView, approved: str, age: float, *, requested: bool = False, grace: float = CHECKS_GRACE, limit: float = WATCH_LIMIT
+) -> Verdict:
     """What to do with a pull request that was made `age` seconds ago and whose approved commit is
-    `approved`: merge it, wait, or stop (and why)."""
+    `approved`: merge it, wait, or stop (and why). `requested`: the merge was already asked for and GitHub
+    accepted it, so a pull request that is still open is being merged (a queue), not to be merged again."""
     if view.state == "MERGED":
         return Verdict("stop", "merged")
     if view.state == "CLOSED":
@@ -140,7 +143,9 @@ def judge(view: PullView, approved: str, age: float, *, grace: float = CHECKS_GR
         return Verdict("stop", "behind")
     waiting = _waiting(view, age, grace)
     if waiting is None:
-        return Verdict("merge", "watching")
+        if not requested:
+            return Verdict("merge", "watching")
+        waiting = "merging"
     if isinstance(waiting, Verdict):
         return waiting
     if age > limit:

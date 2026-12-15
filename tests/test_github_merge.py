@@ -169,6 +169,16 @@ def test_a_wait_that_never_ends_is_given_up_and_a_ready_one_is_merged_however_ol
     assert verdict(age=merge.WATCH_LIMIT - 1, review="REVIEW_REQUIRED").action == "wait"
 
 
+def test_a_merge_that_was_asked_for_is_waited_for_and_never_asked_again_but_what_is_wrong_still_stops():
+    ready = parsed()
+    assert merge.judge(ready, HEAD, 600, requested=True) == merge.Verdict("wait", "watching", waiting="merging")
+    assert merge.judge(ready, HEAD, merge.WATCH_LIMIT + 1, requested=True).state == "gave_up"
+    assert merge.judge(parsed(state="MERGED"), HEAD, 600, requested=True).state == "merged"
+    assert merge.judge(parsed(state="CLOSED"), HEAD, 600, requested=True).state == "closed"
+    assert merge.judge(parsed(head=OTHER), HEAD, 600, requested=True).state == "head_changed"
+    assert merge.judge(parsed(checks=[run("a", conclusion="FAILURE")]), HEAD, 600, requested=True).state == "checks_failed"
+
+
 def test_with_no_approved_commit_known_the_commit_is_not_compared():
     assert verdict(approved="", head=OTHER).action == "merge"
 
@@ -465,15 +475,45 @@ def test_a_merge_gh_refuses_is_a_stop_with_its_words_and_is_not_retried(rig):
     assert len(r.gh.merged()) == 1
 
 
-def test_a_merge_that_only_joined_a_queue_is_merged_when_github_says_so(rig):
+def test_a_merge_that_only_joined_a_queue_is_not_asked_for_again_and_is_merged_when_github_says_so(rig):
+    r = rig(GitHub())
+    r.gh.merges = False  # gh says yes, GitHub shows the pull request still open: it is in a merge queue
+    watch_id = r.watch()
+    r.tick()
+    assert r.state(watch_id)["state"] == "watching" and r.state(watch_id)["waiting"] == "merging"  # not said merged
+    r.tick()
+    r.tick()
+    assert len(r.gh.merged()) == 1  # a second `gh pr merge` would be refused as "already queued"
+    r.gh.view = r.gh.view | {"state": "MERGED"}
+    r.tick()
+    assert r.state(watch_id)["state"] == "merged" and len(r.gh.merged()) == 1
+
+
+def test_a_queued_merge_that_is_taken_out_of_the_queue_by_a_closed_pull_request_ends_the_watch(rig):
     r = rig(GitHub())
     r.gh.merges = False
     watch_id = r.watch()
     r.tick()
-    assert r.state(watch_id)["state"] == "watching"  # not said merged until GitHub says it
-    r.gh.view = r.gh.view | {"state": "MERGED"}
+    r.gh.view = r.gh.view | {"state": "CLOSED"}
     r.tick()
-    assert r.state(watch_id)["state"] == "merged" and len(r.gh.merged()) == 1
+    assert r.state(watch_id)["state"] == "closed"
+
+
+def test_a_queued_merge_that_never_lands_is_given_up_after_the_day(rig):
+    r = rig(GitHub())
+    r.gh.merges = False
+    watch_id = r.watch()
+    r.tick()
+    r.tick(merge.WATCH_LIMIT + 1)
+    assert r.state(watch_id)["state"] == "gave_up" and len(r.gh.merged()) == 1
+
+
+def test_merge_now_on_a_queued_pull_request_does_not_ask_again(rig):
+    r = rig(GitHub())
+    r.gh.merges = False
+    watch_id = r.watch()
+    r.tick()
+    assert r.watcher.merge_now(watch_id).waiting == "merging" and len(r.gh.merged()) == 1
 
 
 def test_a_watch_the_user_stopped_is_never_merged_even_when_it_is_stopped_while_gh_is_asked(rig):
@@ -588,6 +628,23 @@ def test_one_that_is_over_and_a_week_old_is_forgotten_when_the_list_is_next_chan
     r.clock.now += 8 * 24 * 3600
     r.watcher.watch(repo="o/r", number=8, url=URL, title="t", branch="b", base="main", head=HEAD, method="squash")
     assert old not in [v["id"] for v in r.watcher.views()]
+
+
+def test_one_that_was_stopped_before_its_first_look_is_forgotten_after_a_week_too(rig):
+    r = rig(GitHub())
+    stopped = r.watch()
+    r.watcher.stop(stopped)  # never looked at: `checked` is still 0
+    r.clock.now += 8 * 24 * 3600
+    r.watcher.watch(repo="o/r", number=8, url=URL, title="t", branch="b", base="main", head=HEAD, method="squash")
+    assert stopped not in [v["id"] for v in r.watcher.views()]
+
+
+def test_one_that_is_watched_is_never_forgotten_however_old(rig):
+    r = rig(GitHub(review="REVIEW_REQUIRED"))
+    waiting = r.watch()
+    r.clock.now += 30 * 24 * 3600
+    r.watcher.watch(repo="o/r", number=8, url=URL, title="t", branch="b", base="main", head=HEAD, method="squash")
+    assert waiting in [v["id"] for v in r.watcher.views()]
 
 
 # -- the user's own actions ------------------------------------------------------------------

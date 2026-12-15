@@ -9,7 +9,6 @@ into a string. The GitHub login is gh's: nothing here reads or stores it.
 
 from __future__ import annotations
 
-import functools
 import os
 import re
 import subprocess
@@ -38,27 +37,18 @@ _PULL_URL = re.compile(r"^https://\S+/pull/(?P<number>\d+)$")
 
 def run(argv: list[str], stdin: str, timeout: float) -> subprocess.CompletedProcess[str]:
     """Runs a program with the given input and returns what it printed. Raises OSError (no such
-    program) or subprocess.TimeoutExpired; the callers decide what that means."""
+    program) or subprocess.TimeoutExpired; the callers decide what that means.
+
+    The program has no terminal to ask on: gh and git are told not to prompt, and it runs in a session of its
+    own, so ssh (started by git) cannot open /dev/tty to ask for a passphrase or a host key and wait there; it
+    fails at once and says why. The user's ssh setup (their `core.sshCommand`, `GIT_SSH`, an agent) is left as
+    it is: nothing here replaces the ssh command."""
     env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
-    if os.name == "posix" and "GIT_SSH_COMMAND" not in env and not _custom_ssh():
-        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"  # a passphrase prompt would wait for a terminal that is not there
     return subprocess.run(
         argv, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False, env=env,
+        timeout=timeout, check=False, env=env, start_new_session=os.name == "posix",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )  # fmt: skip
-
-
-@functools.cache
-def _custom_ssh() -> bool:
-    """The user's git has its own ssh command (core.sshCommand): it is theirs, and is not replaced."""
-    try:
-        done = subprocess.run(
-            ["git", "config", "--get", "core.sshCommand"], capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return bool(done.stdout.strip())
 
 
 @dataclass(frozen=True)

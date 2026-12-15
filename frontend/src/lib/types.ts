@@ -378,7 +378,7 @@ export interface PullWatch {
   method: MergeMethod;
   created: number; // seconds since the epoch
   state: PullWatchState;
-  waiting: "" | "checks" | "review" | "draft" | "blocked" | "unknown"; // why a watched one is not merged yet
+  waiting: "" | "checks" | "review" | "draft" | "blocked" | "unknown" | "merging"; // why a watched one is not merged yet
   detail: string; // the checks that failed, or what gh said
   ok: number; // checks that passed, are running, failed
   pending: number;

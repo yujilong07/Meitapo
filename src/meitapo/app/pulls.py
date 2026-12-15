@@ -64,6 +64,7 @@ class Watch(BaseModel):
     failed: int = 0
     checked: float = 0.0
     failures: int = 0  # looks in a row that gh could not make
+    requested: bool = False  # gh accepted the merge: a pull request still open is being merged (a queue), not merged again
 
 
 class PullWatcher:
@@ -142,12 +143,15 @@ class PullWatcher:
             if binary is None:
                 raise Refusal("gh is not installed", "github.failed", detail="gh is not installed")
             view = merge.view_pull(binary, watch.repo, watch.number, self._runner)
-            verdict = merge.judge(view, watch.head, 0.0)
+            verdict = merge.judge(view, watch.head, 0.0, requested=watch.requested)
             if verdict.action == "stop":
                 self._apply(watch_id, view, verdict)
                 if verdict.state == "merged":
                     return self._get(watch_id)
                 raise Refusal("the pull request is not ready to merge", "github.pull_not_ready", state=verdict.state)
+            if verdict.waiting == "merging":  # already asked for: asking again would be refused
+                self._apply(watch_id, view, verdict)
+                return self._get(watch_id)
             self._merge(watch_id, binary)
             return self._get(watch_id)
 
@@ -191,7 +195,7 @@ class PullWatcher:
         except Refusal as exc:
             self._unreachable(watch_id, exc)
             return
-        verdict = merge.judge(view, watch.head, self._clock() - watch.created)
+        verdict = merge.judge(view, watch.head, self._clock() - watch.created, requested=watch.requested)
         self._apply(watch_id, view, verdict)
         if verdict.action == "merge" and binary is not None:
             self._merge(watch_id, binary)
@@ -208,11 +212,13 @@ class PullWatcher:
             else:
                 self._finish(watch_id, "merge_failed", detail=exc.params.get("detail", ""))
             return
+        with self._lock:
+            self._set(self._find(watch_id), requested=True)  # from now on a pull request that is open is being merged
         try:  # merged: said only when GitHub says so (a merge queue only takes it in)
             view = merge.view_pull(binary, watch.repo, watch.number, self._runner)
         except Refusal:
             return  # the next look finds out
-        self._apply(watch_id, view, merge.judge(view, watch.head, 0.0))
+        self._apply(watch_id, view, merge.judge(view, watch.head, 0.0, requested=True))
 
     def _apply(self, watch_id: str, view: merge.PullView, verdict: merge.Verdict) -> None:
         """Takes in what GitHub says. A pull request the user stopped stays stopped, unless it was merged."""
@@ -277,7 +283,9 @@ class PullWatcher:
     def _tidy(self) -> None:
         """Forgets what is over and old, and the oldest of what is over when the list is long."""
         now = self._clock()
-        kept = [w for w in self._watches if w.state == "watching" or now - w.checked < KEEP_FINISHED or w.checked == 0]
+        # A pull request that is over is kept a week from its last look, or from when it was made when it was
+        # never looked at (one stopped at once).
+        kept = [w for w in self._watches if w.state == "watching" or now - max(w.checked, w.created) < KEEP_FINISHED]
         while len(kept) > MAX_LISTED:
             over = next((w for w in kept if w.state != "watching"), None)
             if over is None:

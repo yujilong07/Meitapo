@@ -702,3 +702,107 @@ def test_every_watch_route_needs_the_session_token(api):
         assert client.post("/api/pulls/x/merge").status_code in (401, 403)
         assert client.post("/api/pulls/x/stop").status_code in (401, 403)
         assert client.delete("/api/pulls/x").status_code in (401, 403)
+
+
+# -- fixes from the second review (decision 99) ------------------------------------------------------
+
+
+def test_a_project_that_is_a_folder_of_a_bigger_repository_can_make_its_pull_request(repo: Path, remote: Path):
+    """The listed paths are relative to the repository's top, and git is run in the project's folder: a path
+    such as sub/in.py must still reach git as that file, for the diff, the commit and the undo."""
+    (repo / "sub").mkdir()
+    (repo / "sub" / "in.py").write_text("one = 1\n")
+    sh(repo, "add", ".")
+    sh(repo, "commit", "-q", "-m", "sub")
+    sh(repo, "push", "-q", "origin", "main")
+    (repo / "sub" / "in.py").write_text("one = 2\n")
+    (repo / "outside.py").write_text("x = 1\n")  # in the repository, not in the project's folder
+    folder = repo / "sub"
+    assert "one = 2" in pull.diff_text(folder, ["sub/in.py"], cli.run)
+    svc, gh = service()
+    made = svc.create_pull(folder, "meitapo/sub", "main", ["sub/in.py"], "Two", "Body")
+    assert made.branch == "meitapo/sub" and len(gh.pulls) == 1
+    shown = subprocess.run(["git", "-C", str(remote), "show", "--name-only", "--format=%s", "meitapo/sub"], capture_output=True, text=True).stdout
+    assert shown.split() == ["Two", "sub/in.py"]
+    assert sh(repo, "status", "--porcelain").strip() == "?? outside.py"
+
+
+def refusing_hook(repo: Path) -> None:
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'lint says no' >&2\nexit 1\n")
+    hook.chmod(0o755)
+
+
+def test_what_the_user_had_staged_in_a_chosen_file_is_staged_again_when_the_commit_fails(repo: Path):
+    (repo / "app.py").write_text("print('staged')\n")
+    sh(repo, "add", "app.py")  # the user staged this version...
+    (repo / "app.py").write_text("print('later')\n")  # ...and went on editing
+    (repo / "mine.py").write_text("keep = 1\n")
+    sh(repo, "add", "mine.py")  # and staged a file the pull request does not take
+    refusing_hook(repo)
+    with pytest.raises(Refusal):
+        pull.open_branch(repo, "meitapo/two", ["app.py"], "x\n", cli.run)
+    assert sh(repo, "branch", "--show-current").strip() == "main" and sh(repo, "branch", "--list", "meitapo/two").strip() == ""
+    assert sh(repo, "status", "--porcelain").splitlines() == ["MM app.py", "A  mine.py"]  # staged and unstaged, as they were
+    assert "print('staged')" in sh(repo, "diff", "--cached", "app.py") and "print('later')" in sh(repo, "diff", "app.py")
+    assert (repo / "app.py").read_text() == "print('later')\n"
+
+
+def test_a_new_file_the_user_had_staged_stays_staged_and_one_they_had_not_is_not_when_the_commit_fails(repo: Path):
+    (repo / "staged_new.py").write_text("a = 1\n")
+    sh(repo, "add", "staged_new.py")
+    (repo / "plain_new.py").write_text("b = 1\n")
+    refusing_hook(repo)
+    with pytest.raises(Refusal):
+        pull.open_branch(repo, "meitapo/two", ["staged_new.py", "plain_new.py"], "x\n", cli.run)
+    assert sh(repo, "status", "--porcelain").splitlines() == ["A  staged_new.py", "?? plain_new.py"]
+
+
+def test_the_undo_also_works_from_a_folder_of_a_bigger_repository(repo: Path):
+    (repo / "sub").mkdir()
+    (repo / "sub" / "in.py").write_text("one = 1\n")
+    sh(repo, "add", ".")
+    sh(repo, "commit", "-q", "-m", "sub")
+    (repo / "sub" / "in.py").write_text("one = 2\n")
+    refusing_hook(repo)
+    with pytest.raises(Refusal):
+        pull.open_branch(repo / "sub", "meitapo/two", ["sub/in.py"], "x\n", cli.run)
+    assert sh(repo, "status", "--porcelain").strip() == "M sub/in.py" and sh(repo, "branch", "--show-current").strip() == "main"
+
+
+def test_a_program_started_for_gh_or_git_has_no_terminal_to_ask_on_and_the_users_ssh_setup_is_left_alone(monkeypatch: pytest.MonkeyPatch):
+    """ssh would wait on /dev/tty for a passphrase: the program runs in a session of its own, so it cannot.
+    Nothing replaces the user's ssh command (GIT_SSH_COMMAND beats a project's core.sshCommand and GIT_SSH)."""
+    import sys
+
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.setenv("GIT_SSH", "/usr/local/bin/my-ssh")
+    code = "import os, json; print(json.dumps({'leader': os.getsid(0) == os.getpid(), 'ssh_command': os.environ.get('GIT_SSH_COMMAND'), 'ssh': os.environ.get('GIT_SSH'), 'prompt': os.environ.get('GIT_TERMINAL_PROMPT')}))"
+    done = cli.run([sys.executable, "-c", code], "", 20)
+    seen = json.loads(done.stdout)
+    assert seen == {"leader": True, "ssh_command": None, "ssh": "/usr/local/bin/my-ssh", "prompt": "0"}
+
+
+def test_a_project_ssh_command_is_the_one_git_uses_through_the_apps_runner(repo: Path, tmp_path: Path):
+    """The measured case: a project's own `core.sshCommand` is what git runs for an ssh remote."""
+    marker = tmp_path / "used"
+    script = tmp_path / "ssh.sh"
+    script.write_text(f"#!/bin/sh\necho used >> {marker}\nexit 1\n")
+    script.chmod(0o755)
+    sh(repo, "config", "core.sshCommand", str(script))
+    sh(repo, "remote", "set-url", "origin", "ssh://git@example.invalid/x.git")
+    cli.run(["git", "-C", str(repo), "ls-remote", "origin"], "", 20)
+    assert marker.exists()
+
+
+def test_a_pull_request_that_was_made_but_could_not_be_watched_still_answers_with_its_address(api):
+    ctx, pid, _, _, shop, gh, _ = api
+
+    def broken(**kwargs):
+        raise Refusal("cannot watch", "github.failed")
+
+    ctx.pulls.watch = broken
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        made = client.post(f"/api/projects/{pid}/pulls", headers=HEADERS, json=SHEET | {"auto_merge": True})
+    assert made.status_code == 200
+    assert (made.json()["url"], made.json()["watch"]) == (PULL_URL, None) and len(gh.pulls) == 1

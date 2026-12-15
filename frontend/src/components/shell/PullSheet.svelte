@@ -131,7 +131,11 @@
     <div class="made" role="status">
       <div>{t("pull.made")}</div>
       <code class="url">{made.url}</code>
-      {#if made.watch}<p class="hint">{t("pull.watching")}</p>{/if}
+      {#if made.watch}
+        <p class="hint">{t("pull.watching")}</p>
+      {:else if autoMerge}
+        <p class="hint warn">{t("pull.watch_failed")}</p>
+      {/if}
       <p class="hint">{tf("pull.on_branch", { branch: made.branch })}</p>
       {#if installed}
         <p class="hint">{tf("issue.installed", { version: installed.version, source: installed.source, path: installed.path })}</p>
@@ -365,6 +369,10 @@
     font-size: 13px;
     display: grid;
     gap: 6px;
+  }
+
+  .hint.warn {
+    color: var(--orange);
   }
 
   .url {

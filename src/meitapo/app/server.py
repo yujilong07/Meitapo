@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import logging
 import re
 import secrets
 from contextlib import asynccontextmanager
@@ -53,6 +54,8 @@ from meitapo.planner import SpeedPreference
 from meitapo.settings import Appearance, Notifications, Settings, load_settings, update_settings
 
 T = TypeVar("T")
+
+log = logging.getLogger(__name__)
 
 TOKEN_HEADER = "X-Meitapo-Token"
 CSP = (
@@ -951,10 +954,13 @@ def create_app(ctx: AppContext) -> FastAPI:
         )
         watch = None
         if req.auto_merge and ctx.pulls is not None:
-            watch = ctx.pulls.watch(
-                repo=made.repo, number=made.number, url=made.url, title=req.title, branch=made.branch,
-                base=req.base.strip(), head=made.head, method=req.merge_method,
-            )  # fmt: skip
+            try:
+                watch = ctx.pulls.watch(
+                    repo=made.repo, number=made.number, url=made.url, title=req.title, branch=made.branch,
+                    base=req.base.strip(), head=made.head, method=req.merge_method,
+                )  # fmt: skip
+            except (Refusal, ValueError):
+                log.exception("the pull request was made but could not be watched")  # the answer still carries its address
         return made.model_dump(mode="json") | {"watch": watch.model_dump(mode="json", exclude={"failures"}) if watch else None}
 
     # -- Pull requests Meitapo merges when they are ready (decision 99) ---------------------------

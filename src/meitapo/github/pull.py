@@ -183,9 +183,10 @@ def diff_text(folder: Path, files: Sequence[str], runner: Runner, limit: int = D
     and the names of the new ones, cut to `limit` characters."""
     if not files:
         return ""
-    done = _git(folder, ["diff", "HEAD", "--no-color", "--unified=2", "--", *files], runner)
+    top = top_of(folder, runner)  # the paths are the repository's: git reads them from its top, not from the project's folder
+    done = _git(top, ["diff", "HEAD", "--no-color", "--unified=2", "--", *files], runner)
     text = done.stdout if done.returncode == 0 else ""
-    tracked = _git(folder, ["ls-files", "--", *files], runner)
+    tracked = _git(top, ["ls-files", "--", *files], runner)
     listed = set(tracked.stdout.splitlines()) if tracked.returncode == 0 else set()
     new = [name for name in files if name not in listed]
     if new:
@@ -216,18 +217,20 @@ def open_branch(folder: Path, branch: str, files: Sequence[str], message: str, r
     the first commit, when a step fails; the files are never changed."""
     if _git(folder, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], runner).returncode == 0:
         raise Refusal(f"a branch named {branch} already exists", "github.branch_exists", branch=branch)
+    top = top_of(folder, runner)  # the files are named from the repository's top (see diff_text)
     previous = current_branch(folder, runner)
     start = _git(folder, ["rev-parse", "HEAD"], runner).stdout.strip()
-    made = _git(folder, ["switch", "-c", branch], runner)
+    made = _git(top, ["switch", "-c", branch], runner)
     if made.returncode != 0:
         raise _failed("git switch", made)
+    staged = _git(top, ["ls-files", "-s", "-z", "--", *files], runner).stdout  # what the index holds of them now
     for args, stdin, step in (
         (["add", "--", *files], "", "git add"),
         (["commit", "-q", "-F", "-", "--", *files], message, "git commit"),
     ):
-        done = _git(folder, args, runner, stdin=stdin)
+        done = _git(top, args, runner, stdin=stdin)
         if done.returncode != 0:
-            _undo(folder, branch, previous, start, files, runner)
+            _undo(top, branch, previous, start, files, staged, runner)
             raise _failed(step, done)
     commit = _git(folder, ["rev-parse", "HEAD"], runner).stdout.strip()
     return Committed(branch=branch, commit=commit, previous=previous)
@@ -254,9 +257,12 @@ def push(folder: Path, branch: str, runner: Runner) -> None:
         raise Refusal(f"git could not push {branch}: {said}", "github.push_failed", detail=said, branch=branch)
 
 
-def _undo(folder: Path, branch: str, previous: str, start: str, files: Sequence[str], runner: Runner) -> None:
-    """Back to where the user was, before a commit exists: the files unstaged, the branch removed."""
+def _undo(folder: Path, branch: str, previous: str, start: str, files: Sequence[str], staged: str, runner: Runner) -> None:
+    """Back to where the user was, before a commit exists: the branch removed, and the files in the index as
+    they were (what the user had staged of them is staged again, `staged` is `ls-files -s -z` from before)."""
     _git(folder, ["restore", "--staged", "--", *files], runner)
+    if staged:
+        _git(folder, ["update-index", "-z", "--index-info"], runner, stdin=staged)
     _git(folder, ["switch", previous] if previous else ["switch", "--detach", start], runner)
     _git(folder, ["branch", "-d", branch], runner)
 

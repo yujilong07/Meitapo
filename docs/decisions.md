@@ -2317,8 +2317,8 @@ Each was measured before it was fixed; one was not what it said.
   out is not), and none may look like a secret (`.env`, keys, `.npmrc`, `credentials.*`, but `.env.example` is allowed); the
   branch and base names are letters, digits, `.`, `_`, `-` and `/` between parts, so a name cannot be taken for an
   option; paths are literal (`--literal-pathspecs`); the title goes as an argument and the body on stdin; git and gh start
-  without a shell and with prompts off (an ssh passphrase would wait for a terminal that is not there, so ssh runs in
-  batch mode unless the user's git has its own ssh command). The user's own git hooks run on the commit as they would
+  without a shell, with prompts off and in a session of their own, so ssh has no terminal to ask a passphrase on and
+  fails at once (the user's own ssh command is never replaced: decision 100). The user's own git hooks run on the commit as they would
   for the user. Status codes: what the user chose that cannot work is 422, a state of the repository 409, a push or gh that
   failed 502.
 - Rejected: committing every changed file (a user's own work-in-progress file would go to GitHub); a force push (it can
@@ -2370,8 +2370,9 @@ Each was measured before it was fixed; one was not what it said.
   refuses is a stop with gh's own words (`merge_failed`) and is not retried by itself.
 - Rejected: GitHub's own auto-merge (`gh pr merge --auto`: it needs "allow auto-merge" in the repository settings, and it
   would act when the app is closed, without the commit check this does); polling faster than a minute (the checks take
-  minutes, and the rate limit is shared with the user's own use); a merge queue handled specially (a merge gh reports as
-  accepted but GitHub does not show as merged stays watched, and the next look finds out).
+  minutes, and the rate limit is shared with the user's own use). A merge that gh accepts and GitHub shows as still open (a
+  merge queue) is marked `requested`: the watch says "merging", does not ask again (decision 100), and ends when GitHub
+  says merged or closed, or after the day.
 - Not done: a stricter mode that demands an approval; merging while the app is closed (a GitHub Action would be needed, and
   that is the repository's, not ours); pulling the merged work into the user's checkout (the user switches back and pulls,
   as decision 98 says); a pull request that was not made by the sheet.
@@ -2385,3 +2386,28 @@ Each was measured before it was fixed; one was not what it said.
   looks, being due). WebKitGTK [check_merge.py](tools/ui-check/check_merge.py) 26 of 26 and the screenshots read.
   The field names and the merge flags were checked against the real gh 2.87.3 (offline). Not checked: a real merge on
   GitHub (it would change a repository): gh is a fake.
+
+## 100. A second fresh review of the pull request and the auto-merge: what it found and what was done (2026-12-15)
+
+`/code-review high 9eae4ed..HEAD` returned six findings. Each was reproduced with a test that failed, then fixed.
+
+- **A project that is a folder of a bigger repository could not make a pull request.** The changed files are named from the
+  repository's top (git's porcelain), and git was run in the project's folder, where `sub/in.py` is `sub/sub/in.py`: the
+  add, the commit, the diff for the model and the undo all missed the file. The calls that take file names now run from
+  the repository's top.
+- **The undo lost what the user had staged.** When the commit failed (a pre-commit hook says no, which is ordinary), the
+  chosen files were unstaged, including a version the user had staged on purpose. The index entries of the chosen files
+  are saved before the add (`ls-files -s -z`) and put back (`update-index --index-info`).
+- **A merge queue made a false failure.** gh accepts a merge into a queue, the pull request still reads open, and the
+  next look asked for the merge again, which gh refuses: a "merge failed" alert for a pull request that was merging. A
+  watch whose merge gh accepted is `requested`: it waits as "merging", is not asked again, and ends on merged, closed or
+  after a day.
+- **The app replaced the user's ssh command** (my decision 98): `GIT_SSH_COMMAND=ssh -o BatchMode=yes` beats a project's
+  `core.sshCommand` and `GIT_SSH`, which I measured with marker scripts, so a push could use the wrong key. It is gone. What
+  it was for (no passphrase prompt waiting on a terminal) is done by running gh and git in a session of their own.
+- **Watching failed after the pull request was made.** The route now keeps the answer (the address) and says in the sheet
+  that the pull request could not be watched.
+- **A watch stopped before its first look was never forgotten.** It ages out a week from when it was made.
+
+Each fix has a test that fails when the fix is removed (nine mutations, all caught). Not changed: GitHub's merge queue has
+not been tried for real; a queue that ejects the pull request leaves it "merging" until the day is over.
