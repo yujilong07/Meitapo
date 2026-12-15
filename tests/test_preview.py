@@ -53,6 +53,13 @@ def test_package_json_offers_its_start_or_dev_script(tmp_path: Path, scripts: di
     assert found.command == command and found.kind == ("command" if command else "none")
 
 
+def test_a_procfile_command_that_is_too_long_is_offered_whole_not_cut(tmp_path: Path):
+    long = "python3 app.py " + "--flag " * 200
+    (tmp_path / "Procfile").write_text(f"web: {long}\n")
+    found = preview.suggest(tmp_path)
+    assert found.command == long.strip() and len(found.command) > preview.COMMAND_LENGTH  # start refuses it, by its code
+
+
 def test_a_folder_with_a_page_and_no_start_is_a_static_site(tmp_path: Path):
     (tmp_path / "index.html").write_text("<p>x</p>")
     (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": "jest"}}))
@@ -101,6 +108,9 @@ def site_root(tmp_path: Path) -> Path:
     (root / "leak").symlink_to(tmp_path / "outside.txt")
     (root / "inside").symlink_to(root / "notes.txt")
     (root / "innocent").symlink_to(root / ".env")  # a harmless name for a secret's file
+    (root / "g").symlink_to(root / ".git")  # a harmless name for a folder that starts with a dot
+    (root / "cfg").symlink_to(root / ".git" / "config")
+    (root / "cred").symlink_to(root / "credentials")
     return root
 
 
@@ -124,7 +134,7 @@ def test_the_files_of_the_folder_are_served(site_root: Path, target: str, served
     [
         "/.env", "/.git/config", "/secrets.json", "/id_rsa", "/%2eenv", "/.git/", "/css/.hidden",  # dot files and secrets
         "/credentials/info.txt",  # nothing under a folder that is named like a secret either
-        "/../outside.txt", "/%2e%2e/outside.txt", "/css/../../outside.txt", "/..%2foutside.txt", "/leak", "/innocent",  # out of the folder, or a secret in it
+        "/../outside.txt", "/%2e%2e/outside.txt", "/css/../../outside.txt", "/..%2foutside.txt", "/leak", "/innocent", "/g/config", "/g/", "/cfg", "/cred/info.txt",  # out of the folder, or a secret in it
         "/empty", "/empty/", "/missing.html", "/css/", "",  # nothing to show: no listing
         "/a\\b", "/a%00b", "/%5c..%5coutside.txt",  # a backslash or a NUL is no part of a name here
     ],
@@ -516,7 +526,7 @@ def test_the_process_of_a_preview_lives_and_ends_with_the_app(service, tmp_path:
     monkeypatch.setattr(serving, "start", spy)
     start_command(svc, command_project(tmp_path))
     until(lambda: state_of(svc) == "running", 20)
-    assert asked == [{"bound": True}]  # a thread that ends must not take the server with it, nor the app leave it behind
+    assert [call["bound"] for call in asked] == [True]  # a thread that ends must not take the server with it, nor the app leave it behind
 
 
 def _join_thread_of(preview_id: str) -> None:
@@ -575,6 +585,142 @@ def test_a_project_that_goes_takes_its_preview_with_it(service, tmp_path: Path):
     assert (state_of(svc), state_of(svc, "p2")) == ("stopped", "running") and windows.closed == [started.id]
 
 
+def test_a_server_that_names_a_port_no_port_can_be_is_still_found_by_its_own(service, tmp_path: Path):
+    svc, _, _ = service
+    script = "print('listening on port 70000', flush=True)\n" + SERVER
+    start_command(svc, command_project(tmp_path, script))
+    until(lambda: state_of(svc) == "running", 20)
+    assert httpx.get(svc.of_project("p1").url, trust_env=False).text == "served by the project"  # type: ignore[union-attr]
+
+
+def test_whatever_goes_wrong_after_the_start_the_process_is_not_left_running(service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    svc, _, _ = service
+    spawned: list[Any] = []
+    real = serving.start
+
+    def remember(*args: Any, **kwargs: Any) -> Any:
+        spawned.append(real(*args, **kwargs))
+        return spawned[-1]
+
+    def break_waiting(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the wait broke")
+
+    monkeypatch.setattr(serving, "start", remember)
+    monkeypatch.setattr(serving, "wait_for_server", break_waiting)
+    start_command(svc, command_project(tmp_path))
+    until(lambda: state_of(svc) == "failed", 20)
+    until(lambda: spawned[0].poll() is not None, 10)  # the server that was started is ended, though the preview failed
+
+
+def test_a_server_that_ends_by_itself_takes_its_window_with_it(service, tmp_path: Path):
+    svc, windows, _ = service
+    started = start_command(svc, command_project(tmp_path))
+    until(lambda: state_of(svc) == "running", 20)
+    with contextlib.suppress(httpx.TransportError):
+        httpx.get(svc.of_project("p1").url + "quit", trust_env=False)  # type: ignore[union-attr]
+    until(lambda: state_of(svc) == "ended", 20)
+    assert windows.closed == [started.id] and svc.of_project("p1").window is False  # type: ignore[union-attr]
+
+
+def test_the_user_closing_the_window_does_not_keep_the_interface_waiting_either(service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    svc, windows, _ = service
+    started = start_command(svc, command_project(tmp_path))
+    until(lambda: state_of(svc) == "running", 20)
+    inside, go, real = threading.Event(), threading.Event(), serving.stop
+
+    def slow_stop(process: Any) -> None:
+        inside.set()
+        go.wait(10)
+        real(process)
+
+    monkeypatch.setattr(serving, "stop", slow_stop)
+    closer = threading.Thread(target=windows.callbacks[started.id])
+    closer.start()
+    assert inside.wait(10)
+    reads = threading.Thread(target=lambda: (svc.views(), svc.of_project("p1")))
+    reads.start()
+    reads.join(3)
+    answered = not reads.is_alive()
+    go.set()
+    closer.join(10)
+    assert answered and state_of(svc) == "stopped"
+
+
+def test_a_preview_stopped_while_its_window_is_opening_does_not_keep_the_window(service, tmp_path: Path):
+    svc, windows, _ = service
+    inside, go = threading.Event(), threading.Event()
+    real_open = windows.open
+
+    def slow_open(*args: Any, **kwargs: Any) -> None:
+        inside.set()
+        go.wait(10)
+        real_open(*args, **kwargs)
+
+    windows.open = slow_open  # type: ignore[method-assign]
+    started = start_static(svc, static_project(tmp_path))
+    assert inside.wait(10)
+    assert svc.stop(started.id).state == "stopped"  # the window is being made, the preview is stopped
+    go.set()
+    _join_thread_of(started.id)
+    assert windows.closed == [started.id] and state_of(svc) == "stopped" and svc.of_project("p1").window is False  # type: ignore[union-attr]
+
+
+def test_a_window_shown_again_for_a_preview_that_was_stopped_meanwhile_is_closed(service, tmp_path: Path):
+    svc, windows, _ = service
+    started = start_static(svc, static_project(tmp_path))
+    until(lambda: state_of(svc) == "running")
+    inside, go = threading.Event(), threading.Event()
+    real_open = windows.open
+
+    def slow_open(*args: Any, **kwargs: Any) -> None:
+        inside.set()
+        go.wait(10)
+        real_open(*args, **kwargs)
+
+    windows.open = slow_open  # type: ignore[method-assign]
+    shower = threading.Thread(target=svc.reopen, args=(started.id,))
+    shower.start()
+    assert inside.wait(10)
+    svc.stop(started.id)
+    go.set()
+    shower.join(10)
+    assert windows.closed == [started.id, started.id] and svc.of_project("p1").window is False  # type: ignore[union-attr]
+
+
+def test_a_failed_start_leaves_no_window_to_close(service, tmp_path: Path):
+    svc, windows, _ = service
+    start_command(svc, command_project(tmp_path, "import sys\nsys.exit(2)\n"))
+    until(lambda: state_of(svc) == "failed", 20)
+    assert windows.opened == [] and windows.closed == []
+
+
+def test_the_interface_is_not_kept_waiting_while_a_server_takes_its_time_to_stop(service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The reads the interface makes (the list, the sheet) take the service's lock: a server that ignores SIGTERM
+    must not hold them for the seconds it takes to be killed."""
+    svc, _, _ = service
+    started = start_command(svc, command_project(tmp_path))
+    until(lambda: state_of(svc) == "running", 20)
+    inside, go, real = threading.Event(), threading.Event(), serving.stop
+
+    def slow_stop(process: Any) -> None:
+        inside.set()
+        go.wait(10)
+        real(process)
+
+    monkeypatch.setattr(serving, "stop", slow_stop)
+    stopper = threading.Thread(target=svc.stop, args=(started.id,))
+    stopper.start()
+    assert inside.wait(10)
+    reads = threading.Thread(target=lambda: (svc.views(), svc.of_project("p1"), svc.log(started.id)))
+    reads.start()
+    reads.join(3)
+    answered = not reads.is_alive()
+    go.set()
+    stopper.join(10)
+    assert answered  # the reads came back while the server was still being ended
+    assert state_of(svc) == "stopped"
+
+
 def test_a_preview_stopped_while_it_starts_never_shows_a_window(service, tmp_path: Path):
     svc, windows, _ = service
     folder = command_project(tmp_path, "import time\ntime.sleep(600)\n")
@@ -604,6 +750,20 @@ def test_the_command_runs_with_the_projects_own_tools_first_on_the_path(service,
     path = (folder / "path.txt").read_text().split(os.pathsep)
     # A login shell may put its own folders in front (~/.local/bin); the project's tools still come before the system's.
     assert str(folder / ".venv" / "bin") in path and path.index(str(folder / ".venv" / "bin")) < path.index("/usr/bin")
+
+
+def test_the_projects_tools_come_first_even_where_the_login_shell_resets_path(tmp_path: Path):
+    """Debian's /etc/profile and many ~/.bash_profile files set PATH again: what the environment said is lost."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".bash_profile").write_text("PATH=/usr/bin:/bin\n")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    process = serving.start("echo \"$PATH\"", tmp_path, {**os.environ, "HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"}, tool_bin=tools)
+    out = process.communicate(timeout=20)[0].decode().strip()
+    assert out.split(os.pathsep)[0] == str(tools), out
+    plain = serving.start("echo \"$PATH\"", tmp_path, {**os.environ, "HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"})
+    assert str(tools) not in plain.communicate(timeout=20)[0].decode()  # what the environment alone would have given
 
 
 # -- in the sandbox -------------------------------------------------------------------------------

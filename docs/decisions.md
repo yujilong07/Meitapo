@@ -2431,7 +2431,8 @@ not been tried for real; a queue that ejects the pull request leaves it "merging
   writable, the home folder read-only, secrets hidden; without bubblewrap it runs with the user's rights and the sheet says so), with
   `$PORT` (and `{port}` in the command) naming a free port. The server is found by the address it prints, `$PORT`, or a common port,
   the way a trial run finds it ([serving.py](src/meitapo/agent/serving.py), moved out of `trial.py` and shared). The project's own tools
-  (`node_modules/.bin`, `.venv/bin`) come first on PATH.
+  (`node_modules/.bin`, `.venv/bin`) come first on PATH: the command itself exports it, because the login shell it runs in
+  may set PATH again (Debian's /etc/profile does) and the environment alone would be lost.
 - Untrusted page: its address is another origin than the app's, so it has neither the app's token nor its storage, and the API
   refuses a request that carries another origin or no token. [check_preview.py](tools/ui-check/check_preview.py) loads a page in a
   real WebKit window that tries to read the API (blocked) and to send it a blind POST (refused, nothing started).
@@ -2458,3 +2459,28 @@ not been tried for real; a queue that ejects the pull request leaves it "merging
   dot denial, traversal, the host check, the stop of the process, the site and the window, the window close, the replace of an old
   preview, the limit, the bound start, the command's checks, the port, the sandbox on the start route, the thread of the close
   callback, no js_api, and more). WebKitGTK [check_preview.py](tools/ui-check/check_preview.py) 35 of 35, the screenshots read.
+
+## 102. A fresh review of the preview: what it found and what was done (2026-12-15)
+
+`/code-review high 94ce900..HEAD` returned six findings. Each was reproduced with a test that failed, then fixed.
+
+- **A server could be left running while its preview was marked failed.** After the process was started, an exception (a server
+  printed "port 70000", and probing it raised `OverflowError`, which is not an `OSError`) ended the thread and the preview was
+  `failed`, with nothing to stop it. Whatever goes wrong after the start now stops the process; `host_of` no longer raises for a port
+  that is no port. A trial run shares this code and had the same hole in the probe.
+- **The static site's name rule did not hold after a link was followed.** `ln -s .git g` served `/g/config`: the rule looked at the
+  requested names, and the file it landed on was checked by its own name only. It now holds for every part of the resolved path, so
+  a link with a harmless name to `.git`, to `.env` or to a folder named like a secret is not served.
+- **A server that ended by itself left its window open on a dead address**, and the view still said there was a window. Ending (and
+  failing) now closes the window.
+- **Ending a server held the service's lock for seconds.** The interface's reads (the list, the sheet) take that lock, and a server
+  that ignores SIGTERM takes five seconds to be killed. Now the preview is marked stopped under the lock and its server, site and
+  window are ended after it is let go; a window is opened outside it too, and one made for a preview that was stopped meanwhile is
+  closed again. The app ending ends all servers at the same time.
+- **A long Procfile command was cut and offered as the project's own.** It is offered whole and `start` refuses it by its code.
+- **The project's tools were not first on PATH where the login shell resets PATH** (Debian and Ubuntu; the trial run had the same).
+  The command now exports PATH itself.
+
+Each fix has a test that fails when the fix is removed (thirteen mutations, all caught; two survived at first, and a test was added or
+a redundant guard removed). Not changed: a real Debian machine was not available, so the PATH reset was reproduced with a
+`~/.bash_profile` that sets PATH.

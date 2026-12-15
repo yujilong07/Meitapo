@@ -105,7 +105,7 @@ def suggest(folder: Path) -> Suggestion:
     for line in procfile.splitlines():
         name, _, command = line.partition(":")
         if name.strip() == "web" and command.strip():
-            return Suggestion(kind="command", command=command.strip()[:COMMAND_LENGTH], source="Procfile")
+            return Suggestion(kind="command", command=command.strip(), source="Procfile")  # start refuses one too long
     try:
         scripts = json.loads(_read(folder / "package.json") or "{}").get("scripts")
     except (ValueError, AttributeError):
@@ -151,6 +151,11 @@ def _tool_bin(folder: Path) -> Path | None:
 
 
 # -- a static site -------------------------------------------------------------------------------
+
+
+def _private(part: str) -> bool:
+    """A name of a file or a folder the static site never serves: it starts with a dot or looks like a secret."""
+    return part.startswith(".") or is_secret(part)
 
 
 class StaticSite:
@@ -236,7 +241,7 @@ class StaticSite:
         if "\0" in path or "\\" in path or not path.startswith("/"):
             return None
         parts = [part for part in path.split("/") if part]
-        if any(part.startswith(".") or is_secret(part) for part in parts):
+        if any(_private(part) for part in parts):
             return None
         try:
             real = self.root.joinpath(*parts).resolve()
@@ -245,7 +250,8 @@ class StaticSite:
             return None
         if real.is_dir():
             real = next((real / name for name in INDEX_NAMES if (real / name).is_file()), real)
-        if not real.is_file() or real.name.startswith(".") or is_secret(real.name):
+        # The rule holds for where the request lands too: a link with a harmless name to `.git` or to `.env`.
+        if not real.is_file() or any(_private(part) for part in real.relative_to(self.root).parts):
             return None
         return real
 
@@ -307,6 +313,10 @@ class PreviewService:
         return text[-LOG_TAIL:]
 
     # -- starting and stopping --------------------------------------------------------------------
+    # What ends a server (a signal, a wait of seconds for a server that ignores it) and what opens or closes a window
+    # (the window's thread answers) is never done while the lock is held: the interface's reads (the list, the
+    # sheet) take the lock, and a wait there would freeze the app. `_halt` marks under the lock and returns what
+    # is left to do; the caller does it after the lock is let go.
 
     def start(
         self, *, project_id: str, title: str, folder: Path, shown: str, kind: Kind, command: str = "",
@@ -324,16 +334,21 @@ class PreviewService:
             raise Refusal("the project's folder is not there", "preview.no_folder")
         if kind == "static" and not has_page(folder):
             raise Refusal("the folder has no index.html to show", "preview.no_page")
-        with self._lock:
-            for old in [p for p in self._previews.values() if p.project_id == project_id and p.state in ("starting", "running")]:
-                self._stop(old)
-            if sum(p.state in ("starting", "running") for p in self._previews.values()) >= MAX_PREVIEWS:
-                raise Refusal("too many previews are running", "preview.too_many", limit=MAX_PREVIEWS)
-            preview = _Preview(project_id, title, shown, kind, command, "on" if confinement else "off", sandbox_code)
-            self._previews[preview.id] = preview
-            self._tidy()
-            self._changed()
-            started = preview.view()  # as it is now: `starting`, before its thread moves it on
+        ends: list[Callable[[], None]] = []
+        try:
+            with self._lock:
+                for old in [p for p in self._previews.values() if p.project_id == project_id and p.state in ("starting", "running")]:
+                    ends.append(self._halt(old))
+                if sum(p.state in ("starting", "running") for p in self._previews.values()) >= MAX_PREVIEWS:
+                    raise Refusal("too many previews are running", "preview.too_many", limit=MAX_PREVIEWS)
+                preview = _Preview(project_id, title, shown, kind, command, "on" if confinement else "off", sandbox_code)
+                self._previews[preview.id] = preview
+                self._tidy()
+                self._changed()
+                started = preview.view()  # as it is now: `starting`, before its thread moves it on
+        finally:
+            for end in ends:
+                end()
         threading.Thread(
             target=self._run, args=(preview, folder, confinement), name=f"meitapo-preview-{preview.id}", daemon=True
         ).start()
@@ -342,8 +357,10 @@ class PreviewService:
     def stop(self, preview_id: str) -> PreviewView:
         with self._lock:
             preview = self._find(preview_id)
-            self._stop(preview)
-            return preview.view()
+            end = self._halt(preview)
+            view = preview.view()
+        end()
+        return view
 
     def reopen(self, preview_id: str) -> PreviewView:
         """Shows the window of a running preview again (it is brought to the front, or made anew)."""
@@ -351,8 +368,7 @@ class PreviewService:
             preview = self._find(preview_id)
             if preview.state != "running":
                 raise Refusal("the preview is not running", "preview.not_running")
-            self._show(preview)
-            return preview.view()
+        return self._adopt_window(preview, self._open_window(preview))
 
     def forget(self, preview_id: str) -> None:
         """Takes a preview that is over out of the list."""
@@ -366,14 +382,20 @@ class PreviewService:
     def stop_project(self, project_id: str) -> None:
         """The project is removed from the app: its preview ends with it."""
         with self._lock:
-            for preview in [p for p in self._previews.values() if p.project_id == project_id]:
-                self._stop(preview)
+            ends = [self._halt(p) for p in self._previews.values() if p.project_id == project_id]
+        for end in ends:
+            end()
 
     def close(self) -> None:
-        """The app ends: every preview with it."""
+        """The app ends: every preview with it (the servers are ended at the same time: one that ignores the
+        signal should not make the app wait for each of them in turn)."""
         with self._lock:
-            for preview in list(self._previews.values()):
-                self._stop(preview)
+            ends = [self._halt(p) for p in self._previews.values()]
+        threads = [threading.Thread(target=end, daemon=True) for end in ends]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(15)
 
     # -- the work of one preview ----------------------------------------------------------------
 
@@ -391,32 +413,39 @@ class PreviewService:
         site = StaticSite(folder)
         port = site.start()
         with self._lock:
-            if preview.stopping:
-                site.stop()
-                return
-            preview.site = site
-            preview.url = f"http://127.0.0.1:{port}/"
-            preview.state = "running"
-            self._show(preview)
-            self._changed()
+            stopped = preview.stopping
+            if not stopped:
+                preview.site = site
+                preview.url = f"http://127.0.0.1:{port}/"
+        if stopped:
+            site.stop()
+            return
+        self._go_live(preview)
 
     def _run_command(self, preview: _Preview, folder: Path, confinement: sandbox.Confinement | None) -> None:
         port, busy = serving.free_port(), serving.busy_ports()
         env = dict(os.environ, PORT=str(port), PYTHONUNBUFFERED="1", NO_COLOR="1", BROWSER="none")
-        tool_bin = _tool_bin(folder)
-        if tool_bin is not None:
-            env["PATH"] = f"{tool_bin}{os.pathsep}{env.get('PATH', '')}"
         try:
-            process = serving.start(preview.command.replace("{port}", str(port)), folder, env, confinement, bound=True)
+            process = serving.start(
+                preview.command.replace("{port}", str(port)), folder, env, confinement, bound=True, tool_bin=_tool_bin(folder)
+            )
         except OSError:
             self._finish(preview, "failed", reason="spawn_failed")
             return
         output = serving.Output(process)
         with self._lock:
             preview.process, preview.output = process, output
-            if preview.stopping:
-                serving.stop(process)
-                return
+            stopped = preview.stopping
+        if stopped:
+            serving.stop(process)
+            return
+        try:
+            self._serve(preview, process, output, port, busy)
+        except Exception:  # whatever went wrong, the server that was started is not left running unseen
+            serving.stop(process)
+            raise
+
+    def _serve(self, preview: _Preview, process: Any, output: serving.Output, port: int, busy: set[int]) -> None:
         served = serving.wait_for_server(process, output, port, busy, self._wait)
         if served is None:
             if preview.stopping:
@@ -431,49 +460,85 @@ class PreviewService:
             if preview.stopping:
                 return
             preview.url = f"http://{'[::1]' if host == '::1' else '127.0.0.1'}:{served_port}/"
-            preview.state = "running"
-            self._show(preview)
-            self._changed()
+        self._go_live(preview)
         process.wait()  # until it ends by itself or is stopped
         if not preview.stopping:
             self._finish(preview, "ended", exit_code=process.returncode)
 
+    def _go_live(self, preview: _Preview) -> None:
+        """The server answers: the window opens (with no lock held) and then the preview is running."""
+        shown = self._open_window(preview)
+        with self._lock:
+            stale = preview.stopping
+            if not stale:
+                preview.state, preview.window = "running", shown
+                self._changed()
+        if stale and shown:  # stopped while its window was opening
+            self._close_window(preview.id)
+
     def _finish(self, preview: _Preview, state: State, reason: Reason = "", exit_code: int | None = None) -> None:
+        """The preview is over by itself (it failed, or the server ended): its window has nothing to show any more."""
         with self._lock:
             if preview.stopping:
                 return
-            preview.state, preview.reason, preview.exit_code = state, reason, exit_code
+            had_window = preview.window
+            preview.state, preview.reason, preview.exit_code, preview.window = state, reason, exit_code, False
             self._changed()
+        if had_window:
+            self._close_window(preview.id)
 
     # -- keeping it ------------------------------------------------------------------------------------
 
-    def _stop(self, preview: _Preview) -> None:
-        """Stops a preview that is starting or running: its server, what the server started, its window."""
+    def _halt(self, preview: _Preview) -> Callable[[], None]:
+        """Under the lock: a preview that is starting or running is marked stopped. Returns what ends its server,
+        its site and its window, to be done once the lock is let go."""
         if preview.state not in ("starting", "running"):
-            return
+            return _nothing
         preview.stopping = True
         preview.state = "stopped"
-        if preview.process is not None:
-            serving.stop(preview.process)
-        if preview.site is not None:
-            preview.site.stop()
-        if self._windows is not None and preview.window:
-            try:
-                self._windows.close(preview.id)
-            except Exception:
-                log.exception("the preview's window could not be closed")
+        process, site, had_window = preview.process, preview.site, preview.window
         preview.window = False
         self._changed()
 
-    def _show(self, preview: _Preview) -> None:
+        def end() -> None:
+            if process is not None:
+                serving.stop(process)
+            if site is not None:
+                site.stop()
+            if had_window:
+                self._close_window(preview.id)
+
+        return end
+
+    def _open_window(self, preview: _Preview) -> bool:
+        """Asks for the preview's window (no lock held: the window's thread answers). False: there is none."""
+        if self._windows is None:
+            return False
+        try:
+            self._windows.open(preview.id, preview.title, preview.url, lambda: self._window_closed(preview.id))
+        except Exception:
+            log.exception("the preview's window could not be opened")
+            return False
+        return True
+
+    def _adopt_window(self, preview: _Preview, shown: bool) -> PreviewView:
+        with self._lock:
+            stale = preview.stopping
+            if not stale:
+                preview.window = shown
+                self._changed()
+            view = preview.view()
+        if stale and shown:
+            self._close_window(preview.id)
+        return view
+
+    def _close_window(self, preview_id: str) -> None:
         if self._windows is None:
             return
         try:
-            self._windows.open(preview.id, preview.title, preview.url, lambda: self._window_closed(preview.id))
-            preview.window = True
+            self._windows.close(preview_id)
         except Exception:
-            log.exception("the preview's window could not be opened")
-            preview.window = False
+            log.exception("the preview's window could not be closed")
 
     def _window_closed(self, preview_id: str) -> None:
         """The user closed the preview's window: that is the end of the preview."""
@@ -482,7 +547,8 @@ class PreviewService:
             if preview is None or preview.state not in ("starting", "running"):
                 return
             preview.window = False  # it is closed already
-            self._stop(preview)
+            end = self._halt(preview)
+        end()
 
     def _find(self, preview_id: str) -> _Preview:
         found = self._previews.get(preview_id)
@@ -500,3 +566,6 @@ class PreviewService:
         if self._bus is not None:
             self._bus.publish("previews", previews=self.views())
 
+
+def _nothing() -> None:
+    return None

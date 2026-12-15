@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -30,11 +31,17 @@ _ANNOUNCED = re.compile(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]
 
 
 def start(
-    command: str, cwd: Path, env: dict[str, str], confinement: sandbox.Confinement | None = None, *, bound: bool = False
-) -> subprocess.Popen:
+    command: str, cwd: Path, env: dict[str, str], confinement: sandbox.Confinement | None = None, *,
+    bound: bool = False, tool_bin: Path | None = None,
+) -> subprocess.Popen:  # fmt: skip
     """Starts `command` in `cwd` (inside the sandbox when there is a confinement). `bound`: it lives as long as
-    Meitapo and ends with it (a preview), instead of as long as the thread that started it (a trial run)."""
+    Meitapo and ends with it (a preview), instead of as long as the thread that started it (a trial run).
+    `tool_bin`: the project's own executables folder (node_modules/.bin, .venv/bin), first on PATH. It is put
+    there by the command itself: the login shell the command runs in may set PATH again (Debian's /etc/profile
+    does), and what the environment said would be lost."""
     posix = os.name == "posix"
+    if tool_bin is not None and posix:
+        command = f'export PATH={shlex.quote(str(tool_bin))}":$PATH"; {command}'
     line: list[str] | str = ["bash", "-lc", command] if posix else command
     if confinement is not None:
         line = sandbox.argv(confinement, command, cwd)
@@ -137,14 +144,14 @@ def busy_ports() -> set[int]:
 
 
 def host_of(port: int) -> str | None:
-    """The loopback address something listens on at `port`, or None."""
+    """The loopback address something listens on at `port`, or None (a port a program printed may be no port at all)."""
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
         try:
             with socket.socket(family, socket.SOCK_STREAM) as probe:
                 probe.settimeout(0.2)
                 if probe.connect_ex((host, port)) == 0:
                     return host
-        except OSError:
+        except (OSError, OverflowError):
             continue
     return None
 

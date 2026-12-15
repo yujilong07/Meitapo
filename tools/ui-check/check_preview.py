@@ -98,6 +98,17 @@ def answers(url: str) -> bool:
         return probe.connect_ex((host, int(port))) == 0
 
 
+def eventually(predicate: Callable[[], bool], seconds: float = 10.0) -> bool:
+    """True once the predicate holds: the sheet says "stopped" when the preview is marked so, and the server and
+    the window are ended a moment later (after the service's lock is let go)."""
+    end = time.time() + seconds
+    while time.time() < end:
+        if predicate():
+            return True
+        settle(0.1)
+    return predicate()
+
+
 def text(window: Window, selector: str) -> str:
     return window.ev(f"document.querySelector({json.dumps(selector)})?.innerText ?? ''")
 
@@ -177,7 +188,10 @@ def main(out: Path) -> int:
 
         window.click_text(".sheet .footer .btn", "Stop")
         window.until("document.querySelector('.sheet .status')?.dataset.state === 'stopped'", 10)
-        report.check("stopping closes the window and the server", windows.closed == [view.id] and not answers(view.url), f"{windows.closed} {answers(view.url)}")
+        report.check(
+            "stopping closes the window and the server",
+            eventually(lambda: windows.closed == [view.id] and not answers(view.url)), f"{windows.closed} {answers(view.url)}",
+        )
         report.check("a stopped preview offers to start again", window.ev("[...document.querySelectorAll('.sheet .footer .btn')].map((b) => b.textContent.trim())") == ["Start again", "Close"], "")
 
         # --- a start command, typed ---------------------------------------------------------------------
@@ -215,7 +229,7 @@ def main(out: Path) -> int:
 
         windows.callbacks[view.id]()  # the user closes the preview's window
         window.until("document.querySelector('.sheet .status')?.dataset.state === 'stopped'", 10)
-        report.check("closing the window by hand ends the preview and its server", not answers(view.url), view.url)
+        report.check("closing the window by hand ends the preview and its server", eventually(lambda: not answers(view.url)), view.url)
 
         # --- a command that fails ------------------------------------------------------------------------
         window.click_text(".sheet .footer .btn", "Start again")

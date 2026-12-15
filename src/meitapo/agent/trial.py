@@ -127,9 +127,10 @@ def trial(
             os.environ, PORT=str(port), PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1",
             NO_COLOR="1", BROWSER="none", CI="1",
         )  # fmt: skip
-        if bin_dir and (root / bin_dir).is_dir():
-            env["PATH"] = f"{root / bin_dir}{os.pathsep}{env.get('PATH', '')}"
-        process = serving.start(command.replace("{port}", str(port)), where, env, confine(where) if confine else None)
+        tool_bin = root / bin_dir if bin_dir and (root / bin_dir).is_dir() else None
+        process = serving.start(
+            command.replace("{port}", str(port)), where, env, confine(where) if confine else None, tool_bin=tool_bin
+        )
         output = serving.Output(process)
         result = TrialResult(ok=True)
         try:

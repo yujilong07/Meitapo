@@ -194,7 +194,7 @@ def test_a_command_gets_the_sandbox_the_models_commands_get(api, monkeypatch: py
         assert started.json()["sandbox"] == "on"
         until(lambda: (current(client, pid) or {}).get("state") == "failed")
     command, cwd, confinement, kwargs = asked[0]
-    assert (command, cwd.resolve(), kwargs) == ("npm run dev", shop.resolve(), {"bound": True})
+    assert (command, cwd.resolve(), kwargs["bound"]) == ("npm run dev", shop.resolve(), True)
     assert shop.resolve() in confinement.writable and confinement.program == "/usr/bin/bwrap"
     assert ctx.previews.of_project(pid).reason == "spawn_failed"  # type: ignore[union-attr]
 
