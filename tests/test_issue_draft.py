@@ -20,6 +20,9 @@ from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
 from meitapo.app.projects import ProjectError
+from meitapo.errors import Refusal
+from meitapo.review.service import FileReview, Finding, Review, ReviewService
+from meitapo.review.source import Target
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 
@@ -182,7 +185,7 @@ def test_the_draft_and_the_creation_go_through_the_api(api):
 
         draft = client.post(f"/api/tasks/{task_id}/issue/draft", headers=HEADERS)
         assert draft.status_code == 200
-        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "project": pid}
+        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "scope": f"/projects/{pid}"}
 
         made = client.post(f"/api/projects/{pid}/issues", headers=HEADERS, json={"title": "Cart page", "body": "Show the cart."})
         assert made.status_code == 200
@@ -250,7 +253,76 @@ def test_a_feature_draft_goes_through_the_api_and_a_missing_one_is_404(api):
     with TestClient(create_app(ctx), base_url=ORIGIN) as client:
         draft = client.post(f"/api/features/{feature_id}/issue/draft", headers=HEADERS)
         assert draft.status_code == 200
-        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "project": pid}
+        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "scope": f"/projects/{pid}"}
         missing = client.post("/api/features/none/issue/draft", headers=HEADERS)
     assert missing.status_code == 404
     assert missing.json()["code"] == "feature.missing"
+
+
+def test_a_finding_becomes_a_request_with_its_place_its_words_and_its_code():
+    request = issue_draft.finding_request(
+        "shop/cart.py", "bug", 42, "Total ignores discounts", "The sum skips the discount.", "total = sum(prices)", "total = sum(p.net for p in items)"
+    )  # fmt: skip
+    assert request.startswith("Code review finding (bug) in shop/cart.py:42: Total ignores discounts")
+    assert "The sum skips the discount." in request
+    assert "Code:\ntotal = sum(prices)" in request and "Suggested change:\ntotal = sum(p.net for p in items)" in request
+
+
+def review_of(folder: Path) -> Review:
+    finding = Finding(severity="bug", line=42, title="Total ignores discounts", explanation="The sum skips the discount.")
+    file = FileReview(path="shop/cart.py", status="modified", additions=1, deletions=1, patch="", findings=[finding])
+    return Review(repo="~/shop", repo_path=str(folder), target=Target(), status="done", files=[file])
+
+
+def review_service(tmp_path: Path, home: Path, *, answer: str = "") -> ReviewService:
+    return ReviewService(
+        EventBus(), lambda: "http://model", policy=lambda: Policy(home=home), changes=ChangeLog(tmp_path / "changes"),
+        root=tmp_path / "reviews", language="Ukrainian",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: reply(answer))),
+    )  # fmt: skip
+
+
+def test_a_finding_is_drafted_into_an_issue_and_nothing_is_created(tmp_path: Path, home: Path):
+    reviews = review_service(tmp_path, home, answer=form("Fix the cart total", "Apply the discount."))
+    review = review_of(home / "shop")
+    reviews._reviews[review.id] = review
+    finding_id = review.files[0].findings[0].id
+    draft = asyncio.run(reviews.draft_issue(review.id, finding_id, home=str(home)))
+    assert draft == issue_draft.Draft("Fix the cart total", "Apply the discount.")
+
+
+def test_a_finding_that_is_not_in_the_review_is_refused(tmp_path: Path, home: Path):
+    reviews = review_service(tmp_path, home)
+    review = review_of(home / "shop")
+    reviews._reviews[review.id] = review
+    with pytest.raises(Refusal) as refused:
+        asyncio.run(reviews.draft_issue(review.id, "nope"))
+    assert refused.value.code == "review.finding_missing"
+
+
+def test_a_review_finding_goes_through_the_api_one_issue_per_finding(tmp_path: Path, home: Path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    review = review_of(home / "shop")
+    reviews = review_service(tmp_path, home, answer=form("Fix the cart total", "Apply the discount."))
+    reviews._reviews[review.id] = review
+    finding_id = review.files[0].findings[0].id
+    bus = EventBus()
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><html><head><title>Meitapo</title></head></html>")
+    ctx = AppContext(
+        bus=bus, runtime=ModelRuntime(bus), chats=service(tmp_path, home), token="secret", port=PORT, static_dir=static,
+        settings_path=tmp_path / "settings.json", reviews=reviews,
+        github=GithubService(runner=fake_gh(), root=tmp_path / "tools", platform=("linux", "amd64")),
+    )  # fmt: skip
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        draft = client.post(f"/api/reviews/{review.id}/findings/{finding_id}/issue/draft", headers=HEADERS)
+        assert draft.status_code == 200
+        assert draft.json() == {"title": "Fix the cart total", "body": "Apply the discount.", "repo": "owner/repo", "scope": f"/reviews/{review.id}"}
+        made = client.post(f"/api/reviews/{review.id}/issues", headers=HEADERS, json={"title": "Fix the cart total", "body": "Apply the discount."})
+        assert made.json() == {"url": URL, "installed": None}
+        missing = client.post(f"/api/reviews/{review.id}/findings/nope/issue/draft", headers=HEADERS)
+        gone = client.post("/api/reviews/none/issues", headers=HEADERS, json={"title": "T", "body": ""})
+    assert (missing.status_code, missing.json()["code"]) == (404, "review.finding_missing")
+    assert (gone.status_code, gone.json()["code"]) == (404, "review.missing")

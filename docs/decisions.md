@@ -2078,9 +2078,8 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   installing gh with `dnf` (it needs the root password); a version check of gh at each run (the install folder is
   per version, and the system gh is used as it is).
 - Language: issues are in English, as the owner's rule says for GitHub; the user edits the English text in the sheet.
-- Drafts come from a task or a feature (the feature's title and description, as it starts). Not done: drafts from a
-  review's findings (a review is not in a project: its folder, one issue per finding or one for all, is the owner's
-  choice); the pull request and its merge (step 3 of the plan);
+- Drafts come from a task, a feature (its title and description, as it starts), or one finding of a review (decision 92).
+  Not done: the pull request and its merge (step 3 of the plan);
   Jira (decision 89); editing or closing an issue.
 - CHECKED: [test_github_install.py](tests/test_github_install.py), [test_github_cli.py](tests/test_github_cli.py),
   [test_github_service.py](tests/test_github_service.py), [test_issue_draft.py](tests/test_issue_draft.py) (no network:
@@ -2096,3 +2095,23 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - CHECKED, interface: [check_issue.py](tools/ui-check/check_issue.py) in WebKitGTK, 11 of 11: the menu item, the sheet
   with the model's draft and the repository, nothing created before create, empty title disables create, the body
   reaches gh on stdin, the address shown; the sheet screenshot read. `npm run check` 0 errors 0 warnings; pytest 1008 passed.
+
+## 92. A review's finding becomes one issue, drafted and approved the same way (2026-12-15)
+
+- Problem: the owner wants the issues from a code review, not only from tasks. A review is not part of a project:
+  it has its own folder, so its issue has to know where it goes.
+- Decision: one issue per finding, chosen by the owner (a review with 15 findings makes 15 issues if each is
+  created). The model drafts the title and body from the finding: its file, line, severity, words and code
+  ([issue_draft.py](src/meitapo/agent/issue_draft.py) `finding_request`). The sheet is the same as for a task; the
+  repository is the review's folder's `origin`. Nothing is created until the user presses create.
+- Each draft answers with `scope`: the route the approved issue is created at (`/projects/<id>` or `/reviews/<id>`),
+  so the sheet does not guess where it goes.
+- Rejected: one issue for the whole review (not what the owner chose; a list of findings can be made later);
+  a button that creates without the sheet (the approval is the point).
+- Not done: a review's findings that are already fixed in the code (the issue is still made); editing an issue
+  after it is made.
+- CHECKED: [test_issue_draft.py](tests/test_issue_draft.py) (the request's text, the draft and its refusal when the
+  finding is missing, the routes: draft, create, 404 for a missing review or finding); pytest 1015 passed; WebKitGTK
+  [check_issue.py](tools/ui-check/check_issue.py) 14 of 14, including a seeded review: the finding's button opens the
+  sheet, the draft asks the model about that finding, and the issue is created once (the fake gh records one call).
+  The finding screenshot read: the button sits under the title in a narrow pane, not hidden.

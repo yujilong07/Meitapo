@@ -2,6 +2,7 @@
   import Check from "@lucide/svelte/icons/check";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
+  import CircleDot from "@lucide/svelte/icons/circle-dot";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import FileCode2 from "@lucide/svelte/icons/file-code-2";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -213,6 +214,9 @@
                 {#if finding.line}
                   <button class="line-link" onclick={() => goToFinding(file, finding)}>{t("review.line")} {finding.line} <ChevronRight size={12} /></button>
                 {/if}
+                <button class="btn ghost small" onclick={() => (app.overlay = { kind: "issue", review: review.id, finding: finding.id })}>
+                  <CircleDot size={14} /> {t("review.issue")}
+                </button>
               </div>
               {#if text(finding, "text")}
                 <div class="markdown explanation">{@html renderMarkdown(text(finding, "text"))}</div>

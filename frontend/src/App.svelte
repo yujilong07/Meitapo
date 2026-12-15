@@ -139,7 +139,13 @@
     {@const project = app.projects.find((p) => p.id === id)}
     {#if project}<ProjectMemory {project} onclose={close} />{/if}
   {:else if app.overlay?.kind === "issue"}
-    <IssueDraft task={app.overlay.task} feature={app.overlay.feature} onclose={close} />
+    <IssueDraft
+      task={app.overlay.task}
+      feature={app.overlay.feature}
+      review={app.overlay.review}
+      finding={app.overlay.finding}
+      onclose={close}
+    />
   {:else if app.overlay?.kind === "project"}
     <NewProject onclose={close} />
   {:else if app.overlay?.kind === "review"}

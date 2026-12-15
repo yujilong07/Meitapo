@@ -33,6 +33,7 @@ from meitapo.app.desktop import STATIC_DIR  # noqa: E402
 from meitapo.app.events import EventBus  # noqa: E402
 from meitapo.app.runtime import ModelRuntime, Phase  # noqa: E402
 from meitapo.app.server import AppContext, create_app, new_token  # noqa: E402
+from meitapo.review.service import Review, ReviewService  # noqa: E402
 from meitapo.engines.server import free_port  # noqa: E402
 
 # WebView.run_javascript is deprecated in WebKit2 4.1 but is the call that exists there.
@@ -58,6 +59,13 @@ class Core:
     chats: ChatService
     opened: list[Path] = field(default_factory=list)  # the folders the interface asked to open
     server: uvicorn.Server | None = None
+    reviews: ReviewService | None = None
+
+    def add_review(self, review: Review) -> None:
+        """Puts a finished review into the core's review store, as a run would (it is saved and listed)."""
+        assert self.reviews is not None
+        self.reviews._reviews[review.id] = review
+        self.reviews._save(review)
 
     def stop(self) -> None:
         if self.server is not None:
@@ -85,11 +93,15 @@ def start_core(
         bus, lambda: model_url, root=root / "chats", policy=lambda: policy,
         changes=ChangeLog(root / "changes"), language="English",
     )  # fmt: skip
-    core = Core(home=home, port=free_port(), token=new_token(), chats=chats)
+    reviews = ReviewService(
+        bus, lambda: model_url, policy=lambda: policy, changes=ChangeLog(root / "changes"),
+        root=root / "reviews", language="English",
+    )  # fmt: skip
+    core = Core(home=home, port=free_port(), token=new_token(), chats=chats, reviews=reviews)
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=core.token, port=core.port, static_dir=STATIC_DIR,
-            settings_path=settings, open_folder=core.opened.append, github=github or GithubService(),
+            settings_path=settings, open_folder=core.opened.append, github=github or GithubService(), reviews=reviews,
         )  # fmt: skip
     )
     core.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=core.port, log_level="warning"))

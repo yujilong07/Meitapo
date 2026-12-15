@@ -825,13 +825,17 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def github_status() -> dict:
         return (await asyncio.to_thread(_github().status)).model_dump(mode="json")
 
-    async def _issue_draft_answer(project_id: str, draft: issue_draft.Draft) -> dict:
+    async def _draft_answer(folder: Path, draft: issue_draft.Draft, scope: str) -> dict:
+        """The draft as the sheet shows it. `scope` is where the approved issue is created (its routes)."""
+        repo = await asyncio.to_thread(_github_call, lambda: _github().repo_of(folder))
+        return {"title": draft.title, "body": draft.body, "repo": repo, "scope": scope}
+
+    async def _project_draft_answer(project_id: str, draft: issue_draft.Draft) -> dict:
         try:
             folder = ctx.chats.project_folder(project_id)
         except ProjectError as exc:
             raise _project_refusal(exc) from exc
-        repo = await asyncio.to_thread(_github_call, lambda: _github().repo_of(folder))
-        return {"title": draft.title, "body": draft.body, "repo": repo, "project": project_id}
+        return await _draft_answer(folder, draft, f"/projects/{project_id}")
 
     @app.post("/api/tasks/{task_id}/issue/draft")
     async def draft_task_issue(task_id: str) -> dict:
@@ -839,7 +843,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             project_id, draft = await ctx.chats.draft_issue(task_id)
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return await _issue_draft_answer(project_id, draft)
+        return await _project_draft_answer(project_id, draft)
 
     @app.post("/api/features/{feature_id}/issue/draft")
     async def draft_feature_issue(feature_id: str) -> dict:
@@ -849,7 +853,17 @@ def create_app(ctx: AppContext) -> FastAPI:
             raise _refuse(404 if exc.code in ("feature.missing", "project.missing") else 409, str(exc), exc.code, **exc.params) from exc
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from exc
-        return await _issue_draft_answer(project_id, draft)
+        return await _project_draft_answer(project_id, draft)
+
+    @app.post("/api/reviews/{review_id}/findings/{finding_id}/issue/draft")
+    async def draft_finding_issue(review_id: str, finding_id: str) -> dict:
+        try:
+            draft = await reviews().draft_issue(review_id, finding_id, home=str(Path.home()))
+            review = reviews().get(review_id)
+        except SourceError as exc:
+            missing = exc.code in ("review.missing", "review.finding_missing")
+            raise _refuse(404 if missing else 409, str(exc), exc.code, **exc.params) from exc
+        return await _draft_answer(Path(review.repo_path), draft, f"/reviews/{review_id}")
 
     @app.post("/api/projects/{project_id}/issues")
     async def create_issue(project_id: str, req: IssueRequest) -> dict:
@@ -882,6 +896,15 @@ def create_app(ctx: AppContext) -> FastAPI:
             return reviews().get(review_id).model_dump(mode="json")
         except SourceError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/api/reviews/{review_id}/issues")
+    async def create_review_issue(review_id: str, req: IssueRequest) -> dict:
+        try:
+            review = reviews().get(review_id)
+        except SourceError as exc:
+            raise _refuse(404, str(exc), exc.code, **exc.params) from exc
+        made = await asyncio.to_thread(_github_call, lambda: _github().create_issue(Path(review.repo_path), req.title, req.body))
+        return made.model_dump(mode="json")
 
     @app.delete("/api/reviews/{review_id}")
     async def delete_review(review_id: str) -> dict:

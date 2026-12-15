@@ -16,6 +16,7 @@ from meitapo.agent import structured
 from meitapo.github.cli import BODY_LENGTH, TITLE_LENGTH
 
 ANSWER_TOKENS = 1500
+CODE_LENGTH = 4000  # characters of code a finding carries into the request
 
 SCHEMA = {
     "type": "object",
@@ -56,6 +57,21 @@ def scrub(text: str, home: str) -> str:
     if len(home) <= 1:
         return text
     return text.replace(home, "~")
+
+
+def finding_request(
+    file: str, severity: str, line: int | None, title: str, explanation: str, old_code: str, new_code: str
+) -> str:
+    """A code review finding as the request an issue is drafted from: where it is, what it says, the code."""
+    where = f"{file}:{line}" if line else file
+    parts = [f"Code review finding ({severity}) in {where}: {title}"]
+    if explanation:
+        parts.append(explanation)
+    if old_code:
+        parts.append(f"Code:\n{old_code[:CODE_LENGTH]}")
+    if new_code:
+        parts.append(f"Suggested change:\n{new_code[:CODE_LENGTH]}")
+    return "\n\n".join(parts)
 
 
 async def derive(client: httpx.AsyncClient, base_url: str, request: str, home: str = "") -> Draft:

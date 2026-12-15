@@ -23,6 +23,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field
 
+from meitapo.agent import issue_draft, structured
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView, view
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
@@ -189,6 +190,28 @@ class ReviewService:
             return self._reviews[review_id]
         except KeyError:
             raise SourceError(f"no review {review_id}", "review.missing") from None
+
+    def finding_of(self, review_id: str, finding_id: str) -> tuple[FileReview, Finding]:
+        for file in self.get(review_id).files:
+            for finding in file.findings:
+                if finding.id == finding_id:
+                    return file, finding
+        raise SourceError(f"no finding {finding_id}", "review.finding_missing")
+
+    async def draft_issue(self, review_id: str, finding_id: str, home: str = "") -> issue_draft.Draft:
+        """A GitHub issue drafted from one finding (agent/issue_draft.py). Nothing is created here."""
+        file, finding = self.finding_of(review_id, finding_id)
+        base_url = self._base_url()
+        if base_url is None:
+            raise SourceError("the model is not ready yet", "model.not_ready")
+        request = issue_draft.finding_request(
+            file.path, finding.severity, finding.line, finding.title, finding.explanation, finding.old_code, finding.new_code
+        )  # fmt: skip
+        async with self._client_factory() as client:
+            try:
+                return await issue_draft.derive(client, base_url, request, home=home)
+            except (structured.StructuredError, httpx.HTTPError) as exc:
+                raise SourceError(f"the issue could not be drafted: {exc}", "github.draft_failed", detail=exc) from exc
 
     def delete(self, review_id: str) -> None:
         self._deleted.add(review_id)

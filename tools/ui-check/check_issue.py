@@ -27,6 +27,8 @@ from typing import ClassVar
 from webkit_driver import Report, Window, settle, start_core
 
 from meitapo.app.github import GithubService
+from meitapo.review.service import FileReview, Finding, Review
+from meitapo.review.source import Target
 
 DRAFT = {"title": "Cart page", "body": "Show the items in the cart on /cart."}
 URL = "https://github.com/owner/repo/issues/1"
@@ -120,6 +122,36 @@ def main(out: Path) -> int:
         window.click_text(".sheet .footer .btn.primary", "Create issue")
         address = window.until("document.querySelector('.sheet .made .url') && document.querySelector('.sheet .made .url').textContent.trim()")
         report.check("the sheet shows the address of the issue", address == URL, str(address))
+        window.click_text(".sheet .footer .btn.primary", "Close")
+        window.until("!document.querySelector('.sheet')")
+
+        # --- one finding of a review: the same sheet, one issue for that finding ----------------
+        shop = core.home / "shop"
+        finding = Finding(severity="bug", line=3, title="Total ignores discounts", explanation="The sum skips the discount.")
+        review = Review(repo="~/shop", repo_path=str(shop), target=Target(), status="done",
+                        files=[FileReview(path="shop/cart.py", status="modified", additions=1, deletions=1, patch="", findings=[finding])])
+        core.add_review(review)
+        window.open(core)  # the list is read when the page loads
+        row = f'[data-key="review:{review.id}"]'
+        window.until("!!document.querySelector(" + json.dumps(row) + ")")
+        window.ev("document.querySelector(" + json.dumps(row) + ").click()")
+        window.until("!!document.querySelector('.finding .btn')")
+        window.click_text(".finding .btn", "GitHub issue")
+        window.until("document.querySelector('#issue-title') && document.querySelector('#issue-title').value === 'Cart page'")
+        report.check("a review finding's draft asks the model about that finding",
+                     "Code review finding (bug) in shop/cart.py:3: Total ignores discounts" in StubModel.asked[-1], str(StubModel.asked[-1:]))
+        window.snap(shots / "finding-issue-draft.png")
+        window.until("[...document.querySelectorAll('.sheet .hint')].some((p) => p.textContent.includes('GitHub CLI'))")
+        window.click_text(".sheet .footer .btn.primary", "Create issue")
+        try:
+            window.until("!!document.querySelector('.sheet .made .url')")
+        except TimeoutError:
+            shown = window.ev("(document.querySelector('.sheet .err') || {}).textContent || 'no error shown'")
+            disabled = window.ev("document.querySelector('.sheet .footer .btn.primary') && document.querySelector('.sheet .footer .btn.primary').disabled")
+            body = window.ev("(document.querySelector('.sheet .footer') || {}).textContent || ''")
+            report.check("the finding's issue is made in the repository", False, "error=" + str(shown) + " disabled=" + str(disabled) + " gh_calls=" + str(len(gh.issues)) + " body=" + str(body)[:200])
+            raise
+        report.check("the finding's issue is made in the repository, once", len(gh.issues) == 2 and gh.issues[1][0][1:] == ["issue", "create", "--repo=owner/repo", "--title=Cart page", "--body-file=-"], str(gh.issues[1:]))
         argv = gh.issues[0][0][1:] if gh.issues else []
         report.check("gh got the approved title, the repository and the body on stdin",
                      argv == ["issue", "create", "--repo=owner/repo", "--title=Cart page", "--body-file=-"]

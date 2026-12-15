@@ -296,7 +296,7 @@ export interface IssueDraft {
   title: string;
   body: string;
   repo: string; // owner/name, the project's GitHub remote
-  project: string; // the project's id
+  scope: string; // where the approved issue is created: /projects/<id> or /reviews/<id>
 }
 
 /** What the core knows about gh: where it is, its version, and the login (null: not known). */

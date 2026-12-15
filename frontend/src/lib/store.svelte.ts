@@ -11,7 +11,7 @@ export type Overlay =
   | { kind: "palette" }
   | { kind: "task"; text?: string } // a new task, with its text when it repeats an earlier request
   | { kind: "memory"; project: string } // a project's memory and skills
-  | { kind: "issue"; task?: string; feature?: string } // a GitHub issue drafted from a task or a feature, for the user to create
+  | { kind: "issue"; task?: string; feature?: string; review?: string; finding?: string } // a GitHub issue drafted from a task, a feature or one review finding
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -500,9 +500,15 @@ export async function draftIssue(taskId: string): Promise<IssueDraft> {
   return post<IssueDraft>(`/tasks/${taskId}/issue/draft`);
 }
 
-/** Creates the issue the user has read and approved. The core installs gh first when it has none. */
-export async function createIssue(projectId: string, title: string, body: string): Promise<IssueMade> {
-  return post<IssueMade>(`/projects/${projectId}/issues`, { title, body });
+/** Creates the issue the user has read and approved, where the draft says (`scope`: a project's or a review's).
+    The core installs gh first when it has none. */
+export async function createIssue(scope: string, title: string, body: string): Promise<IssueMade> {
+  return post<IssueMade>(`${scope}/issues`, { title, body });
+}
+
+/** The model drafts an issue from one code review finding. Nothing is created here. */
+export async function draftFindingIssue(reviewId: string, findingId: string): Promise<IssueDraft> {
+  return post<IssueDraft>(`/reviews/${reviewId}/findings/${findingId}/issue/draft`);
 }
 
 /** A big request split into features the model proposes. None starts by itself: the user starts each. */

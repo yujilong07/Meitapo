@@ -4,14 +4,22 @@
 <script lang="ts">
   import { ApiError } from "../../lib/api";
   import { refusalText, t, tf } from "../../lib/i18n";
-  import { createIssue, draftFeatureIssue, draftIssue, githubStatus, notify } from "../../lib/store.svelte";
+  import { createIssue, draftFeatureIssue, draftFindingIssue, draftIssue, githubStatus, notify } from "../../lib/store.svelte";
   import type { GithubStatus, IssueDraft, IssueMade } from "../../lib/types";
   import Sheet from "../ui/Sheet.svelte";
 
-  // The draft comes from a task or from a feature (its title and description).
-  let { task, feature, onclose }: { task?: string; feature?: string; onclose: () => void } = $props();
+  // The draft comes from a task, from a feature (its title and description), or from one review finding.
+  let {
+    task,
+    feature,
+    review,
+    finding,
+    onclose,
+  }: { task?: string; feature?: string; review?: string; finding?: string; onclose: () => void } = $props();
 
-  const source = $derived(task ? `task:${task}` : `feature:${feature ?? ""}`);
+  const source = $derived(
+    task ? `task:${task}` : feature ? `feature:${feature}` : `finding:${review ?? ""}:${finding ?? ""}`,
+  );
 
   let draft = $state<IssueDraft | null>(null); // as the model wrote it; the repository comes with it
   let title = $state("");
@@ -41,7 +49,7 @@
         if (id === source) status = found;
       })
       .catch(failed);
-    (task ? draftIssue(task) : draftFeatureIssue(feature ?? ""))
+    (task ? draftIssue(task) : feature ? draftFeatureIssue(feature) : draftFindingIssue(review ?? "", finding ?? ""))
       .then((found) => {
         if (id !== source) return;
         draft = found;
@@ -69,7 +77,7 @@
     busy = true;
     error = "";
     try {
-      made = await createIssue(draft.project, title, body);
+      made = await createIssue(draft.scope, title, body);
     } catch (e) {
       failed(e);
     } finally {
