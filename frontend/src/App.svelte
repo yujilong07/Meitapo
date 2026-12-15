@@ -23,10 +23,16 @@
 
   let pickingModel = $state(false);
 
-  // The work pane keeps at least this much; the task list gives way to it in a narrow window.
+  // The work pane keeps at least this much. In a narrow window the sidebar and then the task list
+  // give way to it; below the sum of all the minimums the page scrolls sideways instead of squeezing
+  // the work pane (a window can be narrower than its minimum size where the system does not keep it).
   const WORK_MIN = 360;
+  const MIN_WIDTH = PANES.sidebar.min + PANES.list.min + WORK_MIN;
   let viewport = $state(innerWidth);
-  const listMax = $derived(Math.max(PANES.list.min, Math.min(PANES.list.max, viewport - look.sidebar_width - WORK_MIN)));
+  const sidebarWidth = $derived(
+    Math.max(PANES.sidebar.min, Math.min(look.sidebar_width, viewport - PANES.list.min - WORK_MIN)),
+  );
+  const listMax = $derived(Math.max(PANES.list.min, Math.min(PANES.list.max, viewport - sidebarWidth - WORK_MIN)));
   const listWidth = $derived(Math.min(look.list_width, listMax));
   const close = () => (app.overlay = null);
   const changeModel = () => {
@@ -93,14 +99,14 @@
     <p>{t("status.connecting")}</p>
   </div>
 {:else}
-  <div class="app" style:--sidebar-w="{look.sidebar_width}px" style:--list-w="{listWidth}px">
+  <div class="app" style:--sidebar-w="{sidebarWidth}px" style:--list-w="{listWidth}px" style:min-width="{MIN_WIDTH}px">
     <Sidebar onChangeModel={changeModel} />
     <TaskList />
     <WorkPane />
     <Splitter
-      value={look.sidebar_width}
+      value={sidebarWidth}
       min={PANES.sidebar.min}
-      max={PANES.sidebar.max}
+      max={Math.max(PANES.sidebar.min, Math.min(PANES.sidebar.max, viewport - listWidth - WORK_MIN))}
       fallback={PANES.sidebar.fallback}
       at="var(--sidebar-w)"
       label={t("split.sidebar")}

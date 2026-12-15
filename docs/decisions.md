@@ -2005,3 +2005,21 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - CHECKED: [test_project_files.py](tests/test_project_files.py) (the route with a recorder, the refusal code
   when there is no opener, 404 for a missing project); WebKitGTK: "Open folder" from the task menu reached the
   core's opener with the project folder. Not checked: a real file manager opening on the owner's desktop.
+
+## 88. The work pane keeps its width in a narrow window; below the sum of the minimums the page scrolls (2026-12-15)
+
+- Problem: in the owner's window the work pane is squeezed to a sliver where only its ⋯ button shows. The
+  pane widths (decision 82) protected the work pane only from 860 px up: the task list gave way, but the
+  sidebar never did, and below about 800 px the work pane got what was left (0 to about 100 px). The window's
+  minimum size (860 × 580, [desktop.py](src/meitapo/app/desktop.py)) is a request to the window system; where it
+  does not hold, the layout has to stand by itself.
+- Fix: [App.svelte](frontend/src/App.svelte) shows the sidebar narrower first (down to 180 px), then the task
+  list (down to 260 px), so the work pane keeps 360 px. The saved widths are not changed; only the shown ones
+  are. Below 800 px, the sum of the minimums, the grid keeps its minimums and the page scrolls sideways.
+- Rejected: hiding the sidebar below a width (a new mode the owner did not ask for, and a choice for the owner);
+  a smaller work pane minimum (the header and the composer then wrap a word per line).
+- NOT MEASURED: a real window narrower than 860 px on the owner's system (the owner's window size is not known).
+- CHECKED: WebKitGTK, the work pane's width at 1180 × 760 (608 px), 860 × 580 with the default widths (360 px)
+  and with the largest saved widths (360 px, the sidebar gives way to 240 px), 600 × 580 and 520 × 580 (360 px,
+  the page scrolls); the sidebar edge dragged +40 px at 1180 (236 → 276 px) and stopped at the minimum width
+  where the work pane keeps 360 px; the 20-check click-through still passes.
