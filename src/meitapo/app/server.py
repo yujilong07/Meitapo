@@ -35,6 +35,7 @@ from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
 from meitapo.review.service import ReviewService
 from meitapo.review.source import Mode, SourceError, Target
+from meitapo.app import project_files
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.market import ModelMarket
@@ -72,6 +73,8 @@ class AppContext:
     market: ModelMarket | None = None  # the model store
     # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
     notify: Callable[[str, str, str, Kind, bool], bool] | None = None
+    # Shows a project's folder in the file manager (app/folders.py); None where there is no desktop (tests).
+    open_folder: Callable[[Path], None] | None = None
 
 
 class SendRequest(BaseModel):
@@ -217,6 +220,10 @@ class ProjectPatch(BaseModel):
     name: str
 
 
+class MemoryRequest(BaseModel):
+    text: str  # the whole project memory, as the user saved it
+
+
 class FeatureRequest(BaseModel):
     title: str
     details: str = ""
@@ -238,6 +245,15 @@ class StartRequest(BaseModel):
 
 def new_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def _memory_view(memory: project_files.Memory) -> dict:
+    return {"path": memory.shown, "text": memory.text, "exists": memory.exists}
+
+
+def _project_refusal(exc: ProjectError) -> HTTPException:
+    """A project's refusal as an HTTP error: a missing project is 404, anything else 409."""
+    return _refuse(404 if exc.code == "project.missing" else 409, str(exc), exc.code, **exc.params)
 
 
 def _refuse(status: int, message: str, code: str, **params: object) -> HTTPException:
@@ -650,6 +666,13 @@ def create_app(ctx: AppContext) -> FastAPI:
             raise HTTPException(404, str(exc)) from exc
         return {"ok": True}
 
+    @app.post("/api/tasks/{task_id}/next")
+    async def run_next_task(task_id: str) -> dict:
+        try:
+            return ctx.chats.run_next(task_id).view()
+        except ChatError as exc:
+            raise HTTPException(404 if exc.code == "task.missing" else 409, str(exc)) from exc
+
     @app.post("/api/tasks/{task_id}/resume")
     async def resume_task(task_id: str) -> dict:
         try:
@@ -686,6 +709,44 @@ def create_app(ctx: AppContext) -> FastAPI:
             ctx.chats.delete_project(project_id)
         except ProjectError as exc:
             raise HTTPException(404, str(exc)) from exc
+        return {"ok": True}
+
+    @app.get("/api/projects/{project_id}/memory")
+    async def get_project_memory(project_id: str) -> dict:
+        try:
+            return _memory_view(ctx.chats.project_memory(project_id))
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+
+    @app.put("/api/projects/{project_id}/memory")
+    async def save_project_memory(project_id: str, req: MemoryRequest) -> dict:
+        try:
+            return _memory_view(ctx.chats.save_project_memory(project_id, req.text))
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+
+    @app.get("/api/projects/{project_id}/skills")
+    async def get_project_skills(project_id: str) -> dict:
+        try:
+            found = ctx.chats.project_skills(project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        return {"skills": [{"name": s.name, "shown": s.shown, "description": s.description} for s in found]}
+
+    @app.post("/api/projects/{project_id}/open")
+    async def open_project_folder(project_id: str) -> dict:
+        """Shows the project's folder in the file manager: a read of the project store and one
+        process started, so it runs on the event loop with the other project routes."""
+        try:
+            folder = ctx.chats.project_folder(project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        if ctx.open_folder is None:
+            raise _refuse(404, "no file manager to open the folder with", "folder.no_viewer")
+        try:
+            ctx.open_folder(folder)
+        except Refusal as exc:
+            raise _refuse(409, str(exc), exc.code, **exc.params) from exc
         return {"ok": True}
 
     @app.post("/api/projects/{project_id}/chats")

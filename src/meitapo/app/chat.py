@@ -65,6 +65,7 @@ from meitapo.agent.tools import (
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
 from meitapo.app.reviewer import Helper, ReviewerError
+from meitapo.app import project_files
 from meitapo.app import projects as _projects
 from meitapo.app import titles as _titles
 from meitapo.app.projects import ProjectError, ProjectStore
@@ -1038,6 +1039,7 @@ class ChatService:
     def _requeue(self, task: Task, why: str) -> None:
         task.stage, task.outcome, task.finished, task.step, task.waiting_in = "queued", "", None, None, None
         task.checked = task.reviewed = False  # this run has checked and reviewed nothing yet
+        task.first_at = None  # back in the order it was sent; "next" is the user's to ask again
         if task.message_id:
             task.resumes += 1
             self._resumed[task.id] = why
@@ -1054,6 +1056,22 @@ class ChatService:
             if running and not running.done():
                 self._forget_sleep(task.chat_id)
                 running.cancel()
+
+    def run_next(self, task_id: str) -> Task:
+        """Put a waiting task first: it starts when the running task ends. A request that an
+        earlier request of its own chat is still waiting for cannot overtake it: the chat's
+        messages would be answered out of order."""
+        task = self.tasks.get(task_id)
+        if task is None:
+            raise ChatError(f"no task {task_id}", "task.missing")
+        if task.stage != "queued":
+            raise ChatError("only a waiting task can run next", "task.not_queued")
+        if any(t.stage == "queued" and t.chat_id == task.chat_id and t.number < task.number for t in self.tasks.tasks):
+            raise ChatError("an earlier request of this chat waits first", "task.chat_order")
+        task.first_at = _now()
+        self.tasks.save()
+        self._publish_tasks()
+        return task
 
     # -- the queue --------------------------------------------------------------
 
@@ -1238,6 +1256,30 @@ class ChatService:
         for chat in [c for c in self._chats.values() if c.project == project_id]:
             self.delete(chat.id)
         self._publish_projects()
+
+    def _project_policy(self, project_id: str) -> tuple[Path, Policy]:
+        """The project's folder and the policy its files are read and written with."""
+        project = self.projects.get(project_id)  # ProjectError when it is gone
+        if self._policy is None:
+            raise ProjectError("the project's folder is not reachable", "project.unreachable")
+        return Path(project.path), self._policy()
+
+    def project_folder(self, project_id: str) -> Path:
+        folder, policy = self._project_policy(project_id)
+        return project_files.root_of(folder, policy)
+
+    def project_memory(self, project_id: str) -> project_files.Memory:
+        folder, policy = self._project_policy(project_id)
+        return project_files.read_memory(folder, policy)
+
+    def save_project_memory(self, project_id: str, text: str) -> project_files.Memory:
+        """The user's own edit of the project's memory: it is their approval, so no diff."""
+        folder, policy = self._project_policy(project_id)
+        return project_files.write_memory(folder, policy, text)
+
+    def project_skills(self, project_id: str) -> builtins.list[skills.Skill]:
+        folder, policy = self._project_policy(project_id)
+        return project_files.list_skills(folder, policy)
 
     def new_feature(self, project_id: str, title: str, details: str = "") -> _projects.Feature:
         """A feature and its chat, named after it. Nothing runs until it is started."""

@@ -78,6 +78,7 @@ class Task(BaseModel):
     steps: int = 0  # tool calls made so far
     plan_done: int = 0  # steps of the model's plan marked done (agent/plan.py); 0 of 0: no plan
     plan_total: int = 0
+    first_at: float | None = None  # when the user put it "next" in the queue; None: in the order it was sent
     resumes: int = 0  # times it went on after a stop or after Meitapo closed
     auto_resumes: int = 0  # of those, by itself when Meitapo opened again (ChatService._restore)
     outcome: Outcome = ""
@@ -144,7 +145,10 @@ class TaskStore:
         return next((t for t in self.tasks if t.id == task_id), None)
 
     def queued(self) -> list[Task]:
-        return [t for t in self.tasks if t.stage == "queued"]
+        """The waiting tasks in the order they run: those the user put next first (in the order
+        they were put), then the rest in the order they were sent."""
+        waiting = [t for t in self.tasks if t.stage == "queued"]
+        return sorted(waiting, key=lambda t: (t.first_at is None, t.first_at or 0.0, t.number))
 
     def of_chat(self, chat_id: str) -> list[Task]:
         return [t for t in self.tasks if t.chat_id == chat_id]

@@ -1440,3 +1440,10 @@ def test_the_hardware_shown_has_each_gpus_own_memory():
     assert len(laptop.gpus) == len(laptop.gpu_vram_bytes) == 1 and laptop.gpu_vram_bytes[0] > 7 * 1024**3
     mac = _summary(load_profile("macbook_m3_max_64gb"))
     assert mac.gpus and all(v is None for v in mac.gpu_vram_bytes)  # unified memory: the RAM itself
+
+
+def test_a_task_that_is_not_there_cannot_be_put_next(tmp_path: Path):
+    app, _ = _app(tmp_path)
+    with TestClient(app, base_url=ORIGIN) as client:
+        answer = client.post("/api/tasks/nope/next", headers={TOKEN_HEADER: "secret"})
+    assert (answer.status_code, answer.json()["code"]) == (404, "task.missing")

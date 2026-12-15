@@ -927,3 +927,59 @@ def test_a_reply_that_is_not_a_name_and_the_users_own_name_are_kept(tmp_path: Pa
     assert run('{"name": "x"}') == ("Порахуй рядки в усіх файлах проєкту", "request")
     assert run("Підрахунок рядків", rename="Мої рядки") == ("Мої рядки", "user")
     assert run("Підрахунок рядків") == ("Підрахунок рядків", "model")
+
+
+def test_run_next_starts_a_waiting_request_before_the_others(tmp_path: Path):
+    sent: list[str] = []
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(_asked(json.loads(request.content)["messages"][-1]["content"]))
+            if len(sent) == 1:
+                return httpx.Response(200, content=_held(gate, "A"))
+            return httpx.Response(200, content=sse({"content": "ok"}))
+
+        service = _service(tmp_path, handler)
+        a, b, c = service.create(), service.create(), service.create()
+        service.send(a.id, "a")
+        waiting = service.send(b.id, "b")
+        last = service.send(c.id, "c")
+        await asyncio.sleep(0.05)
+        service.run_next(last.id)
+        service.stop(a.id)
+        await asyncio.wait_for(service.wait(b.id), 5)
+        return waiting
+
+    waiting = asyncio.run(scenario())
+    assert sent == ["a", "c", "b"]
+    assert waiting.stage == "done" and waiting.first_at is None  # it went after the one put next
+
+
+def test_run_next_refuses_a_task_that_is_not_waiting_or_would_overtake_its_chat(tmp_path: Path):
+    async def scenario():
+        gate = asyncio.Event()  # the first request runs and holds the model; the rest wait
+        service = _service(tmp_path, lambda request: httpx.Response(200, content=_held(gate, "A")))
+        a, b, other = service.create(), service.create(), service.create()
+        service.send(a.id, "a")
+        first = service.send(b.id, "first")
+        second = service.send(b.id, "second")
+        later = service.send(other.id, "other")
+        with pytest.raises(ChatError) as overtake:
+            service.run_next(second.id)  # its chat's earlier request still waits
+        assert overtake.value.code == "task.chat_order"
+        with pytest.raises(ChatError) as missing:
+            service.run_next("no-such-task")
+        assert missing.value.code == "task.missing"
+        service.run_next(later.id)  # another chat: it may go first
+        order = [t.id for t in service.tasks.queued()]
+        with pytest.raises(ChatError) as running:
+            service.run_next(service.tasks.tasks[0].id)  # the one that runs
+        assert running.value.code == "task.not_queued"
+        gate.set()
+        service.stop(a.id)
+        return order, [first.id, second.id, later.id]
+
+    order, expected = asyncio.run(scenario())
+    assert order == [expected[2], expected[0], expected[1]]

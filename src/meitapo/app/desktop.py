@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal
 
 import uvicorn
 
+from meitapo.app.folders import open_in_file_manager
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Notifier, dbus_listen
 from meitapo.app.chat import ChatService
@@ -105,7 +106,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
-            mcp=hub, market=ModelMarket(runtime, bus), notify=notifier,
+            mcp=hub, market=ModelMarket(runtime, bus), notify=notifier, open_folder=open_in_file_manager,
         )  # fmt: skip
     )
 
