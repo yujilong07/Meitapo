@@ -2031,10 +2031,29 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   model never reaches) and send it with each request, one more thing to protect.
 - Decision: GitHub actions run through `gh`, which keeps the login itself. Meitapo runs `gh` only for an
   action the user approved (its draft shown first), passes the arguments without a shell, and never reads
-  gh's own login file (a secret place). When `gh` is missing, Meitapo offers to install it and never installs
-  or downloads it on its own: that is an outward action too, shown and approved first.
+  gh's own login file (a secret place). When `gh` is missing, Meitapo installs it itself, into its own folder,
+  the way it installs the llama.cpp engine: the official release, checked against its checksum, no root needed.
+  It then shows the user what it did (the version, the source, the path). This is the owner's instruction for
+  `gh` only (2026-12-15); every other download still needs the user's approval, as CLAUDE.md says.
+  The owner chose this over an offer to install: "можеш і сам встановлювати замість юзера, просто показуй це йому".
 - Jira is decided later. It has no standard CLI, so it will need an API token kept the way `search_key` is.
 - Rejected: a GitHub token in `settings.json` (a secret in Meitapo's data, sent with every request).
-- Not done: how the install is offered (the system package manager's command shown for the user to run, or a
-  release download with its checksum checked); decided when the GitHub step is built.
+- Not done: the install itself, built with the GitHub step. A system package manager (`dnf`) needs the
+  user's root password, which Meitapo does not ask for, so it is not used.
 - CHECKED: nothing yet; the decision binds the GitHub step, which is not built.
+
+## 90. UI checks are developer tools in tools/ui-check, outside the test suite (2026-12-15)
+
+- Problem: the interface was checked by hand each time, and the layout bugs (a squeezed work pane, a blocked
+  font, a scroll that jumped) were found by the owner's screenshots. Unit tests and svelte-check do not see
+  them: they need the page in the engine the app uses.
+- Fix: [tools/ui-check](tools/ui-check/README.md): scripts that open the built interface in WebKitGTK, offscreen
+  and private, against the real core, click through it and check what it shows. `check_panes.py` measures the
+  panes at four window sizes and drags the sidebar edge; `check_projects.py` clicks through the task menus, the
+  run-next queue and the project memory sheet. They are for developers and the owner, not part of the app.
+- Not part of pytest: they need a display, GTK 3 and WebKit2 4.1. The desktop window itself is not tested here.
+- Not a preview or a browser for the user: that is roadmap item 9, not built.
+- Rejected: running them inside pytest (no display in the test runs; a slow step for every change).
+- CHECKED: `check_projects.py` 19 of 19 and `check_panes.py` 13 of 13 on the current code; the pane script
+  fails 9 of 13 on the layout before decision 88 (the work pane at 104 px at 600 px wide, 280 px at 860 px with
+  the largest widths), so it does catch that layout.

@@ -143,16 +143,15 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    of the replacement; files side by side with each change approved by hunk; scheduled
    tasks.
 
-10. Attachments and teaching a model from the user's own material (planned, after 8 and 9).
-   The model is trained up to a date; it may not know a practice the user works by, or it
-   refuses something the user needs. So the user can attach files (text and PDF first, then
-   photos and video) to a chat or a project, and can fine-tune any installed model on them,
-   so it learns from the material: say, the best practices in a FastAPI book. Plan: the
-   attachment goes through the same rules as a file the model reads (the user picks it, the
-   model never reads secrets or Meitapo's data); training runs on this machine within what
-   the planner says it fits; each result is a separate model the user can switch to and back
-   from, the base model stays as it was; every result is measured against the base model
-   with the eval scenarios before the user is told it learned something. Training is for
-   knowledge and working habits; it must not remove the base model's refusals of harmful
-   requests, and the eval checks that. The user is responsible for the rights to the material
-   they add.
+10. Attachments and teaching a model from the user's own material (planned, after 8 and 9). The
+   model is trained up to a date and may not know a practice the user works by. So the user can
+   attach files (text and PDF first, then photos and video) to a chat or a project, and can
+   fine-tune any installed model on them, so it learns from the material: say, the best
+   practices in a FastAPI book. Plan: the attachment goes through the same rules as a file the
+   model reads (the user picks it, the model never reads secrets or Meitapo's data); training
+   runs on this machine within what the planner says it fits; each result is a separate model
+   the user can switch to and back from, the base model stays as it was; every result is
+   measured against the base model with the eval scenarios before the user is told it learned
+   something. Training is for knowledge and working habits; it must not remove the base model's
+   refusals of harmful requests, and the eval checks that. The user is responsible for the
+   rights to the material they add.
