@@ -24,6 +24,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     then overwrites the file it named, unread      refused: only the file written counts as seen
     (the app) a change's record is gone after      the file the call named counts as changed:
     the write                                      the project is still checked
+    plans a text file as a program (`python3       a text file is no program: nothing is run,
+    hello.txt`); the check fails and the model     the file stays as the user asked
+    rewrites it as code (the app, Qwen3 1.7B)
     writes line breaks as \\n (outside strings)    read as line breaks where the file then parses; said
     searches a folder for a path naming that       the pattern also matches the end of the whole
     folder ("src/app.py" in src/)                  path: the file is found
@@ -477,6 +480,22 @@ def test_writes_a_tool_call_as_text_in_its_last_words(home: Path, tmp_path: Path
     leaked = '<tool_call>\n{"name": "answer", "arguments": {"text": "Помилка в stats.py."}}\n</tool_call>'
     chat, _ = run_task(home, tmp_path, "що в проекті?", [sse(call("answer", {})), words(leaked)])
     assert chat.messages[-1].content == "Помилка в stats.py."
+
+
+def test_plans_a_text_file_as_a_program_and_rewrites_it_as_code(home: Path, tmp_path: Path):
+    """Seen in the app (Qwen3 1.7B, "створи файл hello.txt з одним рядком: привіт"): the plan
+    named the program `python3 hello.txt`; the check failed on the text, the model was sent
+    to debug it, and it rewrote the file as Python. A text file is no program: nothing is
+    run, and the file stays as the user asked."""
+    plan = {"folder": "~/project", "files": [{"path": "hello.txt", "purpose": "one line: привіт"}],
+            "start": "python3 hello.txt", "kind": "program"}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "Створи файл hello.txt з одним рядком: привіт",
+        steps=[words("Готово.")], guided=[json.dumps(plan), "привіт\n"],
+    )  # fmt: skip
+    assert [c.name for m in chat.messages for c in m.tool_calls] == ["write_file"]  # no check, no fix
+    assert kinds(chat, "handoff") == [] and kinds(chat, "diagnosis") == []
+    assert (home / "project" / "hello.txt").read_text() == "привіт\n"
 
 
 def test_builds_a_project_nobody_described(home: Path, tmp_path: Path):

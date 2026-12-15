@@ -953,6 +953,10 @@ def test_the_start_command_comes_from_the_plan_or_the_toolchain():
     assert program_kind(page, web) == "server"
     api = Plan(folder="~/api", files=[PlannedFile("app.py", "api")], start="uvicorn app:app", kind="server")
     assert start_command(api, detect(["app.py"])) == "uvicorn app:app"
+    notes = Plan(folder="~/notes", files=[PlannedFile("hello.txt", "one line")], start="python3 hello.txt", kind="program")
+    assert start_command(notes, None) == ""  # a text file is no program: nothing to run
+    mixed = Plan(folder="~/p", files=[PlannedFile("hello.txt", "x"), PlannedFile("app.py", "y")], start="python3 app.py", kind="program")
+    assert start_command(mixed, None) == "python3 app.py"  # a program that writes a text file too
 
 
 SITE = """

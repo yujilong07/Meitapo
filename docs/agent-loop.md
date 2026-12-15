@@ -136,6 +136,8 @@ The same way in every language, never per framework:
   it from the outside (pages, links, forms, OpenAPI). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against
   the user's original files as a fallback.
+- A plan of text documents has nothing to run: a start command that names a `.txt`, `.md`,
+  `.rst`, `.csv` or `.log` file is no start (`guided.start_command`, decision 73).
 - Exact fixes first (a missing package, a wrong import, relative ones too, written back
   relative; a name the project has as a module at any depth is a wrong import, never a
   package to download); then a diagnosis (`think_fix`)

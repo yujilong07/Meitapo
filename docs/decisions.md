@@ -1712,3 +1712,25 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   reasoning lacked. Two more Qwen3 1.7B runs of py-average failed before any review (it
   edited the check, then repeated an edit whose text appears twice: `stuck: repeat`), as
   most of its earlier runs of that scenario did (4 of 12 passed on 2026-12-03).
+
+## 73. A text file is no program: a plan of text documents runs nothing (2026-12-15)
+- Seen in the app with Qwen3 1.7B, for "Створи файл hello.txt з одним рядком: привіт": the
+  plan named the program `python3 hello.txt`; the check failed on the text (a traceback),
+  the diagnosis and the handoff went to the model, and it rewrote the file as
+  `print('привіт')`. The owner saw two write approvals turn a text file into code.
+- Cause: `guided.start_command` took the plan's command without checking what it runs. A
+  document is never a program, whatever the plan calls it.
+- Fix: a command that names a text document (`facts.DOCUMENT_SUFFIXES`: `.txt`, `.md`,
+  `.rst`, `.csv`, `.log`) is not a start. The toolchain's start is used, or none: then the
+  check has nothing to run, as for a library. A plan with a program beside its text file
+  keeps the program's start.
+- Rejected: skipping the check for any plan without code files (a site served by
+  `python3 -m http.server` has only HTML and is a program); asking the model for a better
+  start (the rule is exact and costs no model call).
+- Not covered: the model's own `run_command` on a text file, which is its step and passes
+  the owner's approval like any command.
+- CHECKED: the misbehaviour test `test_plans_a_text_file_as_a_program_and_rewrites_it_as_code`
+  and `test_the_start_command_comes_from_the_plan_or_the_toolchain` (both fail without the
+  rule); the new eval scenario `txt-new-hello` on Qwen3 1.7B through the real app: on the
+  old code the file became `print('привіт')` and the check failed; with the fix it passed
+  in one step. Full suite 896 passed; ruff, mypy clean.

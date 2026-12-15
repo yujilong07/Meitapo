@@ -16,6 +16,8 @@ CODE_SUFFIXES = {
     ".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".rs", ".rb", ".php", ".java",
     ".kt", ".cs", ".swift", ".c", ".h", ".cpp", ".hpp", ".lua", ".dart",
 }  # fmt: skip
+# Text a person reads, never a program: a command that runs one of these is not a start.
+DOCUMENT_SUFFIXES = {".txt", ".md", ".rst", ".csv", ".log"}
 SKIP_DIRS = {".venv", "venv", "env", "node_modules", "target", "__pycache__", "dist", "build"}
 MAX_FILES = 200
 MAX_NAMES = 15  # per file, in the outline

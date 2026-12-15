@@ -31,6 +31,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -38,7 +39,7 @@ from pathlib import Path
 
 import httpx
 
-from meitapo.agent import structured
+from meitapo.agent import facts, structured
 from meitapo.agent.toolchains import Toolchain
 
 MAX_FILES = 8
@@ -554,10 +555,22 @@ _OPENER = re.compile(r"^\s*(xdg-open|open|start|explorer|firefox|chromium|google
 
 def start_command(plan: Plan, chain: Toolchain | None) -> str:
     """How to start the program for a trial: the plan's command, or the toolchain's when
-    the plan has none or it would only open a browser (`open index.html`)."""
-    if plan.start and not _OPENER.search(plan.start):
+    the plan has none, it would only open a browser (`open index.html`), or it runs a text
+    document (`python3 hello.txt`: a plan of text files has no program to start)."""
+    if plan.start and not _OPENER.search(plan.start) and not _runs_a_document(plan.start):
         return plan.start
     return chain.start if chain is not None else ""
+
+
+def _runs_a_document(command: str) -> bool:
+    """Whether a command names a text document among its words. Qwen3 1.7B asked for a text
+    file, planned it as a program run with Python, and the check failed on it; the model was
+    then sent to debug it and rewrote the file as code."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    return any(Path(word).suffix.lower() in facts.DOCUMENT_SUFFIXES for word in words)
 
 
 def program_kind(plan: Plan, chain: Toolchain | None) -> str:
