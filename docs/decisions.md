@@ -1865,3 +1865,72 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   started, the three refusals making nothing, the API refusal while no model runs); ruff and mypy clean;
   the frontend type check (0 errors) and build (no warnings). NOT CHECKED: the new-task sheet in
   WebKitGTK; a split with a real model.
+
+## 80. Every asset the interface loads is a file from 'self' (2026-12-15)
+
+- Problem: a small font was inlined by Vite as a `data:` URI (its default limit is 4 KB), and the
+  content policy (`font-src 'self'`) refused it. In the window the monospace face lacked that subset and
+  fell back to other fonts, silently.
+- Fix: `build.assetsInlineLimit: 0` in [vite.config.ts](frontend/vite.config.ts): every asset is written as
+  a file. The content policy is unchanged.
+- Rejected: `data:` in the policy (it loosens the policy for every asset to save one request); a font
+  list without the subset (the look differs by platform, silently).
+- CHECKED: a WebKitGTK window (private session) loads the page with no content policy violation (a probe
+  at document start records them: none; before the fix: `font-src data`).
+
+## 81. A move up is the user's: the feed stops following, and comes back only at the end (2026-12-15)
+
+- Problem: the feed followed the work while the user was less than 80 px above the end. A wheel notch up
+  (about 60 px) was pulled back down by the next word, so the user could not read a chat while the model wrote.
+- Fix: following is a state with a rule, in [Feed.svelte](frontend/src/components/talk/Feed.svelte). A wheel
+  up or a touch moving the text down stops following at once, before the next word lands. A scroll
+  that moves up and ends more than 48 px from the end stops it too. A move down into the last 48 px, or the
+  pill "Донизу" (jump to latest, shown while not following), brings it back. The browser's own clamp
+  (the text re-wrapped after a pane was dragged) is no move away from the end, and a view that follows
+  stays at the end when its width changes.
+- Rejected: a larger threshold (it stops the view for anyone who scrolled a little, and keeps pulling
+  a reader near the end); following by "scrolled to the very end" only (the text grows while the user
+  scrolls, so the very end is never reached).
+- Not done: the scrollbar being dragged up by less than 48 px, within 48 px of the end, does not stop
+  following (a wheel and a touch do). Keys in the feed are not handled (the feed takes no focus).
+- CHECKED (WebKitGTK, private session, stub core streaming 260 deltas): 60 px and 300 px moves up during
+  streaming stay where they were (before: 60 px snapped back to the end); the pill shows; a click on it goes to
+  the end and the view follows again; a move down to the end resumes following; a pane drag does not
+  stop following.
+
+## 82. The widths of the sidebar and the task list are part of the look, dragged at the edges (2026-12-15)
+
+- Problem: the three columns had fixed widths (236, 336 px), and the owner could not make the sidebar or
+  the task list narrower or wider.
+- Fix: each edge between the panes is a separator ([Splitter.svelte](frontend/src/components/ui/Splitter.svelte)):
+  dragged with the pointer, moved with the arrow keys (Shift for a larger step), Home and End for the
+  smallest and largest, a double click for the usual width. The widths are `sidebar_width` (180-320) and
+  `list_width` (260-560) in [settings.py](src/meitapo/settings.py) `Appearance`, kept by the core like the rest
+  of the look and served with the page. The task list's largest width leaves the work pane 360 px.
+- Why the core and not the window: `localStorage` does not survive a launch in private mode (a new port
+  each time), so the widths follow the look's own route.
+- Rejected: reordering or detaching the panes (a larger change, not asked: the owner asked that they can
+  be resized); collapsing a pane (one more state to keep; the arrow keys and Home already reach the
+  smallest width).
+- Not done: moving a pane to another side.
+- NOT MEASURED: a real mouse drag. The checks dispatch pointer events in WebKitGTK (pointer capture is
+  shimmed there, since a synthetic pointer has no capture).
+- CHECKED: [test_app.py](tests/test_app.py) `test_the_pane_widths_are_kept_by_the_core_within_their_range`
+  (kept, refused out of range, a saved out-of-range value falls back alone); WebKitGTK: drag +40 px, drag
+  -60 px, Shift+Right +32 px, double click back to 236 px, and the widths after a reload.
+
+## 83. The sidebar shows what the work depends on, and the list header counts its tasks (2026-12-15)
+
+- Problem: the sidebar had a large empty part below the projects, and nothing in it said how the model
+  was doing for the open chat.
+- Fix: [Gauges.svelte](frontend/src/components/shell/Gauges.svelte) above the model card: the context the open
+  chat uses (from its last answer, as "1.4K of 16K", the bar turns orange near full), the model's memory of
+  the computer's RAM, and the mode and share of the machine the user chose. Every figure is one the core
+  already sends; no speed is shown here (the model card keeps it, with "measured" or "estimated" from the core).
+  The task list's header counts its tasks by group (waiting, running, queued, not started, done), in the
+  groups there are.
+- Rejected: a live RAM reading (the core does not send free memory; adding it needs a measure in the
+  runtime, a separate change); a speed here (it would repeat the model card).
+- Not done: free RAM and swap as the owner's reference shows them; per-account usage meters.
+- CHECKED: WebKitGTK window: the card and the counts render with the stub data, the values do not cut in a
+  236 px sidebar (the name above the value); the board view in the narrowest list (260 px) stays readable.

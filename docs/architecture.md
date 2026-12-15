@@ -68,7 +68,8 @@ reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.j
 `calibration.json` (measured speeds, tuned engine flags), `models/`, `engines/`,
 `logs/`, `eval/<model>-<quant>/<round>/` (results.jsonl and transcripts).
 The model can never reach this folder (see `agent/workspace.py`).
-How the interface looks (theme, accent, density, size, language) is in `settings.json`
+How the interface looks (theme, accent, density, size, language, the widths of the sidebar and
+the task list) is in `settings.json`
 too: the window runs in private mode on a new port each launch and keeps nothing itself.
 The page is served with it in a `<meta>` tag (`server.py`), applied before the first paint
 (`frontend/src/lib/appearance.svelte.ts`).
