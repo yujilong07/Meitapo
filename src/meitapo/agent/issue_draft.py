@@ -1,0 +1,68 @@
+"""A GitHub issue drafted from a task's request: a title and a Markdown body, written by the
+model from the request only. The user sees the draft and edits it; nothing is created until
+the user approves it (app/github.py). Like agent/split.py, the model answers a form the app
+reads itself, and a home folder in the text is written as `~`, so the issue does not carry
+the user's home path to GitHub.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+import httpx
+
+from meitapo.agent import structured
+from meitapo.github.cli import BODY_LENGTH, TITLE_LENGTH
+
+ANSWER_TOKENS = 1500
+
+SCHEMA = {
+    "type": "object",
+    "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
+    "required": ["title", "body"],
+}
+
+SYSTEM = (
+    "You write a GitHub issue for a software project from a request for work: a short title, and a "
+    "body in Markdown that says what the work must do and how to tell it is done. Use the request's "
+    "facts only; do not add steps, names or details the request does not give. Write in English."
+)
+
+
+@dataclass(frozen=True)
+class Draft:
+    title: str
+    body: str
+
+
+def parse(text: str, home: str = "") -> Draft:
+    """The model's form as an issue. Raises structured.StructuredError when it holds no title."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise structured.StructuredError("the draft was not valid JSON") from None
+    if not isinstance(data, dict):
+        raise structured.StructuredError("the draft was not a form with a title and a body")
+    title = scrub(" ".join(str(data.get("title") or "").split()), home)[:TITLE_LENGTH]
+    body = scrub(str(data.get("body") or "").strip(), home)[:BODY_LENGTH]
+    if not title:
+        raise structured.StructuredError("the draft has no title")
+    return Draft(title, body)
+
+
+def scrub(text: str, home: str) -> str:
+    """The text with the user's home folder written as `~`. Nothing when `home` is empty or the root."""
+    if len(home) <= 1:
+        return text
+    return text.replace(home, "~")
+
+
+async def derive(client: httpx.AsyncClient, base_url: str, request: str, home: str = "") -> Draft:
+    """One short request to the model. Raises structured.StructuredError when no usable form came back."""
+    text = await structured.ask_json(
+        client, base_url,
+        [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"Request:\n{request}"}],
+        ANSWER_TOKENS, SCHEMA, temperature=0.1,
+    )  # fmt: skip
+    return parse(text, home)

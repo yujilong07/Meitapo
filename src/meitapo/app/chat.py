@@ -45,6 +45,7 @@ from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, mcp, permissions
+from meitapo.agent import issue_draft
 from meitapo.agent import split as feature_split
 from meitapo.agent import hooks as userhooks
 from meitapo.agent import contract as taskcontract
@@ -1311,6 +1312,26 @@ class ChatService:
             except (structured.StructuredError, httpx.HTTPError) as exc:
                 raise _projects.ProjectError(f"the request could not be split: {exc}") from exc
         return tuple(self.new_feature(project_id, draft.title, draft.details) for draft in drafts)
+
+    async def draft_issue(self, task_id: str) -> tuple[str, issue_draft.Draft]:
+        """A GitHub issue drafted from a task of a project (agent/issue_draft.py), with the
+        project's id. Nothing is created here: the user edits the draft and approves it
+        (app/github.py). Refuses a task outside a project and a model that is not running."""
+        task = self.tasks.get(task_id)
+        if task is None:
+            raise ChatError(f"no task {task_id}", "task.missing")
+        project = self._project_of(self.get(task.chat_id))
+        if project is None:
+            raise ChatError("the task is not in a project: only a project's task becomes an issue", "github.no_project")
+        base_url = self._base_url()
+        if base_url is None:
+            raise ChatError("the model is not ready yet", "model.not_ready")
+        async with self._client_factory() as client:
+            try:
+                draft = await issue_draft.derive(client, base_url, task.request, home=str(Path.home()))
+            except (structured.StructuredError, httpx.HTTPError) as exc:
+                raise ChatError(f"the issue could not be drafted: {exc}", "github.draft_failed", detail=exc) from exc
+        return project[0].id, draft
 
     def update_feature(
         self, feature_id: str, title: str | None = None, details: str | None = None, done: bool | None = None

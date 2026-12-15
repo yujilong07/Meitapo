@@ -38,6 +38,7 @@ from meitapo.review.source import Mode, SourceError, Target
 from meitapo.app import project_files
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
+from meitapo.app.github import GithubService
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Kind
 from meitapo.app.projects import ProjectError
@@ -71,6 +72,7 @@ class AppContext:
     pick_model: Callable[[], str | None] | None = None  # its dialog for a .gguf file, the same way
     mcp: McpHub | None = None  # the MCP servers the user added, running
     market: ModelMarket | None = None  # the model store
+    github: GithubService | None = None  # GitHub issues through the gh program (app/github.py)
     # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
     notify: Callable[[str, str, str, Kind, bool], bool] | None = None
     # Shows a project's folder in the file manager (app/folders.py); None where there is no desktop (tests).
@@ -102,6 +104,15 @@ _MARKET_STATUS = {
     "market.in_use": 409, "market.ollama": 409, "market.preparing": 409, "market.not_installed": 404, "market.no_download": 404, "market.not_ready": 409,
     "market.import_missing": 404, "market.import_parts": 404, "market.other_app": 409,
 }  # fmt: skip
+
+
+class IssueRequest(BaseModel):
+    title: str
+    body: str
+
+
+# The GitHub service's refusals that are not the user's input: a download or a gh failure is 502.
+_GITHUB_STATUS = {"github.download_failed": 502, "github.failed": 502}
 
 
 class ChooseRequest(BaseModel):
@@ -795,6 +806,44 @@ def create_app(ctx: AppContext) -> FastAPI:
             return ctx.chats.start_feature(feature_id, thinking=thinking).view()
         except (ProjectError, ChatError) as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    # -- GitHub issues (app/github.py): a draft the user edits, then created on approval --
+
+    def _github() -> GithubService:
+        if ctx.github is None:
+            raise _refuse(404, "no GitHub service", "github.not_ready")
+        return ctx.github
+
+    def _github_call(action: Callable[[], T]) -> T:
+        try:
+            return action()
+        except Refusal as exc:
+            raise _refuse(_GITHUB_STATUS.get(exc.code, 409), str(exc), exc.code, **exc.params) from exc
+
+    @app.get("/api/github/status")
+    async def github_status() -> dict:
+        return (await asyncio.to_thread(_github().status)).model_dump(mode="json")
+
+    @app.post("/api/tasks/{task_id}/issue/draft")
+    async def draft_issue(task_id: str) -> dict:
+        try:
+            project_id, draft = await ctx.chats.draft_issue(task_id)
+            folder = ctx.chats.project_folder(project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        except ChatError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        repo = await asyncio.to_thread(_github_call, lambda: _github().repo_of(folder))
+        return {"title": draft.title, "body": draft.body, "repo": repo, "project": project_id}
+
+    @app.post("/api/projects/{project_id}/issues")
+    async def create_issue(project_id: str, req: IssueRequest) -> dict:
+        try:
+            folder = ctx.chats.project_folder(project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        made = await asyncio.to_thread(_github_call, lambda: _github().create_issue(folder, req.title, req.body))
+        return made.model_dump(mode="json")
 
     # -- code review ----------------------------------------------------------------
 

@@ -2038,9 +2038,8 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   The owner chose this over an offer to install: "можеш і сам встановлювати замість юзера, просто показуй це йому".
 - Jira is decided later. It has no standard CLI, so it will need an API token kept the way `search_key` is.
 - Rejected: a GitHub token in `settings.json` (a secret in Meitapo's data, sent with every request).
-- Not done: the install itself, built with the GitHub step. A system package manager (`dnf`) needs the
-  user's root password, which Meitapo does not ask for, so it is not used.
-- CHECKED: nothing yet; the decision binds the GitHub step, which is not built.
+- Not done: a system package manager (`dnf`) needs the user's root password, which Meitapo does not ask for, so it is not used.
+- Built in decision 91 (issues). The install it asked for is built there too.
 
 ## 90. UI checks are developer tools in tools/ui-check, outside the test suite (2026-12-15)
 
@@ -2057,3 +2056,34 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - CHECKED: `check_projects.py` 19 of 19 and `check_panes.py` 13 of 13 on the current code; the pane script
   fails 9 of 13 on the layout before decision 88 (the work pane at 104 px at 600 px wide, 280 px at 860 px with
   the largest widths), so it does catch that layout.
+
+## 91. An issue is drafted from a task and created with gh only when the user approves the draft (2026-12-15)
+
+- Problem: the owner wants the app to open GitHub issues from its tasks (decision 89 chose gh for it). The model
+  must not open anything by itself, and the user must see exactly what goes to GitHub.
+- Decision: the model drafts a title and a Markdown body from the task's request, as a form the app reads
+  ([issue_draft.py](src/meitapo/agent/issue_draft.py), the same way as [split.py](src/meitapo/agent/split.py)). The
+  user sees the draft in a sheet, edits it, and presses create. That press is the approval; the model has no
+  tool that creates an issue. The repository is the GitHub remote `origin` of the project's folder (github.com
+  only); a folder without one is refused before anything runs.
+- gh: the program on the system's PATH when there is one. Otherwise the release pinned in
+  [github.toml](src/meitapo/catalog/github.toml) (version and sha256 of each archive) is downloaded, checked, and only
+  its `bin/gh` program is kept, in Meitapo's own tools folder for that version. Nothing else is written and no package
+  manager runs. The answer says what was installed (version, source, path). This is the owner's instruction for gh
+  alone (decision 89); other downloads still need the user's approval.
+- The login is gh's. When gh is not logged in the app says so (`github.not_logged_in`) and does not log in. The body
+  goes to gh on stdin, the arguments are a list (no shell), and gh runs with prompts off, so it cannot wait for a
+  terminal. A draft writes the user's home folder as `~`.
+- Rejected: a model tool that creates the issue (no approval point); a GitHub token in `settings.json` (decision 89);
+  installing gh with `dnf` (it needs the root password); a version check of gh at each run (the install folder is
+  per version, and the system gh is used as it is).
+- Language: issues are in English, as the owner's rule says for GitHub; the user edits the English text in the sheet.
+- Not done: drafts from a feature or a review (tasks only); the pull request and its merge (step 3 of the plan);
+  Jira (decision 89); editing or closing an issue.
+- CHECKED: [test_github_install.py](tests/test_github_install.py), [test_github_cli.py](tests/test_github_cli.py),
+  [test_github_service.py](tests/test_github_service.py), [test_issue_draft.py](tests/test_issue_draft.py) (no network:
+  `httpx.MockTransport`, a fake runner). Real install: the pinned gh 2.107.0 for linux/amd64 was downloaded by the
+  real install path into a scratch folder, its sha256 matched, and `gh --version` printed 2.107.0; a gh that is not
+  logged in exits with 1 (measured). Real gh 2.87.3 on this machine: the status says logged in, the remote of a
+  scratch repo parses, and an issue against a repository that does not exist was refused by gh itself
+  (`github.failed`, nothing created). Not checked: a real issue on a real repository (it would publish to GitHub).

@@ -1,0 +1,216 @@
+"""A GitHub issue drafted from a task: the model's form, the task it comes from, and the routes
+that draft it and create it on approval. No network, no real gh."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from meitapo.agent import issue_draft, structured
+from meitapo.agent.changes import ChangeLog
+from meitapo.agent.workspace import Policy
+from meitapo.app.chat import ChatError, ChatService
+from meitapo.app.events import EventBus
+from meitapo.app.github import GithubService
+from meitapo.app.runtime import ModelRuntime
+from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
+
+PORT = 8765
+ORIGIN = f"http://127.0.0.1:{PORT}"
+HEADERS = {TOKEN_HEADER: "secret"}
+URL = "https://github.com/owner/repo/issues/7"
+
+
+def form(title: str, body: str) -> str:
+    return json.dumps({"title": title, "body": body}, ensure_ascii=False)
+
+
+def reply(content: str) -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
+
+
+def test_the_form_becomes_a_one_line_title_and_a_body():
+    draft = issue_draft.parse(form("  Fix   the\nlogin  ", "\n## Steps\n- one\n"))
+    assert draft == issue_draft.Draft("Fix the login", "## Steps\n- one")
+
+
+def test_the_home_folder_is_written_as_a_tilde_so_the_path_does_not_reach_github():
+    draft = issue_draft.parse(form("Fix /home/ann/shop", "Edit /home/ann/shop/cart.py"), home="/home/ann")
+    assert draft == issue_draft.Draft("Fix ~/shop", "Edit ~/shop/cart.py")
+
+
+def test_a_root_home_is_not_scrubbed_everywhere():
+    assert issue_draft.scrub("/usr/bin/gh", "/") == "/usr/bin/gh"
+
+
+@pytest.mark.parametrize("text", ["не JSON", "[]", form("   ", "body")])
+def test_a_draft_without_a_title_is_no_draft(text: str):
+    with pytest.raises(structured.StructuredError):
+        issue_draft.parse(text)
+
+
+def test_the_title_and_the_body_are_held_to_github_limits():
+    draft = issue_draft.parse(form("t" * 400, "b" * 70000))
+    assert (len(draft.title), len(draft.body)) == (256, 65536)
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    (home / "shop").mkdir(parents=True)
+    (home / ".local" / "share" / "meitapo").mkdir(parents=True)
+    return home
+
+
+def service(tmp_path: Path, home: Path, *, base_url: str | None = "http://model", answer: str = "") -> ChatService:
+    policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    return ChatService(
+        EventBus(), lambda: base_url, root=tmp_path / "chats",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: reply(answer))),
+        policy=lambda: policy, changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
+    )  # fmt: skip
+
+
+def task_in_project(chats: ChatService, home: Path, request: str = "Add a cart page"):
+    project = chats.new_project(str(home / "shop"), "Shop")
+    feature = chats.new_feature(project.id, "Cart", "")
+    return project.id, chats.tasks.add(feature.chat_id, request, False)
+
+
+def test_derive_asks_for_a_title_and_body_from_the_request_only():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return reply(form("Add a cart page", "Show the cart."))
+
+
+    async def ask() -> issue_draft.Draft:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await issue_draft.derive(client, "http://model", "Add a cart page", home="")
+
+    assert asyncio.run(ask()) == issue_draft.Draft("Add a cart page", "Show the cart.")
+    sent = seen[0]
+    assert sent["messages"][1]["content"] == "Request:\nAdd a cart page"
+    assert sent["response_format"]["json_schema"]["schema"] == issue_draft.SCHEMA
+
+
+def test_a_task_becomes_a_draft_with_its_project_and_nothing_is_created(tmp_path: Path, home: Path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    chats = service(tmp_path, home, answer=form("Cart page", f"Ask {home}/shop for it."))
+    pid, task = task_in_project(chats, home)
+    project_id, draft = asyncio.run(chats.draft_issue(task.id))
+    assert project_id == pid
+    assert draft == issue_draft.Draft("Cart page", "Ask ~/shop for it.")
+
+
+def test_a_task_outside_a_project_is_refused(tmp_path: Path, home: Path):
+    chats = service(tmp_path, home)
+    loose = chats.tasks.add(chats.create().id, "A loose request", False)
+    with pytest.raises(ChatError) as refused:
+        asyncio.run(chats.draft_issue(loose.id))
+    assert refused.value.code == "github.no_project"
+
+
+def test_a_missing_task_and_a_model_that_is_not_running_are_refused(tmp_path: Path, home: Path):
+    chats = service(tmp_path, home, base_url=None)
+    _, task = task_in_project(chats, home)
+    with pytest.raises(ChatError) as no_model:
+        asyncio.run(chats.draft_issue(task.id))
+    assert no_model.value.code == "model.not_ready"
+    with pytest.raises(ChatError) as missing:
+        asyncio.run(chats.draft_issue("nope"))
+    assert missing.value.code == "task.missing"
+
+
+def test_a_draft_the_model_cannot_give_is_refused_with_its_reason(tmp_path: Path, home: Path):
+    chats = service(tmp_path, home, answer="I cannot do that")
+    _, task = task_in_project(chats, home)
+    with pytest.raises(ChatError) as refused:
+        asyncio.run(chats.draft_issue(task.id))
+    assert refused.value.code == "github.draft_failed"
+
+
+def fake_gh(remote: str | None = "git@github.com:owner/repo.git", logged_in: bool = True):
+    def runner(argv: list[str], stdin: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        def answer(code: int, out: str = "") -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args=argv, returncode=code, stdout=out, stderr="")
+
+        if argv[0] == "git":
+            return answer(0, remote + "\n") if remote else answer(2)
+        if argv[1:] == ["auth", "status"]:
+            return answer(0 if logged_in else 1)
+        if argv[1:] == ["--version"]:
+            return answer(0, "gh version 2.107.0 (x)\n")
+        return answer(0, URL + "\n")
+
+    return runner
+
+
+@pytest.fixture
+def api(tmp_path: Path, home: Path, monkeypatch):
+    """The API with a model answer, a fake gh on the system, and a project with a task."""
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    chats = service(tmp_path, home, answer=form("Cart page", "Show the cart."))
+    pid, task = task_in_project(chats, home)
+    bus = EventBus()
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><html><head><title>Meitapo</title></head></html>")
+    github = GithubService(runner=fake_gh(), root=tmp_path / "tools", platform=("linux", "amd64"))
+    ctx = AppContext(
+        bus=bus, runtime=ModelRuntime(bus), chats=chats, token="secret", port=PORT, static_dir=static,
+        settings_path=tmp_path / "settings.json", github=github,
+    )  # fmt: skip
+    return ctx, pid, task.id
+
+
+def test_the_draft_and_the_creation_go_through_the_api(api):
+    ctx, pid, task_id = api
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        status = client.get("/api/github/status", headers=HEADERS).json()
+        assert (status["available"], status["source"], status["logged_in"]) == (True, "system", True)
+
+        draft = client.post(f"/api/tasks/{task_id}/issue/draft", headers=HEADERS)
+        assert draft.status_code == 200
+        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "project": pid}
+
+        made = client.post(f"/api/projects/{pid}/issues", headers=HEADERS, json={"title": "Cart page", "body": "Show the cart."})
+        assert made.status_code == 200
+        assert made.json() == {"url": URL, "installed": None}
+
+
+def test_creating_without_a_github_remote_is_refused_with_its_code(api):
+    ctx, pid, _ = api
+    ctx.github = GithubService(runner=fake_gh(remote=None), root=Path("tools"), platform=("linux", "amd64"))
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        refused = client.post(f"/api/projects/{pid}/issues", headers=HEADERS, json={"title": "T", "body": ""})
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "github.no_remote"
+
+
+def test_a_login_that_gh_lacks_is_refused_before_the_issue_is_made(api):
+    ctx, pid, _ = api
+    ctx.github = GithubService(runner=fake_gh(logged_in=False), root=Path("tools"), platform=("linux", "amd64"))
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        refused = client.post(f"/api/projects/{pid}/issues", headers=HEADERS, json={"title": "T", "body": ""})
+    assert refused.json()["code"] == "github.not_logged_in"
+
+
+def test_without_a_github_service_or_project_the_api_says_why(api):
+    ctx, pid, task_id = api
+    ctx.github = None
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        assert client.get("/api/github/status", headers=HEADERS).json()["code"] == "github.not_ready"
+        assert client.post(f"/api/projects/{pid}/issues", headers=HEADERS, json={"title": "T", "body": ""}).json()["code"] == "github.not_ready"  # fmt: skip
+        missing = client.post("/api/projects/none/issues", headers=HEADERS, json={"title": "T", "body": ""})
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "project.missing"

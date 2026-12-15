@@ -1,0 +1,41 @@
+# The GitHub CLI (gh) Meitapo installs when it is not on the system: the official release,
+# pinned here with the sha256 of each archive from the release's checksums file. A new gh
+# means a new version and its checksums; nothing else in the code names a version.
+version = "2.107.0"
+source = "https://github.com/cli/cli/releases/download"
+
+[[asset]]
+os = "linux"
+arch = "amd64"
+name = "gh_2.107.0_linux_amd64.tar.gz"
+sha256 = "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270"
+
+[[asset]]
+os = "linux"
+arch = "arm64"
+name = "gh_2.107.0_linux_arm64.tar.gz"
+sha256 = "2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f"
+
+[[asset]]
+os = "macos"
+arch = "amd64"
+name = "gh_2.107.0_macOS_amd64.zip"
+sha256 = "fdaeb8bc75e2af94ef5beb57723c9d7521e546070479dffa370f98de95f006be"
+
+[[asset]]
+os = "macos"
+arch = "arm64"
+name = "gh_2.107.0_macOS_arm64.zip"
+sha256 = "91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe"
+
+[[asset]]
+os = "windows"
+arch = "amd64"
+name = "gh_2.107.0_windows_amd64.zip"
+sha256 = "c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135"
+
+[[asset]]
+os = "windows"
+arch = "arm64"
+name = "gh_2.107.0_windows_arm64.zip"
+sha256 = "1c5eb26bb083ac483871170dfeefb535803b69a327bbebee9b0baa0ca83b3a20"
