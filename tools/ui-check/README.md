@@ -51,6 +51,10 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_merge.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_preview.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -82,6 +86,12 @@ when every check passes.
   merged with the approved commit and the chosen method and a popup saying so, a failed check (a popup that says
   why, nothing merged), no checks (not merged by itself; the user's "merge now" asks a second time), and a stop
   that is silent (a fake gh answers `pr view` and `pr merge`; the watcher is the real one, looked at by hand).
+- `check_preview.py`: the preview of what the model built: the sheet from a task's menu (the page offered, what will happen,
+  nothing served before Start), a static page served in a window of its own (a second WebKit window stands in for it) that
+  tries to read the app's API (blocked) and to send it a blind POST (refused, nothing started) and finds its own secret
+  not served, stop, a typed start command run in the sandbox when there is one (the project writable, the home folder not)
+  and found by its port with its output shown, a close of the window ending the preview, a command that fails (its code and
+  its output), and a project's Procfile offered. The folder is under /var/tmp: a sandbox hides /tmp from the command.
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),
@@ -91,7 +101,7 @@ when every check passes.
 
 - The desktop window itself (pywebview's window and its minimum size): they use an offscreen
   WebKit window of the given size.
-- A real file manager: the opener is a recorder.
+- A real file manager: the opener is a recorder. The preview's windows are recorders too.
 - A real model: the runtime is marked ready and the tasks are added to the store directly.
 - Looks beyond what the scripts measure: read the screenshots for that.
 

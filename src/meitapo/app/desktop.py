@@ -13,9 +13,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import uvicorn
 
@@ -24,6 +24,7 @@ from meitapo.app.github import GithubService
 from meitapo.app.jira import JiraService, account_of
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Notifier, dbus_listen
+from meitapo.app.preview import PreviewService
 from meitapo.app.pulls import PullWatcher
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
@@ -107,12 +108,14 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     notifier = Notifier(on_click=lambda chat_id: _revealed(bus, picker, chat_id))
     github = GithubService()
     pulls = PullWatcher(data_dir() / "pulls.json", program=github.program, bus=bus)
+    preview_windows = PreviewWindows() if window else None
+    previews = PreviewService(bus=bus, windows=preview_windows)
     app = create_app(
         AppContext(
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
             mcp=hub, market=ModelMarket(runtime, bus), notify=notifier, open_folder=open_in_file_manager,
-            github=github, pulls=pulls,
+            github=github, pulls=pulls, previews=previews,
             jira=JiraService(account=lambda: account_of(load_settings().jira)),
         )  # fmt: skip
     )
@@ -132,7 +135,8 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     try:
         if window:
             dbus_listen(notifier.clicked)  # on the main thread: the window's loop delivers the click
-            _open_window(url, picker, debug=debug)
+            assert preview_windows is not None
+            _open_window(url, picker, preview_windows, debug=debug)
         else:
             print(f"Meitapo is running. Open this address in the window or a browser:\n  {url}")
             print("Press Ctrl-C to stop.", flush=True)
@@ -141,6 +145,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
     except KeyboardInterrupt:
         pass
     finally:
+        previews.close()  # the servers of the previews end with the app
         pulls.close()
         hub.close()
         runtime.stop()
@@ -199,7 +204,7 @@ def _revealed(bus: EventBus, picker: FolderPicker, chat_id: str) -> None:
     bus.publish("reveal", chat_id=chat_id)
 
 
-def _open_window(url: str, picker: FolderPicker, *, debug: bool) -> None:
+def _open_window(url: str, picker: FolderPicker, previews: PreviewWindows, *, debug: bool) -> None:
     import webview  # imported late: only the desktop mode needs GTK/Qt
 
     window = webview.create_window(
@@ -211,8 +216,63 @@ def _open_window(url: str, picker: FolderPicker, *, debug: bool) -> None:
         background_color="#16181d",
         text_select=True,
     )
+    if window is None:
+        raise AppError("the window was not made")
     picker.window = window
+    window.events.closed += previews.close_all  # the app ends with its window, not when the last preview is closed
     webview.start(gui=_gui(), debug=debug, private_mode=True)
+
+
+class PreviewWindows:
+    """The native windows of the previews (app/preview.py, decision 101): one for each, on the preview's own
+    address. The page in it is the project's code, not Meitapo's: it is a window of its own, with no bridge
+    to the core (no `js_api`), and its address is another origin than the app's, which has the session token.
+    Opened and closed from the service's threads, once the app's window runs."""
+
+    def __init__(self) -> None:
+        self._windows: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    def open(self, key: str, title: str, url: str, on_closed: Callable[[], None]) -> None:
+        import webview
+
+        with self._lock:
+            shown = self._windows.get(key)
+        if shown is not None:  # opened already: bring it to the front
+            shown.restore()
+            shown.show()
+            return
+        window = webview.create_window(title, url, width=1100, height=760, min_size=(480, 320), text_select=True)
+        if window is None:
+            raise RuntimeError("the window was not made")
+        with self._lock:
+            self._windows[key] = window
+        window.events.closed += lambda: self._closed(key, window, on_closed)
+
+    def close(self, key: str) -> None:
+        with self._lock:
+            window = self._windows.pop(key, None)
+        if window is not None:
+            window.destroy()
+
+    def close_all(self) -> None:
+        with self._lock:
+            windows, self._windows = list(self._windows.values()), {}
+        for window in windows:
+            try:
+                window.destroy()
+            except Exception:  # the app is ending: one window that is gone already is no reason to stop
+                continue
+
+    def _closed(self, key: str, window: Any, on_closed: Callable[[], None]) -> None:
+        """The window's thread says it is closed. A window that Meitapo closed itself is not in the list any
+        more; one the user closed is: that is the end of its preview. The service is told on a thread of its
+        own: it may be waiting for this very thread (a window being opened) while it holds its lock."""
+        with self._lock:
+            if self._windows.get(key) is not window:
+                return
+            del self._windows[key]
+        threading.Thread(target=on_closed, name="meitapo-preview-closed", daemon=True).start()
 
 
 class FolderPicker:

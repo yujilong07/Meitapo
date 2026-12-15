@@ -3,7 +3,7 @@
 import { alertPulls, alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, PullDraft, PullMade, PullRequestBody, PullWatch, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, PullDraft, PullMade, PreviewOffer, PreviewView, PullRequestBody, PullWatch, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -13,6 +13,7 @@ export type Overlay =
   | { kind: "memory"; project: string } // a project's memory and skills
   | { kind: "issue"; task?: string; feature?: string; review?: string; finding?: string; target?: "github" | "jira" } // an issue drafted from a task, a feature or one review finding
   | { kind: "pull"; task?: string; feature?: string } // a pull request drafted from a task or a feature
+  | { kind: "preview"; project: string } // the preview of what the model built in a project
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -37,6 +38,7 @@ interface AppState {
   mcp: McpStatus[]; // the MCP servers, as they run now
   downloads: Download[]; // the model store's downloads, running and recent
   pulls: PullWatch[]; // the pull requests Meitapo merges when they are ready, the newest first
+  previews: PreviewView[]; // the previews running or lately over, the newest first
 }
 
 export const app: AppState = $state({
@@ -59,6 +61,7 @@ export const app: AppState = $state({
   mcp: [],
   downloads: [],
   pulls: [],
+  previews: [],
 });
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -114,10 +117,12 @@ async function refresh(): Promise<void> {
     can_pick_folder: boolean;
     mcp: McpStatus[];
     pulls?: PullWatch[];
+    previews?: PreviewView[];
     market?: { downloads: Download[] };
   }>("/state");
   app.mcp = state.mcp;
   noticePulls(state.pulls ?? [], app.loaded); // back after a lost connection: what happened meanwhile
+  app.previews = state.previews ?? [];
   app.downloads = state.market?.downloads ?? [];
   app.canPickFolder = state.can_pick_folder;
   app.projects = state.projects;
@@ -177,6 +182,9 @@ function handle(event: AppEvent): void {
       break;
     case "pulls":
       noticePulls(event.pulls, app.loaded);
+      break;
+    case "previews":
+      app.previews = event.previews;
       break;
     case "reveal":
       if (event.chat_id.startsWith("pull:")) app.overlay = { kind: "settings", section: "integrations" }; // a pull request's notification
@@ -552,6 +560,31 @@ export async function stopPull(id: string): Promise<void> {
 /** Takes a pull request that is over out of the list. */
 export async function forgetPull(id: string): Promise<void> {
   await api(`/pulls/${id}`, { method: "DELETE" });
+}
+
+/** What a project offers to preview (what it declares to start, or a static site) and its preview as it is. */
+export async function previewOffer(projectId: string): Promise<PreviewOffer> {
+  return api<PreviewOffer>(`/projects/${projectId}/preview`);
+}
+
+/** Starts the preview the user chose and approved: a static site or a start command. The state follows by event. */
+export async function startPreview(projectId: string, kind: "static" | "command", command: string): Promise<PreviewView> {
+  return post<PreviewView>(`/projects/${projectId}/preview`, { kind, command });
+}
+
+/** The tail of a preview's output (the command's, or the static site's requests). */
+export async function previewLog(id: string): Promise<string> {
+  return (await api<{ log: string }>(`/previews/${id}/log`)).log;
+}
+
+/** Stops a preview: its server and its window. */
+export async function stopPreview(id: string): Promise<PreviewView> {
+  return post<PreviewView>(`/previews/${id}/stop`);
+}
+
+/** Brings the window of a running preview to the front (or makes it again). */
+export async function openPreview(id: string): Promise<PreviewView> {
+  return post<PreviewView>(`/previews/${id}/open`);
 }
 
 /** The model drafts an issue from one code review finding. Nothing is created here. */

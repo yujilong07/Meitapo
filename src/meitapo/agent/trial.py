@@ -27,21 +27,15 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import signal
-import socket
-import subprocess
 import tempfile
-import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-import psutil
 
 from meitapo.agent import pages as html_pages
-from meitapo.agent import sandbox
+from meitapo.agent import sandbox, serving
 
 SERVER_WAIT = 30.0  # seconds a server gets to start: a slow laptop imports a framework slowly
 PROGRAM_WAIT = 20.0
@@ -49,13 +43,11 @@ REQUEST_TIMEOUT = 15.0
 MAX_REQUESTS = 60
 OUTPUT_LIMIT = 3000  # characters of the program's output kept for the report
 MAX_COPY_BYTES = 200 * 1024 * 1024
-COMMON_PORTS = (8000, 5000, 3000, 8080, 8501, 4200, 5173, 4000, 8888)
 OPENAPI_PATHS = ("/openapi.json", "/api/openapi.json", "/swagger.json", "/v3/api-docs")
 CODE_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".ts", ".go", ".rs", ".rb", ".php", ".java", ".kt", ".cs"}
 
 _LINKED = {".venv", "venv", "env", "node_modules", "target"}  # big, and only read: linked, not copied
 _SKIPPED = {".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
-_ANNOUNCED = re.compile(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::(\d{2,5}))|\bport\D{1,3}(\d{2,5})\b", re.I)
 # A request log line of a request that did not fail on the server: `"GET /x HTTP/1.1" 200`
 # (most servers) or `GET /x 200 3 ms` (morgan); the status comes right after the request.
 _ACCESS_LOG = re.compile(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*(?: HTTP/[\d.]+)?\"?\s+[1-4]\d\d\b")
@@ -129,20 +121,20 @@ def trial(
                 note="The original project was left untouched. Reduce generated or dependency files, then retry.",
             )
         where = copy
-        port = _free_port()
-        busy_before = _busy_ports()
+        port = serving.free_port()
+        busy_before = serving.busy_ports()
         env = dict(
             os.environ, PORT=str(port), PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1",
             NO_COLOR="1", BROWSER="none", CI="1",
         )  # fmt: skip
         if bin_dir and (root / bin_dir).is_dir():
             env["PATH"] = f"{root / bin_dir}{os.pathsep}{env.get('PATH', '')}"
-        process = _start(command.replace("{port}", str(port)), where, env, confine(where) if confine else None)
-        output = _Output(process)
+        process = serving.start(command.replace("{port}", str(port)), where, env, confine(where) if confine else None)
+        output = serving.Output(process)
         result = TrialResult(ok=True)
         try:
             limit = wait if wait is not None else (SERVER_WAIT if kind == "server" else PROGRAM_WAIT)
-            served = _wait_for_server(process, output, port, busy_before, limit)
+            served = serving.wait_for_server(process, output, port, busy_before, limit)
             if served:
                 host, served_port = served
                 result.url = f"http://{host}:{served_port}"
@@ -166,7 +158,7 @@ def trial(
             else:
                 result.note = f"Still running after {limit:.0f} s (stopped); it may be waiting for input."
         finally:
-            _stop(process)
+            serving.stop(process)
             output.join()
         result.output = _trim(output.text()).replace(str(copy), str(root))
         result.ok = not result.problems
@@ -383,129 +375,6 @@ def _copy_project(root: Path, copy: Path) -> bool:
         else:
             shutil.copy2(entry, target, follow_symlinks=False)
     return True
-
-
-def _start(
-    command: str, cwd: Path, env: dict[str, str], confinement: sandbox.Confinement | None = None
-) -> subprocess.Popen:
-    posix = os.name == "posix"
-    line: list[str] | str = ["bash", "-lc", command] if posix else command
-    if confinement is not None:
-        line = sandbox.argv(confinement, command, cwd)
-    return subprocess.Popen(
-        line,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        start_new_session=posix,
-        shell=not posix,
-    )
-
-
-def _stop(process: subprocess.Popen) -> None:
-    """Stop the program and everything it started (a reloader, worker processes)."""
-    if process.poll() is not None:
-        return
-    try:
-        if os.name == "posix":
-            os.killpg(process.pid, signal.SIGTERM)
-        else:
-            process.terminate()
-        process.wait(timeout=5)
-    except (ProcessLookupError, subprocess.TimeoutExpired):
-        try:
-            if os.name == "posix":
-                os.killpg(process.pid, signal.SIGKILL)
-            else:
-                process.kill()
-            process.wait(timeout=5)
-        except (ProcessLookupError, subprocess.TimeoutExpired):
-            pass
-
-
-class _Output:
-    """Collects the program's output on a thread while the trial goes on."""
-
-    def __init__(self, process: subprocess.Popen) -> None:
-        self._lines: list[str] = []
-        self._lock = threading.Lock()
-        self._thread = threading.Thread(target=self._read, args=(process,), daemon=True)
-        self._thread.start()
-
-    def _read(self, process: subprocess.Popen) -> None:
-        assert process.stdout is not None
-        for raw in process.stdout:
-            with self._lock:
-                self._lines.append(raw.decode(errors="replace").rstrip("\n"))
-                if len(self._lines) > 4000:
-                    del self._lines[:1000]
-
-    def text(self) -> str:
-        with self._lock:
-            return "\n".join(self._lines)
-
-    def join(self) -> None:
-        self._thread.join(timeout=3)
-
-
-def _wait_for_server(
-    process: subprocess.Popen, output: _Output, port: int, busy_before: set[int], wait: float
-) -> tuple[str, int] | None:
-    """(host, port) once the program serves: on a port it printed, on $PORT, or on a
-    common port. A port something listened on before it started is never taken for it
-    (a program that printed "port 8000" and failed to bind it, or named another service's
-    address, would have the trial test that other program). None if it exits or time
-    runs out."""
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            return None
-        announced = [int(a or b) for a, b in _ANNOUNCED.findall(output.text())]
-        for candidate in (p for p in [*announced, port, *COMMON_PORTS] if p not in busy_before):
-            host = _host(candidate)
-            if host:
-                return host, candidate
-        time.sleep(0.25)
-    return None
-
-
-_LOOPBACK_OR_ANY = {"127.0.0.1", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1"}
-
-
-def _busy_ports() -> set[int]:
-    """The ports something listens on now where the trial probes (loopback, or every
-    address): every one where the system tells (Linux, Windows), else the common ones
-    probed (macOS lists other users' sockets only to root). A port held on a LAN address
-    does not stop the program from serving it on 127.0.0.1."""
-    try:
-        listening = {
-            c.laddr.port for c in psutil.net_connections("inet")
-            if c.status == psutil.CONN_LISTEN and c.laddr.ip in _LOOPBACK_OR_ANY
-        }  # fmt: skip
-    except (psutil.Error, OSError):
-        listening = set()
-    return listening | {p for p in COMMON_PORTS if _host(p)}
-
-
-def _host(port: int) -> str | None:
-    """The loopback address something listens on at `port`, or None."""
-    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-        try:
-            with socket.socket(family, socket.SOCK_STREAM) as probe:
-                probe.settimeout(0.2)
-                if probe.connect_ex((host, port)) == 0:
-                    return host
-        except OSError:
-            continue
-    return None
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def _trim(text: str) -> str:

@@ -21,6 +21,9 @@ the internet except model downloads and, when the user approves it, web search.
    │                    the pinned gh when there is none; github/ holds the install and gh calls)
    ├──► app/pulls.py (pull requests Meitapo merges when they are ready: the user's tick in the pull
    │                   request sheet; a list on disk, a look about once a minute; github/merge.py judges; decision 99)
+   ├──► app/preview.py (the preview of what the model built: a static site Meitapo serves itself, or a start
+   │                     command the user approves, run in the sandbox; shown in a native window of its own, apart from
+   │                     the app; agent/serving.py holds the process pieces shared with trial runs; decision 101)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or
@@ -46,6 +49,7 @@ the internet except model downloads and, when the user approves it, web search.
    │       ├── agent/skills.py     a project's skill guides (.meitapo/skills), listed for the prompt
    │       ├── agent/split.py      a big request split into features (a form from the model)
    │       ├── agent/trial.py      start a program like its user would and use it
+   │       ├── agent/serving.py    start a program in its own session, collect its output, find where it serves
    │       ├── agent/toolchains.py recipes from catalog/toolchains.toml
    │       ├── agent/facts.py      exact facts about a project (definitions, imports)
    │       └── agent/web.py        search and page text, with the SSRF guard

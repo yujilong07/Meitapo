@@ -10,6 +10,7 @@
   import Alerts from "./components/shell/Alerts.svelte";
   import NewTask from "./components/shell/NewTask.svelte";
   import IssueDraft from "./components/shell/IssueDraft.svelte";
+  import PreviewSheet from "./components/shell/PreviewSheet.svelte";
   import PullSheet from "./components/shell/PullSheet.svelte";
   import Palette from "./components/shell/Palette.svelte";
   import Sidebar from "./components/shell/Sidebar.svelte";
@@ -150,6 +151,8 @@
     />
   {:else if app.overlay?.kind === "pull"}
     <PullSheet task={app.overlay.task} feature={app.overlay.feature} onclose={close} />
+  {:else if app.overlay?.kind === "preview"}
+    <PreviewSheet project={app.overlay.project} onclose={close} />
   {:else if app.overlay?.kind === "project"}
     <NewProject onclose={close} />
   {:else if app.overlay?.kind === "review"}

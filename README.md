@@ -124,9 +124,10 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    ✅ tasks on a board, ✅ projects with features (✅ issues in GitHub and ✅ in Jira; ✅ pull requests with an opt-in auto-merge); ✅ a project's
    memory and skills; ✅ a big request split into features the user starts one by one
 8. Images (understanding and generation) and offline voice
-9. Tools inside the app, so the user never has to leave it: first a preview of what
+9. Tools inside the app, so the user never has to leave it: ✅ first a preview of what
    the model built (a site or a web service, started for the user and shown in a window
-   of the app, as Claude shows artifacts); then other tools as plugins of one shape (what
+   of the app, as Claude shows artifacts: a project's menu, "Preview…", decision 101;
+   still to come: the command the model verified is offered by itself); then other tools as plugins of one shape (what
    a tool shows, what it may do, which approvals it needs). The preview is untrusted
    code: its own native window and local address, never the app's page, token or API
    (the owner's choice, 2026-12-13: a separate window, not a panel; the project runs in

@@ -2411,3 +2411,50 @@ Each was measured before it was fixed; one was not what it said.
 
 Each fix has a test that fails when the fix is removed (nine mutations, all caught). Not changed: GitHub's merge queue has
 not been tried for real; a queue that ejects the pull request leaves it "merging" until the day is over.
+
+## 101. The preview of what the model built: its own window, its own address, started on the user's press (2026-12-15)
+
+- Problem: the model builds a site or a service, and the user has to leave the app to see it. The owner's choice (2026-12-13):
+  a window of its own, not a panel; the page is untrusted code and must never be the app's page, token or API; the project
+  runs in its own folder after the user approves how it starts.
+- Decision: a project's menu has "Preview…" ([PreviewSheet.svelte](frontend/src/components/shell/PreviewSheet.svelte)). The sheet
+  offers what the project declares: a `Procfile`'s `web:` process or `package.json`'s `start` / `dev` script as a start command
+  (`suggest`, no framework is known by name), else a static site when there is an `index.html`; the user can write the command.
+  The press of "Start" is the approval, and the sheet says what will happen first. The page opens in a native window of its own
+  (`PreviewWindows` in [desktop.py](src/meitapo/app/desktop.py): pywebview, no `js_api`, so no bridge to the core), on the preview's
+  own port on 127.0.0.1.
+- Two kinds, in [preview.py](src/meitapo/app/preview.py). **Static**: Meitapo serves the folder itself (`StaticSite`) and runs nothing
+  of the project. It answers GET and HEAD only, for the host names of this computer only (a rebound name is refused), lists no
+  folder, serves no file or folder whose name starts with a dot or looks like a secret (`is_secret`, the same rule the pull request
+  uses), nothing that leads out of the folder (a link included), and sends `Cache-Control: no-store` so a reload shows the files as
+  they are now. **Command**: run in the project's folder through the same sandbox as the model's commands (the project's folder
+  writable, the home folder read-only, secrets hidden; without bubblewrap it runs with the user's rights and the sheet says so), with
+  `$PORT` (and `{port}` in the command) naming a free port. The server is found by the address it prints, `$PORT`, or a common port,
+  the way a trial run finds it ([serving.py](src/meitapo/agent/serving.py), moved out of `trial.py` and shared). The project's own tools
+  (`node_modules/.bin`, `.venv/bin`) come first on PATH.
+- Untrusted page: its address is another origin than the app's, so it has neither the app's token nor its storage, and the API
+  refuses a request that carries another origin or no token. [check_preview.py](tools/ui-check/check_preview.py) loads a page in a
+  real WebKit window that tries to read the API (blocked) and to send it a blind POST (refused, nothing started).
+- The window is the preview: closing it stops the server (my choice; no server is left running unseen). One preview per project
+  (a new one stops the old), four in all. A server that ends by itself is `ended`; one that exits or opens no port within a minute
+  is `failed` with the reason and its output. A removed project's preview ends with it. Every preview ends with the app: the process
+  is started through `engines/server.py`'s spawner thread with `PR_SET_PDEATHSIG` (`spawn_bound`) and bubblewrap's `--die-with-parent`,
+  so a thread that ends does not take it down early and the app that ends does not leave it behind. The app's own window closing
+  closes the preview windows, so the app ends with it.
+- Why not the model's command: the plan with the verified start command is not kept after the task (`guided.start_command`), so
+  the sheet offers what the project declares, and the user can write the rest. Offering the verified command is next.
+- Rejected: a panel inside the app (the page would share the app's origin or a frame of it; the owner chose a window); serving a
+  command's output through Meitapo (a proxy would make the page the app's neighbour again); starting the server when the task ends
+  (the start is the user's, decision 44); keeping a closed window's server alive (unseen processes).
+- Limits, said plainly: the sandbox shares the network and the session's D-Bus with the user (decision 93), so a command can reach the
+  network; a grandchild that escaped its process group could outlive a SIGKILL of Meitapo; the static site does not answer Range
+  requests; the real pywebview window was not opened in these checks (a second WebKit window stands in for it).
+- CHECKED: [test_preview.py](tests/test_preview.py) and [test_preview_api.py](tests/test_preview_api.py) 104 tests: the suggestion from
+  each manifest, the static site over a table of names (dot files, secrets, traversal in every spelling, links in and out, hosts) and
+  over real HTTP, the service with real servers (a start by `$PORT` and by `{port}`, stop ends the whole process group, a command that
+  exits, one that opens no port, one that ends by itself, a spawn that fails, a stop or a failure racing the start), a real bubblewrap
+  run (the project writable, the home folder and `~/.ssh` not), the routes with their codes and statuses, the token and the origin on
+  every route, the window class over a fake pywebview. Thirty-three mutations each make a test fail when removed (the secret and
+  dot denial, traversal, the host check, the stop of the process, the site and the window, the window close, the replace of an old
+  preview, the limit, the bound start, the command's checks, the port, the sandbox on the start route, the thread of the close
+  callback, no js_api, and more). WebKitGTK [check_preview.py](tools/ui-check/check_preview.py) 35 of 35, the screenshots read.

@@ -1120,7 +1120,7 @@ def test_inside_compares_whole_folder_names():
 def test_a_port_held_only_on_a_lan_address_is_not_busy_for_a_trial():
     import socket
 
-    from meitapo.agent.trial import _busy_ports
+    from meitapo.agent.serving import busy_ports as _busy_ports
 
     try:
         lan = next(a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)

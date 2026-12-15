@@ -6,6 +6,7 @@
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import GitCompare from "@lucide/svelte/icons/git-compare";
+  import MonitorPlay from "@lucide/svelte/icons/monitor-play";
   import NotebookPen from "@lucide/svelte/icons/notebook-pen";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Plus from "@lucide/svelte/icons/plus";
@@ -110,6 +111,7 @@
     const items: MenuItem[] = [
       { icon: GitCompare, label: t("project.menu.review"), run: () => (app.overlay = { kind: "review", folder: p.path }) },
       { icon: NotebookPen, label: t("project.menu.memory"), run: () => (app.overlay = { kind: "memory", project: p.id }) },
+      { icon: MonitorPlay, label: t("project.menu.preview"), run: () => (app.overlay = { kind: "preview", project: p.id }) },
       { icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(p.id).catch(notify) },
     ];
     items.push(

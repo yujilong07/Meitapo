@@ -42,6 +42,8 @@ from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
 from meitapo.app.jira import JiraService
+from meitapo.app.preview import Kind as PreviewKind
+from meitapo.app.preview import PreviewService, has_page, suggest as suggest_preview
 from meitapo.app.pulls import PullWatcher
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Kind
@@ -83,6 +85,7 @@ class AppContext:
     github: GithubService | None = None  # GitHub issues through the gh program (app/github.py)
     jira: JiraService | None = None  # Jira Cloud issues through its REST API (app/jira.py)
     pulls: PullWatcher | None = None  # the pull requests Meitapo merges when they are ready (app/pulls.py)
+    previews: PreviewService | None = None  # the previews of what the model built, running (app/preview.py)
     # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
     notify: Callable[[str, str, str, Kind, bool], bool] | None = None
     # Shows a project's folder in the file manager (app/folders.py); None where there is no desktop (tests).
@@ -133,6 +136,14 @@ class PullRequestBody(BaseModel):
     merge_method: Method = "squash"
 
 
+class PreviewRequest(BaseModel):
+    """What the preview sheet sends when the user presses "start": a static site, or a start command they
+    chose (the press is the approval). The service refuses what cannot be started, with a code."""
+
+    kind: PreviewKind
+    command: str = ""
+
+
 class JiraIssueRequest(BaseModel):
     title: str
     body: str
@@ -146,6 +157,12 @@ _GITHUB_STATUS = {
     "github.bad_branch": 422, "github.bad_file": 422, "github.secret_file": 422, "github.no_changes": 422,
     "github.title_empty": 422, "github.title_long": 422, "github.body_long": 422,
     "github.pull_unknown": 404, "github.pull_not_ready": 409, "github.pull_watching": 409,
+}  # fmt: skip
+# The preview's refusals: a preview that is not there is 404, a state it is in is 409, what the user chose is 422.
+_PREVIEW_STATUS = {
+    "preview.unavailable": 404, "preview.unknown": 404,
+    "preview.not_running": 409, "preview.running": 409, "preview.too_many": 409,
+    "preview.bad_command": 422, "preview.no_folder": 422, "preview.no_page": 422,
 }  # fmt: skip
 # Jira's refusals: what Jira or its network did is 502 (a rejection too); what the user typed is 422.
 _JIRA_STATUS = {
@@ -399,6 +416,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             "settings": settings.view(),
             "mcp": ctx.mcp.status() if ctx.mcp else [],
             "pulls": ctx.pulls.views() if ctx.pulls else [],
+            "previews": ctx.previews.views() if ctx.previews else [],
             "can_pick_folder": ctx.pick_folder is not None,
             "market": ctx.market.view() if ctx.market else {"downloads": []},
         }
@@ -796,6 +814,8 @@ def create_app(ctx: AppContext) -> FastAPI:
             ctx.chats.delete_project(project_id)
         except ProjectError as exc:
             raise HTTPException(404, str(exc)) from exc
+        if ctx.previews is not None:  # a removed project's preview does not run on without it
+            await asyncio.to_thread(ctx.previews.stop_project, project_id)
         return {"ok": True}
 
     @app.get("/api/projects/{project_id}/memory")
@@ -986,6 +1006,78 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.delete("/api/pulls/{watch_id}")
     def forget_pull(watch_id: str) -> dict:
         _github_call(lambda: _pulls().forget(watch_id))
+        return {"ok": True}
+
+    # -- The preview of what the model built (app/preview.py, decision 101) --------------------------
+    # The page it shows is untrusted code on a port of its own: it has no token, so none of these routes
+    # answers it. Starting is the user's press in the sheet.
+
+    def _previews() -> PreviewService:
+        if ctx.previews is None:
+            raise _refuse(404, "no previews here", "preview.unavailable")
+        return ctx.previews
+
+    def _preview_call(action: Callable[[], T]) -> T:
+        try:
+            return action()
+        except Refusal as exc:
+            raise _refuse(_PREVIEW_STATUS.get(exc.code, 409), str(exc), exc.code, **exc.params) from exc
+
+    @app.get("/api/projects/{project_id}/preview")
+    async def project_preview(project_id: str) -> dict:
+        """What the sheet shows: what the project offers to start, the sandbox a command would run in, and the
+        project's preview as it is."""
+        previews = _previews()
+        try:
+            target = await asyncio.to_thread(ctx.chats.preview_target, project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        offered = await asyncio.to_thread(suggest_preview, target.folder)
+        current = previews.of_project(project_id)
+        return {
+            "folder": target.shown,
+            "suggestion": offered.model_dump(mode="json"),
+            "has_page": await asyncio.to_thread(has_page, target.folder),
+            "sandbox": "on" if target.confinement else "off",
+            "sandbox_code": target.sandbox_code,
+            "preview": current.model_dump(mode="json") if current else None,
+        }
+
+    @app.post("/api/projects/{project_id}/preview")
+    async def start_preview(project_id: str, req: PreviewRequest) -> dict:
+        previews = _previews()
+        try:
+            target = await asyncio.to_thread(ctx.chats.preview_target, project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        started = await asyncio.to_thread(
+            _preview_call,
+            lambda: previews.start(
+                project_id=project_id, title=target.title, folder=target.folder, shown=target.shown, kind=req.kind,
+                command=req.command, confinement=target.confinement, sandbox_code=target.sandbox_code,
+            ),
+        )  # fmt: skip
+        return started.model_dump(mode="json")
+
+    @app.get("/api/previews")
+    def list_previews() -> dict:
+        return {"previews": _previews().views()}
+
+    @app.get("/api/previews/{preview_id}/log")
+    def preview_log(preview_id: str) -> dict:
+        return {"log": _preview_call(lambda: _previews().log(preview_id))}
+
+    @app.post("/api/previews/{preview_id}/stop")
+    async def stop_preview(preview_id: str) -> dict:
+        return (await asyncio.to_thread(_preview_call, lambda: _previews().stop(preview_id))).model_dump(mode="json")
+
+    @app.post("/api/previews/{preview_id}/open")
+    async def open_preview(preview_id: str) -> dict:
+        return (await asyncio.to_thread(_preview_call, lambda: _previews().reopen(preview_id))).model_dump(mode="json")
+
+    @app.delete("/api/previews/{preview_id}")
+    def forget_preview(preview_id: str) -> dict:
+        _preview_call(lambda: _previews().forget(preview_id))
         return {"ok": True}
 
     # -- Jira issues (app/jira.py, decision 95): the same sheet, created on approval -----------

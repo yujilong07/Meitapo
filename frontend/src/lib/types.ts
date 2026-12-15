@@ -386,6 +386,36 @@ export interface PullWatch {
   checked: number;
 }
 
+export type PreviewState = "starting" | "running" | "failed" | "ended" | "stopped";
+
+/** A preview of what the model built: a project's site or service, shown in a window of its own (decision 101). */
+export interface PreviewView {
+  id: string;
+  project_id: string;
+  title: string;
+  folder: string; // as the user knows it (~/shop)
+  kind: "static" | "command";
+  command: string; // "" for a static site
+  state: PreviewState;
+  url: string; // "" until it serves
+  window: boolean; // a window of its own shows it (not so in a run without one: the address is the way in)
+  sandbox: "on" | "off" | "none"; // "none": nothing is run
+  sandbox_code: string; // why there is no sandbox, when there is none
+  reason: "" | "exited" | "no_port" | "spawn_failed"; // why it failed
+  exit_code: number | null;
+  started: number;
+}
+
+/** What the preview sheet shows: what the project offers to start, and its preview as it is. */
+export interface PreviewOffer {
+  folder: string;
+  suggestion: { kind: "static" | "command" | "none"; command: string; entry: string; source: string };
+  has_page: boolean; // the folder has an index.html a static preview could show
+  sandbox: "on" | "off";
+  sandbox_code: string;
+  preview: PreviewView | null;
+}
+
 /** What the core knows about gh: where it is, its version, and the login (null: not known). */
 export interface GithubStatus {
   available: boolean;
@@ -572,4 +602,5 @@ export type AppEvent = (
   | { type: "mcp"; servers: McpStatus[] }
   | { type: "market"; downloads: Download[] }
   | { type: "pulls"; pulls: PullWatch[] }
+  | { type: "previews"; previews: PreviewView[] }
 ) & { seq?: number };

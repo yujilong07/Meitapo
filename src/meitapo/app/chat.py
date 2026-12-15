@@ -711,6 +711,17 @@ def _step(call: ToolCall) -> str:
     return f"{call.name}{target}{end}"
 
 
+@dataclass(frozen=True)
+class PreviewTarget:
+    """What the preview of a project needs (decision 101): where it is and the sandbox its command runs in."""
+
+    title: str
+    folder: Path
+    shown: str  # how the user knows the folder (~/shop)
+    confinement: sandbox.Confinement | None
+    sandbox_code: str  # why there is no sandbox, when there is none
+
+
 @dataclass
 class _Earlier:
     """What a resumed task did before it stopped (ChatService._earlier_work)."""
@@ -1293,6 +1304,22 @@ class ChatService:
     def project_skills(self, project_id: str) -> builtins.list[skills.Skill]:
         folder, policy = self._project_policy(project_id)
         return project_files.list_skills(folder, policy)
+
+    def preview_target(self, project_id: str) -> PreviewTarget:
+        """The project's folder and the sandbox a start command of its preview would run in, the same one as
+        the model's commands (the project's folder writable, secrets hidden). Called off the event loop: the
+        first probe starts bubblewrap."""
+        project = self.projects.get(project_id)
+        folder, policy = self._project_policy(project_id)
+        root = project_files.root_of(folder, policy)
+        found = self._sandbox_result()
+        return PreviewTarget(
+            title=project.name,
+            folder=root,
+            shown=policy.show(root),
+            confinement=sandbox.confine(found, policy, root),
+            sandbox_code="" if found.note is None else found.note.code,
+        )
 
     def new_feature(self, project_id: str, title: str, details: str = "") -> _projects.Feature:
         """A feature and its chat, named after it. Nothing runs until it is started."""

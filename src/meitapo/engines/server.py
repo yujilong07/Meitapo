@@ -184,6 +184,15 @@ class _Spawner:
 _spawner = _Spawner()
 
 
+def spawn_bound(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+    """Starts a child that lives as long as Meitapo and no longer: from the spawner thread, so it does not die
+    with the worker that asked, and on Linux with the kernel's PR_SET_PDEATHSIG, so it is stopped when Meitapo
+    ends even by SIGKILL (what it started itself is stopped by the caller with its process group)."""
+    if sys.platform.startswith("linux"):
+        kwargs["preexec_fn"] = _die_with_parent
+    return _spawner.popen(*args, **kwargs)
+
+
 def free_port(host: str = DEFAULT_HOST) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind((host, 0))
