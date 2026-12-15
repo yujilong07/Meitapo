@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from meitapo.agent import codecheck, escapes, facts, plan, web
+from meitapo.agent import codecheck, escapes, facts, plan, sandbox, web
 from meitapo.agent.changes import Change, ChangeError, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
 
@@ -220,6 +220,8 @@ class Command:
     command: str
     cwd: Path
     shown_cwd: str
+    # Set by the app once the command is approved: None runs it as it is (no sandbox here).
+    confinement: sandbox.Confinement | None = None
 
 
 @dataclass
@@ -557,8 +559,11 @@ def run_command(
     timeout; past it, or on `stop`, its whole group is stopped. (A program it starts in the
     background with its output closed is not waited for, as before.) `on_output` gets the output so far while it runs (at most every LIVE_EVERY
     seconds, from another thread), so the user sees a long command work."""
+    line: list[str] | str = ["bash", "-lc", command.command] if os.name == "posix" else command.command
+    if command.confinement is not None:
+        line = sandbox.argv(command.confinement, command.command, command.cwd)
     process = subprocess.Popen(
-        ["bash", "-lc", command.command] if os.name == "posix" else command.command,
+        line,
         cwd=command.cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

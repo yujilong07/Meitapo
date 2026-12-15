@@ -36,7 +36,7 @@ SECRET_PLACES = (
     ".ssh", ".gnupg", ".password-store", ".local/share/keyrings", ".pki", ".aws", ".azure", ".kube",
     ".docker/config.json", ".netrc", ".git-credentials", ".mozilla", ".thunderbird", ".config/google-chrome",
     ".config/chromium", ".config/BraveSoftware", ".config/vivaldi", ".config/Signal", ".config/discord",
-    ".local/share/TelegramDesktop", ".var/app",
+    ".local/share/TelegramDesktop", ".var/app", ".config/gh",
 )  # fmt: skip
 
 

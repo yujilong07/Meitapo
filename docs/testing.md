@@ -7,6 +7,9 @@
   stands in for llama-server; `tests/scripted.py` is a model that replies with
   prepared steps.
 - Hardware-dependent behaviour gets a fixture profile under `tests/fixtures/profiles/`.
+- Commands run without a sandbox in the tests (`tests/conftest.py`), so the suite does not depend on the
+  machine. `MEITAPO_TESTS_SANDBOXED=1 .venv/bin/pytest` runs every command in bubblewrap where it works
+  (one test whose home folder sits under `/tmp` is skipped there). `tests/test_sandbox.py` checks the real one.
 - **Tests pin behaviour, not wording.** Check what the app does (which tool ran, the
   note's `kind` and `reason`, the `tool_choice` of the next step, the facts that reach
   the model), not the phrasing of an instruction to the model. Wording changes as the

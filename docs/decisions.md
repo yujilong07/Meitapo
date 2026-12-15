@@ -2120,3 +2120,35 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   folder name (`/home/ann` in `/home/annie`). Not done: the remote is checked after the model drafts (a nit: a
   project without a GitHub remote waits for the draft before the refusal). Not a finding: the codes reach the
   window through the cause chain (a test pins `model.not_ready` and `task.missing` in the response).
+
+## 93. An approved command runs in a sandbox: the system read-only, the work writable, secrets hidden (2026-12-15)
+
+- Problem: a command the user approved ran with the user's full rights. A rule that allows `make *` still let
+  the command read `~/.ssh`, write anywhere, or reach a gh login. Decision 47 named a sandbox as the separate work
+  that was missing; the rules only decide whether to ask, not what the code may touch.
+- Decision: [sandbox.py](src/meitapo/agent/sandbox.py) runs each command in a bubblewrap mount namespace (no root).
+  The system is read-only. Writable: the command's folder, the project's folder, and `~/.cache`. Hidden: the secret
+  places (`SECRET_PLACES`) and Meitapo's own data; a hidden folder is emptied, a hidden file has /dev/null bound
+  over it (its reads are refused). `/tmp` is private to the command, so a socket there (ssh-agent's) is not
+  reachable. Network is not confined: each command and each web request is still approved.
+- Probed once, at the first command ([chat.py](src/meitapo/app/chat.py) `_sandbox_result`): bwrap must be on PATH
+  and make a sandbox here. Where it does not (missing, or a container that forbids user namespaces) the command
+  runs as before, and its card says so with the reason's code (`sandbox.missing`, `sandbox.failed`). A probe never
+  raises.
+- `.config/gh` joins the secret places: gh keeps its login there, and the model must not read it either.
+- Rejected: refusing to run commands without a sandbox (it would stop the app on machines that forbid namespaces,
+  and the user approves each command anyway); a read-only home with no `~/.cache` (pip, npm and pytest caches would
+  fail); a shared `/tmp` (a command's /tmp file would reach the host, and an ssh-agent socket with it).
+- Not done: the app's trial runs (`agent/trial.py`: the generated program started in its copy) are not sandboxed
+  yet: they start with `Popen`, not through `run_command`. Their copy is in the system's temp folder, so the next
+  step is to start them through the same confinement with the copy as the writable folder. Hooks (the user's own
+  commands) run without a sandbox. The model is not told in its result that a command is sandboxed (a "Read-only
+  file system" error is what it sees). Folders under `/tmp` other than the work's are invisible to a command (a
+  limit of the private `/tmp`).
+- CHECKED: [test_sandbox.py](tests/test_sandbox.py) 18 of 18 with bubblewrap here (the mounts, the secrets hidden
+  from a real `cat`, the project written, `/` mounted read-only, a `/tmp` file not on the host, a hung command
+  stopped at its timeout, the card's state). pytest 1037 passed by default; with `MEITAPO_TESTS_SANDBOXED=1` (every
+  command in a sandbox) 1036 passed and 1 skipped (a test whose home sits under `/tmp`). ruff clean, mypy clean (97
+  files), `npm --prefix frontend run check` 0 errors 0 warnings, build OK. WebKitGTK
+  [check_sandbox.py](tools/ui-check/check_sandbox.py) 3 of 3 (the card reads "in a sandbox" and "without a sandbox:
+  ..."; screenshot read).

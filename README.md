@@ -120,7 +120,7 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    approved); context help (✅ finished tasks
    compacted, ✅ search in files)
 6. Guard (before actions) and ✅ review loop (after tasks: the supervisor)
-7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine;
+7. Coding toolset (✅ sandboxed shell: approved commands run in bubblewrap, trial runs next; tests) and ✅ evals; ✅ engine flags tuned per machine;
    ✅ tasks on a board, ✅ projects with features (then GitHub and Jira); ✅ a project's
    memory and skills; ✅ a big request split into features the user starts one by one
 8. Images (understanding and generation) and offline voice

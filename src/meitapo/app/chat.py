@@ -44,7 +44,7 @@ from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
-from meitapo.agent import codecheck, mcp, permissions
+from meitapo.agent import codecheck, mcp, permissions, sandbox
 from meitapo.agent import issue_draft
 from meitapo.agent import split as feature_split
 from meitapo.agent import hooks as userhooks
@@ -392,6 +392,10 @@ class CommandView(BaseModel):
     suggest: list[str] = []
     scopes: list[str] = []
     seconds: float | None = None  # how long it ran
+    # "on": it runs in a sandbox (agent/sandbox.py); "off": without one, and sandbox_code says
+    # why (the Note's code: sandbox.missing, sandbox.failed). Known from the card's first state.
+    sandbox: Literal["", "on", "off"] = ""
+    sandbox_code: str = ""
 
 
 class McpView(BaseModel):
@@ -745,9 +749,14 @@ class ChatService:
         resume_interrupted: bool = False,
         name_chats: bool = False,
         reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None,
+        sandbox_probe: Callable[[], sandbox.Probe] | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
+        # Whether commands can run in a sandbox (agent/sandbox.py); the default looks the probe up
+        # when it is needed (tests replace it).
+        self._probe_sandbox = sandbox_probe or (lambda: sandbox.probe())
+        self._sandbox_found: sandbox.Probe | None = None  # probed once, at the first command
         self.root = root or data_dir() / "chats"
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None)))
         self._policy = policy  # None: no tools at all
@@ -3181,6 +3190,13 @@ class ChatService:
         self._finish(chat, answer, call, "error" if bad else "done", said)
         return call, bad, said
 
+    def _sandbox_result(self) -> sandbox.Probe:
+        """Whether commands run in a sandbox here: probed at the first command, then kept
+        (the probe starts bubblewrap once). Called off the event loop."""
+        if self._sandbox_found is None:
+            self._sandbox_found = self._probe_sandbox()
+        return self._sandbox_found
+
     async def _execute(
         self, chat: Chat, answer: Message, call: ToolCall, command: Command, timeout: float | None = None
     ) -> tuple[int | None, str]:
@@ -3370,7 +3386,16 @@ class ChatService:
                     command,
                     command=toolchains.local_command(command.command, project_root, chain, cwd=command.cwd),
                 )
-            call.command = CommandView(command=command.command, cwd=command.shown_cwd)
+            # The sandbox the approved command runs in (agent/sandbox.py); shown on its card from
+            # the first state, so the user sees what will run before deciding.
+            found = await asyncio.to_thread(self._sandbox_result)
+            command = replace(command, confinement=sandbox.confine(found, policy, command.cwd))
+            call.command = CommandView(
+                command=command.command,
+                cwd=command.shown_cwd,
+                sandbox="on" if found.program else "off",
+                sandbox_code="" if found.note is None else found.note.code,
+            )
             rules = tuple(self._command_rules())
             verdict = await asyncio.to_thread(  # its patterns are expanded on disk
                 permissions.judge, command.command, command.cwd, rules,

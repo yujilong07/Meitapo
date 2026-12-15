@@ -33,6 +33,7 @@ the internet except model downloads and, when the user approves it, web search.
    │       ├── agent/codecheck.py  what a written file shows is wrong (syntax, missing modules, stubs)
    │       ├── agent/escapes.py    line breaks a model wrote as \n, read as breaks
    │       ├── agent/permissions.py the user's rules: commands run without asking, or never
+   │       ├── agent/sandbox.py     the sandbox an approved command runs in (bubblewrap)
    │       ├── agent/mcp.py        MCP servers the user adds: started, listed, called (stdio)
    │       ├── agent/supervisor.py a fresh-context review of a task's work before its result
    │       ├── agent/plan.py       the model's task plan (update_plan), read from the chat

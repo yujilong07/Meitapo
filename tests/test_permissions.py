@@ -3,6 +3,7 @@ advance, so a command runs without asking only when the app can read all of it."
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -327,6 +328,9 @@ def test_a_command_no_rule_allows_is_still_asked(home: Path, tmp_path: Path):
     assert refused.output == _not_allowed("this command")
 
 
+# In the sandboxed run (MEITAPO_TESTS_SANDBOXED=1) a home under /tmp is hidden beside the
+# project: the sandbox's /tmp is private (agent/sandbox.py). Production homes are never there.
+@pytest.mark.skipif(os.environ.get("MEITAPO_TESTS_SANDBOXED") == "1", reason="home under /tmp is hidden in a sandbox")
 def test_always_allow_keeps_each_rule_for_where_its_part_ran(home: Path, tmp_path: Path):
     rules: list[CommandRule] = []
     _task(home, tmp_path, "cd ../other && ls", rules, decide="rule")

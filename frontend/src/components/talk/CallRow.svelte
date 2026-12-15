@@ -18,6 +18,8 @@
   import Plug from "@lucide/svelte/icons/plug";
   import Search from "@lucide/svelte/icons/search";
   import Shield from "@lucide/svelte/icons/shield";
+  import ShieldCheck from "@lucide/svelte/icons/shield-check";
+  import ShieldOff from "@lucide/svelte/icons/shield-off";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import Undo2 from "@lucide/svelte/icons/undo-2";
   import Webhook from "@lucide/svelte/icons/webhook";
@@ -245,6 +247,11 @@
         <span class="ok"><Check size={11} />{t(`act.by.${call.approved}`)}</span>
       {:else if call.approved === "always" && mcp}
         <span class="ok"><Shield size={11} />{t("act.by.tool.kept")}</span>
+      {/if}
+      {#if call.command?.sandbox === "on"}
+        <span class="ok"><ShieldCheck size={11} />{t("act.sandbox.on")}</span>
+      {:else if call.command?.sandbox === "off"}
+        <span class="where"><ShieldOff size={11} />{t("act.sandbox.off")}: {tx(`note.${call.command.sandbox_code}`)}</span>
       {/if}
       {#if call.command && call.name !== "trial_run"}<span class="where">{tf("act.in", { folder: call.command.cwd })}</span>{/if}
       {#if call.name === "trial_run"}<span>{t("act.trial.where")}</span>{/if}

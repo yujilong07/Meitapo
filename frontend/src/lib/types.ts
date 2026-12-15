@@ -123,6 +123,8 @@ export interface CommandView {
   rules: string[]; // the user's rules that allowed it, or the one that refused it
   suggest: string[]; // while it waits: the rules "always allow" keeps
   scopes: string[]; // where each of them counts; "" for everywhere
+  sandbox: "" | "on" | "off"; // "on": run in a sandbox; "off": without one, sandbox_code says why
+  sandbox_code: string; // the note code (note.sandbox.missing, note.sandbox.failed) when "off"
   seconds: number | null; // how long it ran
 }
 

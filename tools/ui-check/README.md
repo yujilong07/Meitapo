@@ -35,6 +35,10 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_issue.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_sandbox.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -50,6 +54,8 @@ when every check passes.
   the chat's earlier request, run next from the menu and from a queued card (the core's queue
   order is read after each click), open folder (the core's opener gets the project's folder), and
   the project memory sheet (read, save by button and Ctrl+Enter, discard, skills listed).
+- `check_sandbox.py`: the command cards of a chat, one run in a sandbox and one without it (bubblewrap
+  missing): each says so, the reason comes from its code, and the window has no script errors.
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),
