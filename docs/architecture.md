@@ -19,6 +19,8 @@ the internet except model downloads and, when the user approves it, web search.
    │                   planner, downloads beside the running model; models/market.py)
    ├──► app/github.py (issues in the project's repository through the gh program; installs
    │                    the pinned gh when there is none; github/ holds the install and gh calls)
+   ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
+   │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or
    │                     waits while the window is not in front; decision 71)
    ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py,
@@ -60,6 +62,7 @@ the internet except model downloads and, when the user approves it, web search.
 | `planner/` | picks model, quant, context, placement | a pure function: profile in, plan out; tested on fixture profiles |
 | `engines/` | llama.cpp install, server process, bench, tuning | children started via the spawner thread (PR_SET_PDEATHSIG) |
 | `github/` | the gh program: pinned release install, probes, issue creation | no shell; the login stays in gh; tests use a fake runner and `httpx.MockTransport` |
+| `jira/` | Jira Cloud issues through the REST API | the site must be https on atlassian.net; the token goes nowhere else; tests use `httpx.MockTransport` |
 | `calibration.py` | measured speeds and tuned flags per machine | speeds shown are estimates unless measured; say which |
 | `agent/` | tools, policy, changes, guided flows, trials, web | logic pure where possible; network takes an `httpx.Client` |
 | `app/` | API server, runtime state machine, chats and the loop | the API is a security boundary (it edits files) |

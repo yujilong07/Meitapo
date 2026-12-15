@@ -3,7 +3,7 @@
 import { alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -11,7 +11,7 @@ export type Overlay =
   | { kind: "palette" }
   | { kind: "task"; text?: string } // a new task, with its text when it repeats an earlier request
   | { kind: "memory"; project: string } // a project's memory and skills
-  | { kind: "issue"; task?: string; feature?: string; review?: string; finding?: string } // a GitHub issue drafted from a task, a feature or one review finding
+  | { kind: "issue"; task?: string; feature?: string; review?: string; finding?: string; target?: "github" | "jira" } // an issue drafted from a task, a feature or one review finding
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -509,6 +509,21 @@ export async function createIssue(scope: string, title: string, body: string): P
 /** The model drafts an issue from one code review finding. Nothing is created here. */
 export async function draftFindingIssue(reviewId: string, findingId: string): Promise<IssueDraft> {
   return post<IssueDraft>(`/reviews/${reviewId}/findings/${findingId}/issue/draft`);
+}
+
+/** Jira: whether a site, an email and a token are saved. Nothing is changed here. */
+export async function jiraStatus(): Promise<JiraStatus> {
+  return api<JiraStatus>("/jira/status");
+}
+
+/** Creates the Jira issue the user has read and approved, in `project` (the settings' one when empty). */
+export async function createJiraIssue(title: string, body: string, project: string): Promise<JiraIssueMade> {
+  return post<JiraIssueMade>("/jira/issues", { title, body, project });
+}
+
+/** Saves the Jira settings: a field left out keeps its value; "" removes it. */
+export async function setJira(patch: JiraPatch): Promise<void> {
+  app.settings = await api<Settings>("/settings", { method: "PATCH", body: JSON.stringify({ jira: patch }) });
 }
 
 /** A big request split into features the model proposes. None starts by itself: the user starts each. */

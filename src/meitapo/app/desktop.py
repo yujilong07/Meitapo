@@ -21,6 +21,7 @@ import uvicorn
 
 from meitapo.app.folders import open_in_file_manager
 from meitapo.app.github import GithubService
+from meitapo.app.jira import JiraService, account_of
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Notifier, dbus_listen
 from meitapo.app.chat import ChatService
@@ -109,6 +110,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
             mcp=hub, market=ModelMarket(runtime, bus), notify=notifier, open_folder=open_in_file_manager,
             github=GithubService(),
+            jira=JiraService(account=lambda: account_of(load_settings().jira)),
         )  # fmt: skip
     )
 

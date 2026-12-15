@@ -66,6 +66,21 @@ class Notifications(BaseModel):
     tune: Literal["chiptune", "music_box", "bell"] = "chiptune"  # which (lib/alerts.svelte.ts)
 
 
+class JiraSettings(BaseModel):
+    """Jira Cloud for issues (app/jira.py, decision 95). The token is a secret: the interface is sent only
+    whether one is set (`view`)."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    site: str = ""  # https://<name>.atlassian.net
+    email: str = ""  # the account the token belongs to
+    token: str = ""  # an API token from the Atlassian account settings
+    project: str = ""  # the project key a new issue goes to unless the sheet names another
+
+    def view(self) -> dict:
+        return {"site": self.site, "email": self.email, "project": self.project, "token_set": bool(self.token)}
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="ignore")  # tolerate settings from newer versions
 
@@ -78,6 +93,7 @@ class Settings(BaseModel):
     mcp_servers: tuple[McpServer, ...] = ()  # MCP servers the user added (agent/mcp.py)
     hooks: tuple[Hook, ...] = ()  # the user's checks at points of the model's work (agent/hooks.py)
     search_key: str = ""  # a Brave Search API key; empty: search without an account
+    jira: JiraSettings = JiraSettings()  # Jira Cloud, for issues the user approves (app/jira.py)
     instructions: str = ""  # the user's own instructions to the model, in every chat (agent/instructions.py)
     appearance: Appearance = Appearance()
     notifications: Notifications = Notifications()
@@ -179,9 +195,10 @@ class Settings(BaseModel):
     def view(self) -> dict:
         """What the interface is sent: everything but the secrets (the search key: only
         whether one is set; an MCP server's environment: only its names)."""
-        data = self.model_dump(mode="json", exclude={"search_key", "mcp_servers"})
+        data = self.model_dump(mode="json", exclude={"search_key", "mcp_servers", "jira"})
         data["search_key_set"] = bool(self.search_key)
         data["mcp_servers"] = [server.view() for server in self.mcp_servers]
+        data["jira"] = self.jira.view()
         return data
 
 

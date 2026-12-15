@@ -1,60 +1,96 @@
-<!-- A GitHub issue drafted from a task, in a sheet. The model wrote the draft from the task's request and
-     the user reads and edits it. Creating is the approval: only then the core runs gh, and the sheet
-     shows what gh the core used, whether Meitapo installed it, and the address of the new issue. -->
+<!-- An issue drafted from a task, a feature or a review finding, in a sheet. The model wrote the draft from the
+     request and the user reads and edits it. Creating is the approval: only then the core creates the issue
+     (GitHub through gh, Jira through its API), and the sheet shows the address of the new issue. -->
 <script lang="ts">
   import { ApiError } from "../../lib/api";
   import { refusalText, t, tf } from "../../lib/i18n";
-  import { createIssue, draftFeatureIssue, draftFindingIssue, draftIssue, githubStatus, notify } from "../../lib/store.svelte";
-  import type { GithubStatus, IssueDraft, IssueMade } from "../../lib/types";
+  import {
+    createIssue,
+    createJiraIssue,
+    draftFeatureIssue,
+    draftFindingIssue,
+    draftIssue,
+    githubStatus,
+    jiraStatus,
+    notify,
+  } from "../../lib/store.svelte";
+  import type { GithubStatus, IssueDraft, IssueMade, JiraStatus } from "../../lib/types";
   import Sheet from "../ui/Sheet.svelte";
 
   // The draft comes from a task, from a feature (its title and description), or from one review finding.
+  // `target`: GitHub (gh, in the project's repository) or Jira (in the project key the user names).
   let {
     task,
     feature,
     review,
     finding,
+    target = "github",
     onclose,
-  }: { task?: string; feature?: string; review?: string; finding?: string; onclose: () => void } = $props();
+  }: {
+    task?: string;
+    feature?: string;
+    review?: string;
+    finding?: string;
+    target?: "github" | "jira";
+    onclose: () => void;
+  } = $props();
 
   const source = $derived(
     task ? `task:${task}` : feature ? `feature:${feature}` : `finding:${review ?? ""}:${finding ?? ""}`,
   );
 
+  type Made = { url: string; key?: string; installed?: IssueMade["installed"] };
+
   let draft = $state<IssueDraft | null>(null); // as the model wrote it; the repository comes with it
   let title = $state("");
   let body = $state("");
-  let status = $state<GithubStatus | null>(null);
+  let github = $state<GithubStatus | null>(null);
+  let jira = $state<JiraStatus | null>(null);
+  let project = $state(""); // the Jira project key the issue goes to
   let loaded = $state(false);
   let busy = $state(false);
   let error = $state("");
-  let made = $state<IssueMade | null>(null);
+  let made = $state<Made | null>(null);
 
-  const canCreate = $derived(
-    draft !== null && !busy && made === null && title.trim() !== "" && status !== null && status.logged_in !== false,
+  const ready = $derived(
+    target === "jira"
+      ? jira !== null && jira.configured && project.trim() !== ""
+      : github !== null && github.logged_in !== false && draft !== null && draft.repo_code === "",
   );
+  const canCreate = $derived(draft !== null && !busy && made === null && title.trim() !== "" && ready);
 
   function failed(e: unknown) {
     if (e instanceof ApiError) error = refusalText(e.code, e.params, e.message);
     else notify(e);
   }
 
-  // The draft and gh's state, once for this source.
+  // The draft and the state of the service it goes to, once for this source.
   $effect(() => {
     const id = source;
     loaded = false;
     error = "";
-    githubStatus()
-      .then((found) => {
-        if (id === source) status = found;
-      })
-      .catch(failed);
+    if (target === "jira") {
+      jiraStatus()
+        .then((found) => {
+          if (id !== source) return;
+          jira = found;
+          project = found.project;
+        })
+        .catch(failed);
+    } else {
+      githubStatus()
+        .then((found) => {
+          if (id === source) github = found;
+        })
+        .catch(failed);
+    }
     (task ? draftIssue(task) : feature ? draftFeatureIssue(feature) : draftFindingIssue(review ?? "", finding ?? ""))
       .then((found) => {
         if (id !== source) return;
         draft = found;
         title = found.title;
         body = found.body;
+        if (target === "github" && found.repo_code) error = refusalText(found.repo_code, {}, found.repo_code);
       })
       .catch(failed)
       .finally(() => {
@@ -77,7 +113,7 @@
     busy = true;
     error = "";
     try {
-      made = await createIssue(draft.scope, title, body);
+      made = target === "jira" ? await createJiraIssue(title, body, project) : await createIssue(draft.scope, title, body);
     } catch (e) {
       failed(e);
     } finally {
@@ -93,12 +129,25 @@
   }
 </script>
 
-<Sheet title={t("issue.title")} text={t("issue.text")} wide {onclose}>
+<Sheet title={t(target === "jira" ? "jira.issue.title" : "issue.title")} text={t(target === "jira" ? "jira.issue.text" : "issue.text")} wide {onclose}>
   {#if error}<div class="err" role="alert">{error}</div>{/if}
   {#if !loaded}<p class="hint">{t("issue.drafting")}</p>{/if}
 
   {#if draft}
-    <div class="where">{t("issue.repo")}: <span class="repo">{draft.repo}</span></div>
+    {#if target === "jira"}
+      <label class="lbl" for="jira-project">{t("jira.project")}</label>
+      <input
+        id="jira-project"
+        class="inp mono"
+        bind:value={project}
+        disabled={made !== null}
+        autocomplete="off"
+        spellcheck="false"
+        onkeydown={keydown}
+      />
+    {:else}
+      <div class="where">{t("issue.repo")}: <span class="repo">{draft.repo}</span></div>
+    {/if}
     <label class="lbl" for="issue-title">{t("issue.field.title")}</label>
     <input
       id="issue-title"
@@ -120,7 +169,11 @@
     ></textarea>
   {/if}
 
-  {#if status}<p class="hint">{ghLine(status)}</p>{/if}
+  {#if target === "jira" && jira}
+    <p class="hint">{jira.configured ? tf("jira.where", { site: jira.site }) : t("jira.not_set")}</p>
+  {:else if github}
+    <p class="hint">{ghLine(github)}</p>
+  {/if}
 
   {#if made}
     <div class="made" role="status">

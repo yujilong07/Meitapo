@@ -217,6 +217,9 @@
                 <button class="btn ghost small" onclick={() => (app.overlay = { kind: "issue", review: review.id, finding: finding.id })}>
                   <CircleDot size={14} /> {t("review.issue")}
                 </button>
+                <button class="btn ghost small" onclick={() => (app.overlay = { kind: "issue", review: review.id, finding: finding.id, target: "jira" })}>
+                  <CircleDot size={14} /> {t("review.jira")}
+                </button>
               </div>
               {#if text(finding, "text")}
                 <div class="markdown explanation">{@html renderMarkdown(text(finding, "text"))}</div>

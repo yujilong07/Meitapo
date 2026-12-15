@@ -40,11 +40,13 @@ from meitapo.agent import issue_draft
 from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
+from meitapo.app.jira import JiraService
 from meitapo.app.market import ModelMarket
 from meitapo.app.notifier import Kind
 from meitapo.app.projects import ProjectError
 from meitapo.app.runtime import ModelRuntime, RuntimeBusy
 from meitapo.errors import Refusal
+from meitapo.jira import api as jira_api
 from meitapo.planner import SpeedPreference
 from meitapo.settings import Appearance, Notifications, Settings, load_settings, update_settings
 
@@ -74,6 +76,7 @@ class AppContext:
     mcp: McpHub | None = None  # the MCP servers the user added, running
     market: ModelMarket | None = None  # the model store
     github: GithubService | None = None  # GitHub issues through the gh program (app/github.py)
+    jira: JiraService | None = None  # Jira Cloud issues through its REST API (app/jira.py)
     # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
     notify: Callable[[str, str, str, Kind, bool], bool] | None = None
     # Shows a project's folder in the file manager (app/folders.py); None where there is no desktop (tests).
@@ -112,13 +115,35 @@ class IssueRequest(BaseModel):
     body: str
 
 
+class JiraIssueRequest(BaseModel):
+    title: str
+    body: str
+    project: str = ""  # the project key the sheet names; "" keeps the one in the settings
+
+
 # The GitHub service's refusals that are not the user's input: a download or a gh failure is 502.
 _GITHUB_STATUS = {"github.download_failed": 502, "github.failed": 502}
+# Jira's refusals: what Jira or its network did is 502 (a rejection too); what the user typed is 422.
+_JIRA_STATUS = {
+    "jira.unreachable": 502, "jira.failed": 502, "jira.rejected": 502, "jira.unauthorized": 502,
+    "jira.no_project": 404, "jira.not_configured": 409, "jira.no_issue_type": 409,
+    "jira.bad_site": 422, "jira.bad_project": 422, "jira.title_empty": 422, "jira.title_long": 422,
+    "jira.body_long": 422,
+}  # fmt: skip
 
 
 class ChooseRequest(BaseModel):
     id: str
     quant: str
+
+
+class JiraPatch(BaseModel):
+    """Jira's settings as the window sends them: a field left out keeps its value; "" removes it."""
+
+    site: str | None = None
+    email: str | None = None
+    token: str | None = None  # never sent back: the settings say only whether one is set
+    project: str | None = None
 
 
 class SettingsPatch(BaseModel):
@@ -129,6 +154,7 @@ class SettingsPatch(BaseModel):
     notifications: Notifications | None = None
     search_key: str | None = None  # "" removes the key
     instructions: str | None = Field(default=None, max_length=USER_LENGTH)  # "" removes them
+    jira: JiraPatch | None = None
 
 
 class WorkspacesRequest(BaseModel):
@@ -275,6 +301,17 @@ def _refuse(status: int, message: str, code: str, **params: object) -> HTTPExcep
     return error
 
 
+def _check_jira_patch(patch: JiraPatch) -> None:
+    """A site or a project key that cannot be used is refused when it is saved, not at the first issue."""
+    try:
+        if patch.site:
+            jira_api.check_site(patch.site)
+        if patch.project:
+            jira_api.check_project(patch.project)
+    except Refusal as exc:
+        raise _refuse(422, str(exc), exc.code, **exc.params) from exc
+
+
 def create_app(ctx: AppContext) -> FastAPI:
     allowed_hosts = {f"127.0.0.1:{ctx.port}", f"localhost:{ctx.port}"}
     allowed_origins = {f"http://{h}" for h in allowed_hosts}
@@ -348,7 +385,20 @@ def create_app(ctx: AppContext) -> FastAPI:
         for name in ("search_key", "instructions"):
             if name in update:
                 update[name] = update[name].strip()
-        settings: Settings = update_settings(lambda current: current.model_copy(update=update), ctx.settings_path)
+        jira = update.pop("jira", None)
+        if jira is not None:
+            _check_jira_patch(jira)
+
+        def change(current: Settings) -> Settings:
+            new = current.model_copy(update=update)
+            if jira is None:
+                return new
+            fields = {name: value.strip() for name, value in jira.model_dump(exclude_none=True).items()}
+            if fields.get("project"):
+                fields["project"] = jira_api.check_project(fields["project"])  # saved as Jira writes it
+            return new.model_copy(update={"jira": current.jira.model_copy(update=fields)})
+
+        settings: Settings = update_settings(change, ctx.settings_path)
         ctx.bus.publish("settings", settings=settings.view())
         return settings.view()
 
@@ -825,10 +875,34 @@ def create_app(ctx: AppContext) -> FastAPI:
     async def github_status() -> dict:
         return (await asyncio.to_thread(_github().status)).model_dump(mode="json")
 
+    # -- Jira issues (app/jira.py, decision 95): the same sheet, created on approval -----------
+
+    def _jira() -> JiraService:
+        if ctx.jira is None:
+            raise _refuse(404, "no Jira service", "jira.not_ready")
+        return ctx.jira
+
+    @app.get("/api/jira/status")
+    def jira_status() -> dict:
+        return _jira().status().model_dump(mode="json")
+
+    @app.post("/api/jira/issues")
+    async def create_jira_issue(req: JiraIssueRequest) -> dict:
+        try:
+            made = await asyncio.to_thread(_jira().create_issue, req.title, req.body, req.project)
+        except Refusal as exc:
+            raise _refuse(_JIRA_STATUS.get(exc.code, 409), str(exc), exc.code, **exc.params) from exc
+        return made.model_dump(mode="json")
+
     async def _draft_answer(folder: Path, draft: issue_draft.Draft, scope: str) -> dict:
-        """The draft as the sheet shows it. `scope` is where the approved issue is created (its routes)."""
-        repo = await asyncio.to_thread(_github_call, lambda: _github().repo_of(folder))
-        return {"title": draft.title, "body": draft.body, "repo": repo, "scope": scope}
+        """The draft as the sheet shows it. `scope` is where the approved issue is created (its routes).
+        A folder with no GitHub remote still gets its draft (a Jira issue needs no repository): the code
+        says why there is no repository, and the GitHub sheet refuses with it."""
+        try:
+            repo, code = await asyncio.to_thread(_github().repo_of, folder), ""
+        except Refusal as exc:
+            repo, code = "", exc.code
+        return {"title": draft.title, "body": draft.body, "repo": repo, "repo_code": code, "scope": scope}
 
     async def _project_draft_answer(project_id: str, draft: issue_draft.Draft) -> dict:
         try:

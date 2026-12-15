@@ -298,7 +298,8 @@ export interface ProjectMemory {
 export interface IssueDraft {
   title: string;
   body: string;
-  repo: string; // owner/name, the project's GitHub remote
+  repo: string; // owner/name, the project's GitHub remote; "" when it has none
+  repo_code: string; // why there is no repository (github.no_remote, ...); "" when there is one
   scope: string; // where the approved issue is created: /projects/<id> or /reviews/<id>
 }
 
@@ -317,6 +318,32 @@ export interface IssueMade {
   installed: { version: string; path: string; source: string } | null; // set when this call installed gh
 }
 
+// Jira Cloud (decision 95): the settings say whether a token is set, never the token itself.
+export interface JiraStatus {
+  configured: boolean; // a site, an email and a token are saved
+  site: string;
+  project: string; // the default project key, "" when none is saved
+}
+
+export interface JiraIssueMade {
+  key: string; // e.g. SHOP-12
+  url: string;
+}
+
+export interface JiraSettingsView {
+  site: string;
+  email: string;
+  project: string;
+  token_set: boolean;
+}
+
+export interface JiraPatch {
+  site?: string;
+  email?: string;
+  token?: string;
+  project?: string;
+}
+
 export interface ProjectSkill {
   name: string;
   shown: string;
@@ -329,6 +356,7 @@ export type Share = 100 | 75 | 50 | 25;
 export interface Settings {
   thinking: boolean;
   search_key_set: boolean; // the key itself is never sent to the interface
+  jira: JiraSettingsView;
   instructions: string; // the user's own instructions, in every chat
   workspaces: Workspace[];
   command_rules: CommandRule[];

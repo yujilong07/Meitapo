@@ -39,6 +39,10 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_sandbox.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_jira.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -54,6 +58,9 @@ when every check passes.
   the chat's earlier request, run next from the menu and from a queued card (the core's queue
   order is read after each click), open folder (the core's opener gets the project's folder), and
   the project memory sheet (read, save by button and Ctrl+Enter, discard, skills listed).
+- `check_jira.py`: a Jira issue from a feature, through the settings form: the token is saved and never shown
+  back, the sheet takes the project key from the settings, nothing is sent before create, the address of the
+  issue is shown, and Jira (a mock transport, nothing reaches Atlassian) got the approved title and body.
 - `check_sandbox.py`: the command cards of a chat: one run in a sandbox, one without it (bubblewrap
   missing; the reason comes from its code), and one the guard found risks in (asked each time). The window has
   no script errors.

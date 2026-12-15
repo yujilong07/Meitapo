@@ -31,6 +31,7 @@
     pickFolder,
     restartModel,
     setInstructions,
+    setJira,
     setSearchKey,
     addCommandRule,
     addHook,
@@ -47,7 +48,7 @@
     setThinking,
     setWorkspaces,
   } from "../lib/store.svelte";
-  import type { CommandRule, Hook, Share, Speed, Workspace } from "../lib/types";
+  import type { CommandRule, Hook, JiraPatch, Share, Speed, Workspace } from "../lib/types";
   import Segmented from "./ui/Segmented.svelte";
   import Switch from "./ui/Switch.svelte";
 
@@ -126,7 +127,7 @@
       ],
     },
     { id: "access", icon: Shield, color: "#30b158", groups: [{ id: "folders" }, { id: "commands" }, { id: "hooks" }] },
-    { id: "integrations", icon: Plug, color: "#5e5ce6", groups: [{ id: "search" }, { id: "mcp" }] },
+    { id: "integrations", icon: Plug, color: "#5e5ce6", groups: [{ id: "search" }, { id: "jira" }, { id: "mcp" }] },
     { id: "instructions", icon: FileText, color: "#f29a12", groups: [{ id: "instructions" }] },
     {
       id: "look",
@@ -241,6 +242,30 @@
     event.preventDefault();
     if (key.trim()) run(() => setSearchKey(key).then(() => (key = "")));
   }
+
+  // -- Jira (decision 95): a field left empty keeps what is saved; the token is never shown back --
+  let jiraSite = $state("");
+  let jiraEmail = $state("");
+  let jiraToken = $state("");
+  let jiraProject = $state("");
+  function saveJira(event: SubmitEvent) {
+    event.preventDefault();
+    const patch: JiraPatch = {};
+    if (jiraSite.trim()) patch.site = jiraSite;
+    if (jiraEmail.trim()) patch.email = jiraEmail;
+    if (jiraToken.trim()) patch.token = jiraToken;
+    if (jiraProject.trim()) patch.project = jiraProject;
+    if (Object.keys(patch).length === 0) return;
+    run(() =>
+      setJira(patch).then(() => {
+        jiraSite = "";
+        jiraEmail = "";
+        jiraToken = "";
+        jiraProject = "";
+      }),
+    );
+  }
+  const removeJira = () => run(() => setJira({ site: "", email: "", token: "", project: "" }));
 
   // -- command rules (agent/permissions.py): the core checks each pattern ----------------
 
@@ -542,6 +567,24 @@
           </form>
         {/if}
       </div>
+    </div>
+  {:else if group.id === "jira"}
+    <div class="rows">
+      <div class="srow">
+        <div class="tx"><b>{settings?.jira.site || t("jira.none")}</b></div>
+        <span class="tag" class:ac={settings?.jira.token_set}>{settings?.jira.token_set ? t("jira.token.set") : t("jira.token.unset")}</span>
+      </div>
+      <form class="addrow jira-form" onsubmit={saveJira}>
+        <input class="inp mono" autocomplete="off" placeholder={settings?.jira.site || t("jira.site.placeholder")} bind:value={jiraSite} />
+        <input class="inp" autocomplete="off" placeholder={settings?.jira.email || t("jira.email.placeholder")} bind:value={jiraEmail} />
+        <input class="inp mono" type="password" autocomplete="off" placeholder={settings?.jira.token_set ? t("jira.token.keep") : t("jira.token.placeholder")} bind:value={jiraToken} />
+        <input class="inp mono" autocomplete="off" placeholder={settings?.jira.project || t("jira.project.placeholder")} bind:value={jiraProject} />
+        <div class="actions">
+          {#if settings?.jira.token_set}<button class="btn small danger" type="button" onclick={removeJira}>{t("jira.remove")}</button>{/if}
+          <button class="btn small" type="submit">{t("jira.save")}</button>
+        </div>
+      </form>
+      <p class="note">{t("jira.hint")}</p>
     </div>
   {:else if group.id === "mcp"}
     <div class="rows">
@@ -1025,6 +1068,20 @@
 
   .addrow {
     padding-right: 14px;
+  }
+
+  /* Jira: two fields to a row, the buttons under them (the placeholders show what is saved). */
+  .jira-form {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 10px;
+  }
+
+  .jira-form .actions {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
   }
 
   .grow {

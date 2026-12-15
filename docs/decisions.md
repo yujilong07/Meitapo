@@ -2177,3 +2177,39 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   command still runs by its rule); pytest 1069 passed by default and 1068 passed with 1 skipped with
   `MEITAPO_TESTS_SANDBOXED=1`; ruff and mypy clean (98 files); WebKitGTK [check_sandbox.py](tools/ui-check/check_sandbox.py)
   4 of 4 (a card with the risks reads "asked each time: deletes files, sends data out"; screenshot read).
+
+## 95. Jira issues: Jira Cloud through its REST API, a token in the settings, created on approval (2026-12-15)
+
+- Problem: the owner wants issues in Jira as well as in GitHub. Jira has no CLI here, so an account is needed. The
+  owner asked whether the site is Jira Cloud or the owner's own server, and left the choice to me; the owner had
+  already chosen a token kept in the settings.
+- Decision: Jira Cloud only: a site on atlassian.net, REST API v3, basic auth with the account's email and an API
+  token ([api.py](src/meitapo/jira/api.py)). The token is kept in `settings.json`, as the Brave key is. The site must
+  be https on atlassian.net and nothing else, so a typo in the settings cannot send the token to another host. A
+  Jira issue is drafted by the model exactly as a GitHub one (the same sheet, with the Jira target) and created only
+  when the user presses create ([jira.py](src/meitapo/app/jira.py)). The project key is kept in the settings or typed
+  in the sheet. The issue type is "Task" when the project has it, else its first type that is not a subtask. The
+  description is plain text in Jira's document format (paragraphs and line breaks).
+- The settings never carry the token back: the window gets `token_set`. A site or a project key that cannot work is
+  refused when it is saved (422), not at the first issue. A field left empty keeps what is saved.
+- Drafts no longer depend on a GitHub remote: the draft says why there is no repository (`repo_code`, e.g.
+  `github.no_remote`), so a Jira issue works in any folder; the GitHub sheet shows that reason and keeps create off.
+- Why Cloud: it has API tokens, so no OAuth flow (which would need a registered app and a redirect back to a local
+  address). Server and Data Center use other hosts and tokens; a second host rule is added when the owner needs one,
+  not guessed now.
+- Rejected: OAuth (see above); the OS keyring (the GitHub login stays in gh; a keyring is a new dependency, and the
+  owner chose the settings); a list of the projects from Jira (the key is typed once, and a list would be more calls
+  the user did not ask for).
+- Not done: a check against a real Jira site (no site or token was used: the REST answers are the documented ones,
+  and the tests use a mock transport, so the owner must try one issue with their own site before relying on it); the
+  issue types other than Task; reading issues back; attachments.
+- CHECKED: [test_jira.py](tests/test_jira.py) (the site rules, the project key, the title and body limits, the
+  document format, the issue type, the request with the token in basic auth only, nothing sent for a refused title or
+  site, each Jira answer as its code, the token in no message, the settings view, the routes, a patch that keeps or
+  removes fields) and [test_issue_draft.py](tests/test_issue_draft.py) (a draft without a GitHub remote); pytest 1115
+  passed by default and 1114 passed with 1 skipped with `MEITAPO_TESTS_SANDBOXED=1`; ruff and mypy clean (101 files);
+  `npm --prefix frontend run check` 0 errors 0 warnings; build OK. WebKitGTK [check_jira.py](tools/ui-check/check_jira.py)
+  13 of 13 (the settings form saves, the token is never shown, the sheet takes the key, nothing is sent before create,
+  the address is shown, the mock Jira got the title and body); [check_issue.py](tools/ui-check/check_issue.py) 14 of 14
+  (the GitHub sheet unchanged), and the other checks pass (projects 19, panes 13, sandbox 4). Screenshots read: the
+  settings form and the sheet.

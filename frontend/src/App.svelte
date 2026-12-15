@@ -144,6 +144,7 @@
       feature={app.overlay.feature}
       review={app.overlay.review}
       finding={app.overlay.finding}
+      target={app.overlay.target ?? "github"}
       onclose={close}
     />
   {:else if app.overlay?.kind === "project"}

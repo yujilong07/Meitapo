@@ -190,11 +190,23 @@ def test_the_draft_and_the_creation_go_through_the_api(api):
 
         draft = client.post(f"/api/tasks/{task_id}/issue/draft", headers=HEADERS)
         assert draft.status_code == 200
-        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "scope": f"/projects/{pid}"}
+        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "repo_code": "", "scope": f"/projects/{pid}"}
 
         made = client.post(f"/api/projects/{pid}/issues", headers=HEADERS, json={"title": "Cart page", "body": "Show the cart."})
         assert made.status_code == 200
         assert made.json() == {"url": URL, "installed": None}
+
+
+def test_a_draft_comes_even_without_a_github_remote_and_says_why(api):
+    """A Jira issue needs no repository: the draft is still there, with the reason and no repository."""
+    ctx, pid, task_id = api
+    ctx.github = GithubService(runner=fake_gh(remote=None), root=Path("tools"), platform=("linux", "amd64"))
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        draft = client.post(f"/api/tasks/{task_id}/issue/draft", headers=HEADERS)
+    assert draft.status_code == 200
+    assert draft.json() == {
+        "title": "Cart page", "body": "Show the cart.", "repo": "", "repo_code": "github.no_remote", "scope": f"/projects/{pid}",
+    }  # fmt: skip
 
 
 def test_creating_without_a_github_remote_is_refused_with_its_code(api):
@@ -258,7 +270,7 @@ def test_a_feature_draft_goes_through_the_api_and_a_missing_one_is_404(api):
     with TestClient(create_app(ctx), base_url=ORIGIN) as client:
         draft = client.post(f"/api/features/{feature_id}/issue/draft", headers=HEADERS)
         assert draft.status_code == 200
-        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "scope": f"/projects/{pid}"}
+        assert draft.json() == {"title": "Cart page", "body": "Show the cart.", "repo": "owner/repo", "repo_code": "", "scope": f"/projects/{pid}"}
         missing = client.post("/api/features/none/issue/draft", headers=HEADERS)
     assert missing.status_code == 404
     assert missing.json()["code"] == "feature.missing"
@@ -324,7 +336,7 @@ def test_a_review_finding_goes_through_the_api_one_issue_per_finding(tmp_path: P
     with TestClient(create_app(ctx), base_url=ORIGIN) as client:
         draft = client.post(f"/api/reviews/{review.id}/findings/{finding_id}/issue/draft", headers=HEADERS)
         assert draft.status_code == 200
-        assert draft.json() == {"title": "Fix the cart total", "body": "Apply the discount.", "repo": "owner/repo", "scope": f"/reviews/{review.id}"}
+        assert draft.json() == {"title": "Fix the cart total", "body": "Apply the discount.", "repo": "owner/repo", "repo_code": "", "scope": f"/reviews/{review.id}"}
         made = client.post(f"/api/reviews/{review.id}/issues", headers=HEADERS, json={"title": "Fix the cart total", "body": "Apply the discount."})
         assert made.json() == {"url": URL, "installed": None}
         missing = client.post(f"/api/reviews/{review.id}/findings/nope/issue/draft", headers=HEADERS)
