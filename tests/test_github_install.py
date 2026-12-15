@@ -128,3 +128,11 @@ def test_a_file_that_is_not_an_archive_is_refused_as_a_bad_archive(tmp_path: Pat
     assert refused.value.code == "github.bad_archive"
     assert install.installed_program(root, "linux") is None
     assert not any(path.is_file() for path in (tmp_path / "tools").rglob("*"))  # neither archive nor program
+
+
+def test_a_folder_that_cannot_be_written_is_an_install_refusal_not_a_crash(tmp_path: Path):
+    blocker = tmp_path / "tools"
+    blocker.write_text("a file where the folder should be")  # so the folder cannot be made
+    with serving(LINUX) as client, pytest.raises(Refusal) as refused:
+        install.install(client, asset_for("gh_2.107.0_linux_amd64.tar.gz", LINUX, "linux"), blocker / "gh-2.107.0")
+    assert refused.value.code == "github.install_failed"

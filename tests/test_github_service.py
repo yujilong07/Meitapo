@@ -163,3 +163,11 @@ def test_the_remote_is_read_from_origin_of_the_project_folder(system_gh, tmp_pat
     assert service(tmp_path, runner).repo_of(FOLDER) == "owner/repo"
     assert runner.calls[0][0] == ["git", "-C", str(FOLDER), "remote", "get-url", "origin"]
 
+
+def test_a_git_that_hangs_is_a_refusal_not_a_crash(system_gh, tmp_path: Path):
+    def hangs(argv: list[str], stdin: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
+
+    with pytest.raises(Refusal) as refused:
+        service(tmp_path, hangs).repo_of(FOLDER)
+    assert refused.value.code == "github.failed"

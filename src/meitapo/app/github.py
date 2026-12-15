@@ -12,6 +12,7 @@ Errors the user sees are Refusals with codes the interface translates.
 from __future__ import annotations
 
 import shutil
+import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -88,7 +89,7 @@ class GithubService:
         `github.no_remote` when there is none (or it is not on github.com)."""
         try:
             done = self._runner(["git", "-C", str(folder), "remote", "get-url", "origin"], "", cli.PROBE_TIMEOUT)
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             raise Refusal(f"git could not run: {exc}", "github.failed", detail=exc) from exc
         repo = cli.parse_remote(done.stdout) if done.returncode == 0 else None
         if repo is None:

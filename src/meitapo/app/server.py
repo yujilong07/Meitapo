@@ -842,7 +842,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         try:
             project_id, draft = await ctx.chats.draft_issue(task_id)
         except ChatError as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise _refuse(404 if exc.code == "task.missing" else 409, str(exc), exc.code, **exc.params) from exc
         return await _project_draft_answer(project_id, draft)
 
     @app.post("/api/features/{feature_id}/issue/draft")
@@ -852,7 +852,7 @@ def create_app(ctx: AppContext) -> FastAPI:
         except ProjectError as exc:
             raise _refuse(404 if exc.code in ("feature.missing", "project.missing") else 409, str(exc), exc.code, **exc.params) from exc
         except ChatError as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise _refuse(409, str(exc), exc.code, **exc.params) from exc
         return await _project_draft_answer(project_id, draft)
 
     @app.post("/api/reviews/{review_id}/findings/{finding_id}/issue/draft")

@@ -91,24 +91,31 @@ def install(client: httpx.Client, asset: Asset, root: Path) -> Path:
     `github.bad_archive`. A partial download is not resumed: the archive is small, and a
     partial file is deleted first so a resume cannot skip the checksum."""
     archive = root.parent / asset.name
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    archive.unlink(missing_ok=True)
-    archive.with_name(archive.name + ".part").unlink(missing_ok=True)
+    try:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.unlink(missing_ok=True)
+        archive.with_name(archive.name + ".part").unlink(missing_ok=True)
+    except OSError as exc:
+        raise Refusal(f"the GitHub CLI folder cannot be written: {exc}", "github.install_failed", detail=exc) from exc
     try:
         # size 0: the release does not list it here; the checksum is what is checked
         download_file(client, asset_url(asset), archive, RemoteFile(asset.name, 0, asset.sha256))
     except (DownloadError, httpx.HTTPError) as exc:
         raise Refusal(f"the GitHub CLI could not be downloaded: {exc}", "github.download_failed", detail=exc) from exc
+    except OSError as exc:
+        raise Refusal(f"the GitHub CLI could not be saved: {exc}", "github.install_failed", detail=exc) from exc
     program = root / "bin" / program_name(asset.os)
     staging = program.with_name(program.name + ".part")
-    program.parent.mkdir(parents=True, exist_ok=True)
     try:
+        program.parent.mkdir(parents=True, exist_ok=True)
         _copy_program(archive, staging, program_name(asset.os))
         if asset.os != "windows":
             staging.chmod(0o755)
         staging.replace(program)
-    except (OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+    except (zipfile.BadZipFile, tarfile.TarError) as exc:
         raise Refusal(f"the GitHub CLI archive could not be read: {exc}", "github.bad_archive") from exc
+    except OSError as exc:
+        raise Refusal(f"the GitHub CLI could not be installed: {exc}", "github.install_failed", detail=exc) from exc
     finally:
         archive.unlink(missing_ok=True)
         staging.unlink(missing_ok=True)  # left only when copying failed; a finished one was moved

@@ -2115,3 +2115,8 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   [check_issue.py](tools/ui-check/check_issue.py) 14 of 14, including a seeded review: the finding's button opens the
   sheet, the draft asks the model about that finding, and the issue is created once (the fake gh records one call).
   The finding screenshot read: the button sits under the title in a narrow pane, not hidden.
+- REVIEW (code-review, medium, branch against main; no fixes applied by the review): four findings. Fixed: a missing
+  task is 404 (was 409); a folder that cannot be written, a timed-out git, and the home scrub that matched a longer
+  folder name (`/home/ann` in `/home/annie`). Not done: the remote is checked after the model drafts (a nit: a
+  project without a GitHub remote waits for the draft before the refusal). Not a finding: the codes reach the
+  window through the cause chain (a test pins `model.not_ready` and `task.missing` in the response).

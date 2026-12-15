@@ -50,6 +50,11 @@ def test_the_home_folder_is_written_as_a_tilde_so_the_path_does_not_reach_github
     assert draft == issue_draft.Draft("Fix ~/shop", "Edit ~/shop/cart.py")
 
 
+def test_only_the_whole_home_folder_is_written_as_a_tilde():
+    text = "/home/ann/shop and /home/annie/notes and /home/ann.bak/x and (/home/ann)"
+    assert issue_draft.scrub(text, "/home/ann") == "~/shop and /home/annie/notes and /home/ann.bak/x and (~)"
+
+
 def test_a_root_home_is_not_scrubbed_everywhere():
     assert issue_draft.scrub("/usr/bin/gh", "/") == "/usr/bin/gh"
 
@@ -326,3 +331,13 @@ def test_a_review_finding_goes_through_the_api_one_issue_per_finding(tmp_path: P
         gone = client.post("/api/reviews/none/issues", headers=HEADERS, json={"title": "T", "body": ""})
     assert (missing.status_code, missing.json()["code"]) == (404, "review.finding_missing")
     assert (gone.status_code, gone.json()["code"]) == (404, "review.missing")
+
+
+def test_a_draft_refused_by_the_model_being_off_reaches_the_window_with_its_code(api):
+    ctx, _, task_id = api
+    ctx.chats._base_url = lambda: None  # the model is not running
+    with TestClient(create_app(ctx), base_url=ORIGIN) as client:
+        refused = client.post(f"/api/tasks/{task_id}/issue/draft", headers=HEADERS)
+        unknown = client.post("/api/tasks/none/issue/draft", headers=HEADERS)
+    assert (refused.status_code, refused.json()["code"]) == (409, "model.not_ready")
+    assert (unknown.status_code, unknown.json()["code"]) == (404, "task.missing")

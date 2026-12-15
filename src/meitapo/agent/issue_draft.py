@@ -8,6 +8,7 @@ the user's home path to GitHub.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -56,7 +57,7 @@ def scrub(text: str, home: str) -> str:
     """The text with the user's home folder written as `~`. Nothing when `home` is empty or the root."""
     if len(home) <= 1:
         return text
-    return text.replace(home, "~")
+    return re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
 
 
 def finding_request(
