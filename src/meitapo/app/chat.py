@@ -45,6 +45,7 @@ from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, mcp, permissions
+from meitapo.agent import split as feature_split
 from meitapo.agent import hooks as userhooks
 from meitapo.agent import contract as taskcontract
 from meitapo.agent import plan as taskplan
@@ -1246,6 +1247,28 @@ class ChatService:
         self._register(chat)
         self._publish_projects()
         return feature
+
+    async def split_project(self, project_id: str, request: str) -> tuple[_projects.Feature, ...]:
+        """A big request split into features (agent/split.py), each with its own chat and none
+        started: the user starts them one by one, each with a fresh context. Refuses a request
+        that is too long (it is not cut) and a split the model could not make."""
+        self.projects.get(project_id)  # refuses an unknown project
+        text = request.strip()
+        if not text:
+            raise _projects.ProjectError("the request to split is empty")
+        if len(text) > feature_split.REQUEST_LENGTH:
+            raise _projects.ProjectError(
+                f"the request is longer than {feature_split.REQUEST_LENGTH} characters: split it in parts"
+            )
+        base_url = self._base_url()
+        if base_url is None:
+            raise _projects.ProjectError("the model is not running: start it, then split the request")
+        async with self._client_factory() as client:
+            try:
+                drafts = await feature_split.derive(client, base_url, text)
+            except (structured.StructuredError, httpx.HTTPError) as exc:
+                raise _projects.ProjectError(f"the request could not be split: {exc}") from exc
+        return tuple(self.new_feature(project_id, draft.title, draft.details) for draft in drafts)
 
     def update_feature(
         self, feature_id: str, title: str | None = None, details: str | None = None, done: bool | None = None

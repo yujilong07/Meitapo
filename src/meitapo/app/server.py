@@ -222,6 +222,10 @@ class FeatureRequest(BaseModel):
     details: str = ""
 
 
+class SplitRequest(BaseModel):
+    request: str
+
+
 class FeaturePatch(BaseModel):
     title: str | None = None
     details: str | None = None
@@ -698,6 +702,14 @@ def create_app(ctx: AppContext) -> FastAPI:
             return ctx.chats.new_feature(project_id, req.title, req.details).model_dump(mode="json")
         except ProjectError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/projects/{project_id}/split")
+    async def split_project(project_id: str, req: SplitRequest) -> dict:
+        try:
+            made = await ctx.chats.split_project(project_id, req.request)
+        except ProjectError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"features": [feature.model_dump(mode="json") for feature in made]}
 
     @app.patch("/api/features/{feature_id}")
     async def update_feature(feature_id: str, req: FeaturePatch) -> dict:

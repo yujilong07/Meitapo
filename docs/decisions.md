@@ -1839,3 +1839,29 @@ Meitapo, not for one in daily use, and only the user knows which it is.
 - CHECKED: [test_skills.py](tests/test_skills.py) (the naming rule, links to secrets and files that are
   not .md left out, the listing, a long listing cut and said, the prompt, read_file); memory and
   instruction tests still pass.
+
+## 79. A big request is split into features the user starts one by one (2026-12-15)
+
+- Problem: a big request (a whole booking service) runs as one long task in one chat, and its
+  context grows with every step. The owner's plan asked for an orchestrator that splits such a request
+  into features, each with a fresh context.
+- Fix: `POST /api/projects/{id}/split` with the request. The model answers a form of at most eight
+  features (title and details, from the request only); each becomes a feature with its own chat, none
+  started. The user starts each with the existing start, so every feature begins with a fresh context
+  and no run begins without a click. In the new-task sheet, with a project chosen, "Split into features"
+  sends the request there instead ([split.py](src/meitapo/agent/split.py), [chat.py](src/meitapo/app/chat.py)).
+- Refused, never cut: a request longer than 12000 characters ("split it in parts"); no model running;
+  a form with no feature. Nothing is created in those cases.
+- Rejected: starting the features one after another (a run the user did not choose; each start stays
+  a choice, and a queue can come later as an option); one long chat that summarises between features
+  (a fresh context per feature is the point of the split).
+- Not done: the model does not check that the features cover the request (the user edits them, or
+  splits again); the order is the model's, not enforced; a feature that depends on another is only
+  as safe as the order the user starts them in.
+- NOT MEASURED: the quality of a real model's split. The scripted tests pin the form, the refusals and
+  the features made.
+- CHECKED: [test_split.py](tests/test_split.py) (13 pass: the form parsed with blanks dropped and at most
+  eight features, a bad form refused, the model asked for a form, the features with their own chats none
+  started, the three refusals making nothing, the API refusal while no model runs); ruff and mypy clean;
+  the frontend type check (0 errors) and build (no warnings). NOT CHECKED: the new-task sheet in
+  WebKitGTK; a split with a real model.

@@ -6,7 +6,7 @@
   import Folder from "@lucide/svelte/icons/folder";
   import { t, tf } from "../../lib/i18n";
   import { listed, placeOfKey, placeProject, startTask } from "../../lib/nav.svelte";
-  import { app, notify, setThinking } from "../../lib/store.svelte";
+  import { app, notify, setThinking, splitProject } from "../../lib/store.svelte";
   import Sheet from "../ui/Sheet.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
@@ -15,6 +15,7 @@
   // svelte-ignore state_referenced_locally
   let where = $state(placeProject()?.id ?? placeOfKey(app.sel)?.id ?? "");
   let busy = $state(false);
+  let split = $state(false); // in a project: the request becomes features, none started
 
   const ready = $derived(app.runtime?.phase === "ready");
   const thinking = $derived(app.settings?.thinking ?? false);
@@ -26,7 +27,8 @@
     if (!value || !ready || busy) return;
     busy = true;
     try {
-      await startTask(value, where || null);
+      if (split && where) await splitProject(where, value);
+      else await startTask(value, where || null);
       onclose();
     } catch (error) {
       notify(error);
@@ -55,7 +57,15 @@
       <button type="button" class="pill" class:on={thinking} title={t("settings.thinking.desc")} onclick={() => setThinking(!thinking).catch(notify)}>
         <Brain size={14} />{t("composer.thinking")}
       </button>
+      {#if where}
+        <button type="button" class="pill" class:on={split} aria-pressed={split} title={t("task.new.split.hint")} onclick={() => (split = !split)}>
+          {t("task.new.split")}
+        </button>
+      {/if}
     </div>
+    {#if split && where}
+      <p class="note">{t("task.new.split.hint")}</p>
+    {/if}
     {#if running}
       <p class="note">{tf("task.new.busy", { title: running.title })}</p>
     {:else if !ready}
@@ -65,7 +75,9 @@
       <span class="faint keys">Ctrl Enter</span>
       <span class="sp"></span>
       <button type="button" class="btn" onclick={onclose}>{t("sheet.cancel")}</button>
-      <button type="submit" class="btn primary" disabled={!text.trim() || !ready || busy}>{running ? t("task.new.queue") : t("task.new.start")}</button>
+      <button type="submit" class="btn primary" disabled={!text.trim() || !ready || busy}>
+        {split && where ? t("task.new.split.go") : running ? t("task.new.queue") : t("task.new.start")}
+      </button>
     </div>
   </form>
 </Sheet>

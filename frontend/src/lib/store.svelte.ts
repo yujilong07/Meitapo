@@ -446,6 +446,11 @@ export async function deleteProject(id: string): Promise<void> {
   if (app.nav === id) app.nav = "loose";
 }
 
+/** A big request split into features the model proposes. None starts by itself: the user starts each. */
+export async function splitProject(projectId: string, request: string): Promise<void> {
+  await post(`/projects/${projectId}/split`, { request });
+}
+
 /** Start a feature that was added but not started (features of the first projects view). */
 export async function startFeature(feature: Feature): Promise<void> {
   await post(`/features/${feature.id}/start`, {});
