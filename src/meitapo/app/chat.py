@@ -3214,8 +3214,8 @@ class ChatService:
         """What the card of a file change shows: the change, and why it is asked about when its
         folder would not ask (a file that runs code by itself, agent/guard.py)."""
         policy = self._policy_for(chat.id)
-        runs = policy is not None and policy.runs_code(Path(change.path))
-        return _view(change, (guard.RUNS_CODE,) if runs else ())
+        asked = policy is not None and policy.asked_for_code(Path(change.path))
+        return _view(change, (guard.RUNS_CODE,) if asked else ())
 
     @staticmethod
     def _sandbox_state(found: sandbox.Probe) -> dict[str, Any]:

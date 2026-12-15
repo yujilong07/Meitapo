@@ -95,12 +95,24 @@ def test_writing_rules(home: Path):
 
 def test_a_file_that_runs_code_is_never_written_without_approval_even_in_an_auto_folder(home: Path):
     p = policy(home, ("project", "auto"))
-    for runner in (".github/workflows/ci.yml", ".githooks/pre-commit", ".husky/pre-commit", ".gitlab-ci.yml", "a/.circleci/c.yml"):
+    for runner in (
+        ".github/workflows/ci.yml", ".github/actions/x/action.yml", ".githooks/pre-commit", ".husky/pre-commit",
+        ".gitlab-ci.yml", "a/.circleci/c.yml", ".pre-commit-config.yaml", "lefthook.yml", "Jenkinsfile", ".envrc",
+        ".vscode/tasks.json", ".travis.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml",
+    ):
         assert p.runs_code(home / "project" / runner)
         assert p.check_write(home / "project" / runner) is False, runner
-    for plain in (".github/CODEOWNERS", "githooks/readme.md", "src/workflows/x.py", "ci.yml"):
+    for plain in (".github/CODEOWNERS", "githooks/readme.md", "src/workflows/x.py", "ci.yml", ".vscode/settings.json"):
         assert not p.runs_code(home / "project" / plain)
         assert p.check_write(home / "project" / plain) is True, plain
+
+
+def test_the_user_is_asked_for_code_only_where_the_folder_would_not_ask(home: Path):
+    auto, read = policy(home, ("project", "auto")), policy(home, ("project", "read"))
+    workflow = home / "project" / ".github" / "workflows" / "ci.yml"
+    assert auto.asked_for_code(workflow) and not read.asked_for_code(workflow)  # a read folder asks anyway
+    assert not auto.asked_for_code(home / "project" / "src" / "app.py")  # an ordinary file
+    assert not auto.asked_for_code(home / "Documents" / "ci.yml")  # not in an auto folder
 
 
 def test_old_settings_values_are_read_safely():

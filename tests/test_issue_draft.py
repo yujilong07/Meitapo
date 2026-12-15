@@ -55,6 +55,12 @@ def test_only_the_whole_home_folder_is_written_as_a_tilde():
     assert issue_draft.scrub(text, "/home/ann") == "~/shop and /home/annie/notes and /home/ann.bak/x and (~)"
 
 
+def test_the_home_folder_ending_a_sentence_or_a_clause_is_still_scrubbed():
+    """The path was left whole when a full stop or a comma came right after it."""
+    text = "Saved to /home/ann. Then /home/ann, and /home/ann- and /home/ann; but /home/ann-x and /home/ann.d/y stay"
+    assert issue_draft.scrub(text, "/home/ann") == "Saved to ~. Then ~, and ~- and ~; but /home/ann-x and /home/ann.d/y stay"
+
+
 def test_a_root_home_is_not_scrubbed_everywhere():
     assert issue_draft.scrub("/usr/bin/gh", "/") == "/usr/bin/gh"
 

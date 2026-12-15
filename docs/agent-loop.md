@@ -242,8 +242,10 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   (`CODE_RUNNERS`: CI workflows, git hooks) is asked even in an "auto" folder, with the risk `runs_code` on its card.
 - **Sandbox** (`agent/sandbox.py`, decisions 93 and 96): an approved command, a hook and a trial run run in
   bubblewrap where it works. The system is read-only; the command's folder, the project's and `~/.cache` are
-  writable (a trial: its copy and `~/.cache` only); secrets and Meitapo's own data are hidden; `/tmp` is private.
-  Where bubblewrap cannot run, they run as before and the card says why.
+  writable (a trial: its copy and `~/.cache` only); secrets and Meitapo's own data are hidden; `/tmp` is private;
+  what runs code later (`.git/hooks`, `.git/config`, CI files) is read-only inside the writable folders; variables
+  that look like secrets are not passed (decision 97). The network is shared: it is not a wall against hostile
+  code. Where bubblewrap cannot run, they run as before and the card says why.
 - **Hooks** (`agent/hooks.py`, decision 60) are the user's commands at points of the
   work, each for one folder: `after_write` (a file pattern; `{file}` is the file, quoted),
   `before_command` (a command pattern, matched as a deny rule matches; only the model's

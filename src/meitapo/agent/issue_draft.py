@@ -57,7 +57,9 @@ def scrub(text: str, home: str) -> str:
     """The text with the user's home folder written as `~`. Nothing when `home` is empty or the root."""
     if len(home) <= 1:
         return text
-    return re.sub(re.escape(home) + r"(?![\w.-])", "~", text)
+    # Not when more of a name follows (`/home/me` in `/home/meilong`, `/home/me-x`, `/home/me.d`); a
+    # full stop or a hyphen that ends a sentence still ends the path.
+    return re.sub(re.escape(home) + r"(?![\w]|[.-]\w)", "~", text)
 
 
 def finding_request(

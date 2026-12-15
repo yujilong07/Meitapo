@@ -406,6 +406,11 @@ def _commands_in(words: Sequence[str]) -> list[list[str]]:
     return found
 
 
+def shell_code(words: Sequence[str]) -> str | None:
+    """The code a shell is given (`bash -lc 'rm -rf x'`), for a reader of what a command runs."""
+    return _shell_code(words)
+
+
 def _shell_code(words: Sequence[str]) -> str | None:
     """The code a shell is given (`bash -lc 'rm -rf x'`, `cmd /c del x`, `pwsh -c ...`)."""
     for at, word in enumerate(words):

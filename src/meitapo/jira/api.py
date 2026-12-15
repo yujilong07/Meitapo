@@ -27,6 +27,7 @@ BODY_LENGTH = 32_000  # a description: far above what a draft needs, below Jira'
 TIMEOUT = 30.0  # seconds for each request
 USER_AGENT = "Meitapo"  # names the program, not the user
 PROJECT_KEY = re.compile(r"^[A-Z][A-Z0-9_]+$")
+SITE_NAME = re.compile(r"[a-z0-9-]+")  # one label of a host name: no space, dot or other character
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # characters a Jira text may not hold
 
 
@@ -57,8 +58,7 @@ def check_site(raw: str) -> str:
         and not (parts.username or parts.password or parts.path or parts.query or parts.fragment)
         and parts.port is None
         and name != host
-        and "." not in name
-        and name != ""
+        and SITE_NAME.fullmatch(name)
     ):  # fmt: skip
         return f"https://{host}"
     raise Refusal("the Jira site is an address like https://your-team.atlassian.net", "jira.bad_site")
@@ -150,7 +150,7 @@ def create(client: httpx.Client, account: Account, title: str, body: str) -> Cre
     summary, text = check_title(title), check_body(body)
     try:
         found = client.get(f"{site}/rest/api/3/project/{project_key}", headers=headers, timeout=TIMEOUT)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise Refusal(f"Jira did not answer: {type(exc).__name__}", "jira.unreachable") from exc
     _check_status(found, "jira.no_project", project=project_key)
     type_id = task_type(_json(found))
@@ -161,7 +161,7 @@ def create(client: httpx.Client, account: Account, title: str, body: str) -> Cre
             json=payload(project_key, type_id, summary, text),
             timeout=TIMEOUT,
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise Refusal(f"Jira did not answer: {type(exc).__name__}", "jira.unreachable") from exc
     _check_status(made, "jira.failed", status=made.status_code)
     key = str(_json(made).get("key", ""))
@@ -204,6 +204,7 @@ def _reason(response: httpx.Response) -> str:
         return ""
     if not isinstance(data, dict):
         return ""
-    messages = [str(m) for m in data.get("errorMessages") or []]
-    messages += [str(v) for v in (data.get("errors") or {}).values()]
+    listed, fields = data.get("errorMessages"), data.get("errors")
+    messages = [str(m) for m in listed] if isinstance(listed, list) else []
+    messages += [str(v) for v in fields.values()] if isinstance(fields, dict) else []
     return messages[0] if messages else ""

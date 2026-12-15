@@ -73,6 +73,10 @@ def test_a_site_is_a_bare_https_atlassian_address(raw: str, site: str):
         "https://localhost",
         "team.atlassian.net",
         "https://team.atlassian.net.evil.example",
+        "https://my team.atlassian.net",  # a space is no part of a host name (httpx would not build the URL)
+        "https://te%61m.atlassian.net",
+        "https://team_x.atlassian.net",
+        "https://.atlassian.net",
     ],
 )
 def test_a_token_never_goes_to_any_other_site(site: str):
@@ -208,6 +212,25 @@ def test_jiras_own_words_for_a_rejected_issue_are_its_detail():
     with pytest.raises(Refusal) as refused:
         api.create(client_with(handler), account(), "T", "")
     assert refused.value.code == "jira.rejected" and refused.value.params == {"detail": "Summary is required."}
+
+
+@pytest.mark.parametrize("body", [{"errors": ["Summary is required."]}, {"errorMessages": "nope", "errors": "x"}, ["x"]])
+def test_a_rejection_in_an_unexpected_shape_is_a_refusal_not_a_crash(body):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return answer(200, TASK_TYPES) if request.method == "GET" else answer(400, body)
+
+    with pytest.raises(Refusal) as refused:
+        api.create(client_with(handler), account(), "T", "")
+    assert refused.value.code == "jira.rejected" and refused.value.params == {"detail": ""}
+
+
+def test_a_url_httpx_cannot_build_is_unreachable_not_a_crash():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.InvalidURL("bad")
+
+    with pytest.raises(Refusal) as refused:
+        api.create(client_with(handler), account(), "T", "")
+    assert refused.value.code == "jira.unreachable"
 
 
 def test_a_network_failure_is_unreachable_and_the_token_is_in_no_message():

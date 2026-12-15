@@ -8,9 +8,18 @@ or write anywhere. Here it runs in a bubblewrap mount namespace (no root needed)
   so is ~/.cache, where tools keep their caches; /tmp is private to the command (a socket
   there, such as ssh-agent's, is not reachable; tests still find their temp folders);
 - secrets (`SECRET_PLACES`) and Meitapo's own data are hidden: an empty folder, or a
-  file with /dev/null bound over it (its reads are refused).
+  file with /dev/null bound over it (its reads are refused); so are the credential sockets
+  of the session (ssh-agent, gpg-agent, the keyring);
+- what runs code later outside the sandbox is read-only even in the writable folders: the git
+  hooks and config (`.git/hooks`, `.git/config`) and the files of `CODE_RUNNERS` that are
+  there (a CI workflow, `.githooks`): a command that planted a hook there would run it with
+  the user's full rights at the next commit;
+- environment variables that look like secrets (`*_TOKEN`, `*_API_KEY`, `SSH_AUTH_SOCK`…) are
+  not passed on.
 
-Network is not confined: a command may fetch its packages, and each command is approved.
+Network is not confined: a command may fetch its packages, and each command is approved. So the
+sandbox limits what a command does by mistake or by a prompt it was fed; it is not a wall against a
+program written to get out (the session's D-Bus, in an abstract socket, is still reachable).
 
 Where bubblewrap is missing or cannot make a namespace (a container that forbids it), the
 command runs without a sandbox, as before, and the probe says why (`Note`, a stable
@@ -19,18 +28,31 @@ code); the command card shows it. Probes never raise.
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from meitapo.agent.workspace import SECRET_PLACES, Policy
+from meitapo.agent.workspace import CODE_RUNNERS, SECRET_PLACES, Policy
 from meitapo.hardware.types import Note
 
 PROGRAM = "bwrap"
 PROBE_TIMEOUT = 20  # seconds; bubblewrap starts in milliseconds, a stall is a failure
 CACHES = (".cache",)  # relative to the home folder: written by tools, never secret
+# What git runs by itself, besides CODE_RUNNERS: a hook, and the config (core.hooksPath, core.fsmonitor and
+# the aliases run commands). `git config` and `git remote add` fail in a sandbox for it; git's own writes
+# (commits, branches, the index) are not affected.
+GIT_RUNS = ((".git", "hooks"), (".git", "config"))
+# Sockets of the session that hand out credentials, under $XDG_RUNTIME_DIR (the agent's keys, the keyring).
+RUNTIME_SECRETS = ("gnupg", "keyring", "gcr", "ssh-agent.socket")
+# An environment variable that looks like a secret is not passed to a command.
+_SECRET_ENV = re.compile(
+    r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|(^|_)KEY$|"
+    r"^(SSH_AUTH_SOCK|SSH_AGENT_PID|GPG_AGENT_INFO)$|^(AWS|AZURE)_"
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +63,8 @@ class Confinement:
     program: str
     writable: tuple[Path, ...]
     hidden: tuple[Path, ...]
+    readonly: tuple[Path, ...] = ()  # inside a writable folder: what runs code later (`protected`)
+    unset: tuple[str, ...] = ()  # environment variables that are not passed on (`secret_env`)
 
 
 @dataclass(frozen=True)
@@ -75,13 +99,21 @@ def probe(
     return Probe(program, None)
 
 
-def confine(found: Probe, policy: Policy, folder: Path, project: bool = True) -> Confinement | None:
+def confine(
+    found: Probe, policy: Policy, folder: Path, project: bool = True, env: Mapping[str, str] | None = None
+) -> Confinement | None:
     """The confinement for a command that runs in `folder`, or None when there is no
     sandbox (the probe failed). `project` False: the project's own folder is not writable
-    (a trial run works in a copy and must leave the original as it is)."""
+    (a trial run works in a copy and must leave the original as it is). `env`: the
+    environment the command would get (this process's, by default)."""
     if found.program is None:
         return None
-    return Confinement(program=found.program, writable=writable(policy, folder, project), hidden=hidden(policy))
+    env = os.environ if env is None else env
+    places = writable(policy, folder, project)
+    return Confinement(
+        program=found.program, writable=places, hidden=hidden(policy, env), readonly=protected(places),
+        unset=secret_env(env),
+    )
 
 
 def writable(policy: Policy, folder: Path, project: bool = True) -> tuple[Path, ...]:
@@ -101,12 +133,34 @@ def writable(policy: Policy, folder: Path, project: bool = True) -> tuple[Path, 
     return tuple(out)
 
 
-def hidden(policy: Policy) -> tuple[Path, ...]:
-    """Secrets and Meitapo's own data: never visible to a command."""
+def hidden(policy: Policy, env: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """Secrets and Meitapo's own data: never visible to a command. Also the session's
+    credential sockets (the agent's keys), where there are any."""
     home = policy.home.resolve()
     places = [(home / place).resolve() for place in SECRET_PLACES]
     places.extend(path.resolve() for path in policy.private)
+    env = os.environ if env is None else env
+    runtime = env.get("XDG_RUNTIME_DIR") or (f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else "")
+    if runtime:
+        places.extend((Path(runtime) / name).resolve() for name in RUNTIME_SECRETS)
     return tuple(dict.fromkeys(places))
+
+
+def protected(places: tuple[Path, ...]) -> tuple[Path, ...]:
+    """What inside the writable folders runs code later, outside the sandbox: made read-only.
+    Only what exists (a path that is not there cannot be bound), at the folder's top level."""
+    found = [
+        place.joinpath(*runner)
+        for place in places
+        for runner in (*GIT_RUNS, *CODE_RUNNERS)
+        if place.joinpath(*runner).exists()
+    ]
+    return tuple(dict.fromkeys(found))
+
+
+def secret_env(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The names of the environment variables that look like secrets: not passed to a command."""
+    return tuple(sorted(name for name in env if _SECRET_ENV.search(name.upper())))
 
 
 def argv(confinement: Confinement, command: str, folder: Path) -> list[str]:
@@ -118,7 +172,11 @@ def argv(confinement: Confinement, command: str, folder: Path) -> list[str]:
         if place.is_dir():
             args += ["--tmpfs", str(place)]
         elif place.exists():
-            args += ["--ro-bind", "/dev/null", str(place)]  # a file: reading it is refused
+            args += ["--ro-bind", "/dev/null", str(place)]  # a file (or a socket): reading it is refused
+    for place in confinement.readonly:  # after the writable folders it lies in
+        args += ["--ro-bind", str(place), str(place)]
+    for name in confinement.unset:
+        args += ["--unsetenv", name]
     args += ["--chdir", str(folder), "--", "bash", "-lc", command]
     return args
 

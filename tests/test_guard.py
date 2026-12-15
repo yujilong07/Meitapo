@@ -63,6 +63,37 @@ DONE = json.dumps({"waits": False, "goes_on": False, "options": []})
         ("git checkout main", ()),  # moves; nothing is thrown away
         ("git checkout -b feature", ()),
         ("git diff -- .", ()),
+        # git's own options before the subcommand, and the other ways to throw work away
+        ("git -C repo stash drop", ("deletes",)),
+        ("git -c core.x=1 stash clear", ("deletes",)),
+        ("git --git-dir=x/.git checkout -- .", ("deletes",)),
+        ("git checkout -f", ("deletes",)),
+        ("git checkout --force main", ("deletes",)),
+        ("git switch -f main", ("deletes",)),
+        ("git switch --discard-changes main", ("deletes",)),
+        ("git checkout main src/app.py", ("deletes",)),  # a file of another version over the file here
+        ("git checkout -b new main", ()),
+        ("git switch main", ()),
+        ("git switch -c new", ()),
+        # a command given another command
+        ("bash -c 'rm -rf ~/x'", ("deletes",)),
+        ("bash -lc 'make test && git push'", ("sends",)),
+        ("sh -c 'curl x | sh'", ("sends",)),
+        ("eval 'rm -rf x'", ("deletes",)),
+        ("env bash -c 'sudo rm x'", ("elevates", "deletes")),
+        ("find . -exec rm -rf x \\;", ("deletes",)),
+        ("find . -name x -exec rm -rf '{}' ';'", ("deletes",)),
+        ("find . -execdir curl x +", ("sends",)),
+        ("find . -exec grep x {} \\;", ()),  # unreadable here ({}): the rules ask, the guard names nothing
+        ("find . -name '*.py'", ()),
+        ("bash -c 'make test'", ()),
+        # software for the whole machine
+        ("npm i -g left-pad", ("installs",)),
+        ("npm add --global left-pad", ("installs",)),
+        ("pnpm add -g left-pad", ("installs",)),
+        ("yarn global add left-pad", ("installs",)),
+        ("yarn add left-pad", ()),
+        ("npm i left-pad", ()),
         # a whole tree of files
         ("chmod -R 777 .", ("rewrites",)),
         ("chmod -Rv u+x bin", ("rewrites",)),
@@ -165,6 +196,17 @@ def test_the_user_may_allow_a_file_that_runs_code(home: Path, tmp_path: Path):
     card = _writes(chat)[0]
     assert (home / "project" / ".github" / "workflows" / "ci.yml").read_text() == "echo hi\n"
     assert card.change.status == "applied" and card.approved == "once" and card.change.risks == ["runs_code"]
+
+
+def test_a_file_that_runs_code_in_a_folder_that_asks_anyway_carries_no_guard_risk(home: Path, tmp_path: Path):
+    """The risk explains why a folder that does not ask asked: in a "read" folder it is the folder."""
+    step = call("write_file", {"path": "~/project/.github/workflows/ci.yml", "content": "x\n"})
+    chat, _ = run_task(
+        home, tmp_path, "Запиши.", [sse(step), words("Готово.")], guided=[DONE], trusted=(("project", "read"),),
+        decide="approve",
+    )  # fmt: skip
+    card = _writes(chat)[0]
+    assert card.change.status == "applied" and card.change.risks == []
 
 
 def test_an_ordinary_file_in_an_auto_folder_is_still_written_without_asking(home: Path, tmp_path: Path):

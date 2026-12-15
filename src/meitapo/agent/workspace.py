@@ -31,11 +31,14 @@ from pydantic import BaseModel, ConfigDict, field_validator
 # "auto": changes here are applied without asking too (they can be undone).
 Access = Literal["read", "auto"]
 PROTECTED_PARTS = {".git", ".hg", ".svn"}
-# Files that run code when something happens (a commit, a push, a CI run), with the rights of the
-# user or of the repository's account: a change there is asked about even in an "auto" folder.
-# Each entry is the folder or file's names in a row, anywhere below the home folder.
+# Files that run code when something happens (a commit, a push, a CI run, a folder opened), with the
+# rights of the user or of the repository's account: a change there is asked about even in an "auto"
+# folder, and a sandboxed command may not write them (agent/sandbox.py). Each entry is the folder or
+# file's names in a row, anywhere below the home folder.
 CODE_RUNNERS = (
-    (".github", "workflows"), (".githooks",), (".husky",), (".gitlab-ci.yml",), (".circleci",),
+    (".github", "workflows"), (".github", "actions"), (".githooks",), (".husky",), (".pre-commit-config.yaml",),
+    ("lefthook.yml",), (".lefthook.yml",), (".gitlab-ci.yml",), (".circleci",), (".travis.yml",), ("Jenkinsfile",),
+    ("azure-pipelines.yml",), ("bitbucket-pipelines.yml",), (".envrc",), (".vscode", "tasks.json"),
 )  # fmt: skip
 # Relative to the home folder: credentials and private data the model never sees.
 SECRET_PLACES = (
@@ -151,8 +154,16 @@ class Policy:
             raise PathError("files can only be written inside the home folder")
         if PROTECTED_PARTS & set(real.relative_to(self.home).parts):
             raise PathError("version-control internals cannot be changed")
+        return self._auto(real) and not self.runs_code(real)
+
+    def asked_for_code(self, real: Path) -> bool:
+        """The folder would apply a change here without asking, but the file runs code by itself:
+        the user is asked (the card says why)."""
+        return self._auto(real) and self.runs_code(real)
+
+    def _auto(self, real: Path) -> bool:
         trusted = self._trusted(real)
-        return trusted is not None and trusted.access == "auto" and not self.runs_code(real)
+        return trusted is not None and trusted.access == "auto"
 
     def runs_code(self, real: Path) -> bool:
         """The file is one that runs code when a git or CI event happens (`CODE_RUNNERS`)."""

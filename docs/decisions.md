@@ -2255,3 +2255,37 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   `MEITAPO_TESTS_SANDBOXED=1`; ruff and mypy clean; `npm --prefix frontend run check` 0 errors 0 warnings; build OK.
   WebKitGTK [check_sandbox.py](tools/ui-check/check_sandbox.py) 7 of 7 (the trial run and the chmod and write cards;
   screenshot read).
+
+## 97. A fresh review of the sandbox, the guard and Jira: what it found and what was done (2026-12-15)
+
+A reviewer with no memory of the code (`/code-review`, high, the commits after `952cf57`) reported nine findings.
+Each was measured before it was fixed; one was not what it said.
+
+- Not a bypass: the guard did not see risks inside `bash -c '…'`, `eval` or `find -exec`, and the finding said a
+  rule such as `bash *` would let them run. Measured: `judge` asks for every one of those lines whatever the rules
+  say (a command that is given another command is never allowed by a rule). What was missing was the card's badge
+  and the rule offered for it. The guard now reads the inner code (`bash -c`, `eval`, `find -exec`, past `env`).
+- Confirmed and fixed, security: (1) the project's `.git/hooks` and `.git/config` and the files of `CODE_RUNNERS` were
+  writable inside the sandbox, so an approved command could plant a hook that runs with the user's full rights at the
+  next commit: they are bound read-only inside the writable folders (`sandbox.protected`; git's own writes, a commit
+  and a branch, still work; `git config` and `git remote add` fail in a sandbox, a limit that is stated in the
+  module). (2) The environment passed whole: variables that look like secrets (`*_TOKEN`, `*_API_KEY`, `*_PASSWORD`,
+  `SSH_AUTH_SOCK`, `AWS_*`…) are not passed on (`--unsetenv`); the session's credential sockets under
+  `$XDG_RUNTIME_DIR` (`gnupg`, `keyring`, `gcr`, `ssh-agent.socket`) are hidden. (3) `git -C repo stash drop` was not
+  seen (the subcommand was filtered out of its own arguments): the words after the subcommand are taken by
+  position; `checkout -f`, `switch -f` and `checkout <rev> <file>` are now risks. (4) `scrub` left the home path
+  whole when a full stop or a comma ended a sentence, so the home path reached GitHub or Jira.
+- Confirmed and fixed, smaller: `CODE_RUNNERS` also lists `.github/actions`, `.pre-commit-config.yaml`, lefthook,
+  `Jenkinsfile`, `.travis.yml`, Azure and Bitbucket pipelines, `.envrc`, `.vscode/tasks.json`; `npm i -g`, `npm add -g`,
+  `pnpm add -g` and `yarn global add` are `installs`; the `runs_code` badge is shown only where the folder would not
+  have asked (a "read" folder asks anyway); a Jira site is one plain host name (`[a-z0-9-]+`), `httpx.InvalidURL` is
+  `jira.unreachable`, and a rejection whose `errors` is not an object is a refusal with no detail.
+- Not done, and said in [sandbox.py](src/meitapo/agent/sandbox.py): the network is shared, so the session's D-Bus (an
+  abstract socket) is reachable and a program written to get out could. The sandbox limits what a command does by
+  mistake or from a prompt it was fed; it is not a wall against hostile code. An `unshare-net` would stop `npm
+  install` and a server a trial uses; the user approves each command, which stays the first line.
+- CHECKED: each new test fails when its protection is removed (a mutation: no read-only runners, no unset variables,
+  no hidden sockets); [test_sandbox.py](tests/test_sandbox.py) 54 of 54 with bubblewrap here (a command cannot write
+  a hook, the config or a workflow but `git commit` and `git branch` work; a token variable is not seen and a plain
+  one is; the agent socket is not a socket inside), [test_guard.py](tests/test_guard.py), [test_jira.py](tests/test_jira.py),
+  [test_issue_draft.py](tests/test_issue_draft.py), [test_agent.py](tests/test_agent.py).
