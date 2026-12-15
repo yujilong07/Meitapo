@@ -41,13 +41,13 @@ def budget(context: int) -> int:
     return max(context, SMALLEST_CONTEXT) // SHARE * CHARS_PER_TOKEN
 
 
-def find(folder: Path, policy: Policy) -> Path | None:
+def find(folder: Path, policy: Policy, names: tuple[str, ...] = FILES) -> Path | None:
     """The project's instruction file, if it has one the model may read."""
     try:
         root = policy.locate(str(folder))
     except PathError:
         return None
-    for name in FILES:
+    for name in names:
         try:
             real = policy.locate(str(root / name))
         except PathError:
@@ -57,8 +57,8 @@ def find(folder: Path, policy: Policy) -> Path | None:
     return None
 
 
-def read(folder: Path, policy: Policy, limit: int) -> ProjectFile | None:
-    path = find(folder, policy)
+def read(folder: Path, policy: Policy, limit: int, names: tuple[str, ...] = FILES) -> ProjectFile | None:
+    path = find(folder, policy, names)
     if path is None:
         return None
     try:
@@ -74,6 +74,34 @@ def read(folder: Path, policy: Policy, limit: int) -> ProjectFile | None:
         kept.append(line)
         size += len(line) + 1
     return ProjectFile(path, policy.show(path), "\n".join(kept).strip(), len(lines), len(kept))
+
+
+MEMORY = (".meitapo/memory.md",)  # what earlier tasks learned about the project: the model adds, the user approves
+
+
+def memory(folder: Path, policy: Policy, limit: int) -> str:
+    """The project's memory as the model is told it, read when a task starts: what earlier
+    tasks found out, or, when there is none yet, when and where to save what this one learns."""
+    found = read(folder, policy, limit, MEMORY)
+    if found is None:
+        return (
+            "This project has no memory yet. When this task learns a fact a later task in the project will need "
+            f"(how it runs or is tested, where a thing lives), save it in {MEMORY[0]} with write_file; "
+            "the user approves the change."
+        )
+    if not found.text:
+        return f"The project's memory is in {found.shown}: read it with read_file before you start."
+    text = (
+        f"The project's memory, from {found.shown}: what earlier tasks found out about this project. Keep it short. "
+        "Add a fact a later task will need with an edit (the user approves it); remove what turns out wrong.\n"
+        f"{found.text}"
+    )
+    if found.kept < found.lines:
+        text += (
+            f"\n({found.path.name} goes on for {found.lines - found.kept} more lines, from line {found.kept + 1}: "
+            "read them with read_file when the task needs them.)"
+        )
+    return text
 
 
 def section(user: str, project: ProjectFile | None) -> str:
