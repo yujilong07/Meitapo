@@ -973,6 +973,7 @@ def test_run_next_refuses_a_task_that_is_not_waiting_or_would_overtake_its_chat(
             service.run_next("no-such-task")
         assert missing.value.code == "task.missing"
         service.run_next(later.id)  # another chat: it may go first
+        service.run_next(first.id)  # the latest one put next runs first
         order = [t.id for t in service.tasks.queued()]
         with pytest.raises(ChatError) as running:
             service.run_next(service.tasks.tasks[0].id)  # the one that runs
@@ -982,4 +983,4 @@ def test_run_next_refuses_a_task_that_is_not_waiting_or_would_overtake_its_chat(
         return order, [first.id, second.id, later.id]
 
     order, expected = asyncio.run(scenario())
-    assert order == [expected[2], expected[0], expected[1]]
+    assert order == [expected[0], expected[2], expected[1]]

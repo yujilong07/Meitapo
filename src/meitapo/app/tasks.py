@@ -145,10 +145,10 @@ class TaskStore:
         return next((t for t in self.tasks if t.id == task_id), None)
 
     def queued(self) -> list[Task]:
-        """The waiting tasks in the order they run: those the user put next first (in the order
-        they were put), then the rest in the order they were sent."""
+        """The waiting tasks in the order they run: the one the user put next most recently first,
+        then the rest in the order they were sent. Putting a task next again moves it to the front."""
         waiting = [t for t in self.tasks if t.stage == "queued"]
-        return sorted(waiting, key=lambda t: (t.first_at is None, t.first_at or 0.0, t.number))
+        return sorted(waiting, key=lambda t: (t.first_at is None, -(t.first_at or 0.0), t.number))
 
     def of_chat(self, chat_id: str) -> list[Task]:
         return [t for t in self.tasks if t.chat_id == chat_id]
