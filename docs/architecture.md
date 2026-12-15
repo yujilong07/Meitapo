@@ -32,7 +32,10 @@ the internet except model downloads and, when the user approves it, web search.
    │       ├── agent/mcp.py        MCP servers the user adds: started, listed, called (stdio)
    │       ├── agent/supervisor.py a fresh-context review of a task's work before its result
    │       ├── agent/plan.py       the model's task plan (update_plan), read from the chat
-   │       ├── agent/instructions.py the user's and a project's instructions (AGENTS.md) for the prompt
+   │       ├── agent/instructions.py the user's and a project's instructions (AGENTS.md) and memory
+   │       │                       (.meitapo/memory.md) for the prompt
+   │       ├── agent/skills.py     a project's skill guides (.meitapo/skills), listed for the prompt
+   │       ├── agent/split.py      a big request split into features (a form from the model)
    │       ├── agent/trial.py      start a program like its user would and use it
    │       ├── agent/toolchains.py recipes from catalog/toolchains.toml
    │       ├── agent/facts.py      exact facts about a project (definitions, imports)

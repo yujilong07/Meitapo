@@ -121,7 +121,8 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    compacted, ✅ search in files)
 6. Guard (before actions) and ✅ review loop (after tasks: the supervisor)
 7. Coding toolset (sandboxed shell, tests) and ✅ evals; ✅ engine flags tuned per machine;
-   ✅ tasks on a board, ✅ projects with features (then GitHub and Jira)
+   ✅ tasks on a board, ✅ projects with features (then GitHub and Jira); ✅ a project's
+   memory and skills; ✅ a big request split into features the user starts one by one
 8. Images (understanding and generation) and offline voice
 9. Tools inside the app, so the user never has to leave it: first a preview of what
    the model built (a site or a web service, started for the user and shown in a window
