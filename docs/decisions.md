@@ -2023,3 +2023,18 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   and with the largest saved widths (360 px, the sidebar gives way to 240 px), 600 × 580 and 520 × 580 (360 px,
   the page scrolls); the sidebar edge dragged +40 px at 1180 (236 → 276 px) and stopped at the minimum width
   where the work pane keeps 360 px; the 20-check click-through still passes.
+
+## 89. GitHub actions go through the gh CLI; Jira waits for its own decision (2026-12-15)
+
+- Problem: the owner wants the app to open issues and pull requests, and later to merge after a review.
+  That needs a GitHub login. A token in `settings.json` would put a secret in Meitapo's own data (which the
+  model never reaches) and send it with each request, one more thing to protect.
+- Decision: GitHub actions run through `gh`, which keeps the login itself. Meitapo runs `gh` only for an
+  action the user approved (its draft shown first), passes the arguments without a shell, and never reads
+  gh's own login file (a secret place). When `gh` is missing, Meitapo offers to install it and never installs
+  or downloads it on its own: that is an outward action too, shown and approved first.
+- Jira is decided later. It has no standard CLI, so it will need an API token kept the way `search_key` is.
+- Rejected: a GitHub token in `settings.json` (a secret in Meitapo's data, sent with every request).
+- Not done: how the install is offered (the system package manager's command shown for the user to run, or a
+  release download with its checksum checked); decided when the GitHub step is built.
+- CHECKED: nothing yet; the decision binds the GitHub step, which is not built.
