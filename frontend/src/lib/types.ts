@@ -304,6 +304,44 @@ export interface IssueDraft {
   scope: string; // where the approved issue is created: /projects/<id> or /reviews/<id>
 }
 
+/** One file of a pull request's sheet: what differs from HEAD in the project's folder. */
+export interface PullFile {
+  path: string;
+  state: "new" | "modified" | "deleted";
+  secret: boolean; // looks like a secret: listed, never committed
+  selected: boolean; // ticked at first
+}
+
+/** A pull request drafted from a task or a feature: the form the sheet shows, before the user creates it. */
+export interface PullDraft {
+  title: string;
+  body: string;
+  repo: string;
+  repo_code: string;
+  scope: string; // /projects/<id>: where the approved pull request is created
+  current: string; // the branch the user is on; "" when detached
+  base: string; // where it goes, unless the user says otherwise
+  branch: string; // the new branch (or `current` when only the push and the pull request are left)
+  resume: boolean; // the work is already committed on `branch`
+  files: PullFile[];
+}
+
+/** What the user approved in the sheet. */
+export interface PullRequestBody {
+  title: string;
+  body: string;
+  branch: string;
+  base: string;
+  files: string[];
+}
+
+export interface PullMade {
+  url: string;
+  number: number;
+  branch: string;
+  installed: { version: string; path: string; source: string } | null;
+}
+
 /** What the core knows about gh: where it is, its version, and the login (null: not known). */
 export interface GithubStatus {
   available: boolean;

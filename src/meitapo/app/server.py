@@ -115,6 +115,16 @@ class IssueRequest(BaseModel):
     body: str
 
 
+class PullRequestBody(BaseModel):
+    """What the pull request sheet sends when the user approves it."""
+
+    title: str
+    body: str
+    branch: str
+    base: str
+    files: list[str] = []  # none, with the branch already checked out: push it and open the pull request
+
+
 class JiraIssueRequest(BaseModel):
     title: str
     body: str
@@ -122,7 +132,12 @@ class JiraIssueRequest(BaseModel):
 
 
 # The GitHub service's refusals that are not the user's input: a download or a gh failure is 502.
-_GITHUB_STATUS = {"github.download_failed": 502, "github.failed": 502}
+# What the user chose that cannot work (a branch name, a file) is 422; a state of the repository is 409.
+_GITHUB_STATUS = {
+    "github.download_failed": 502, "github.failed": 502, "github.push_failed": 502,
+    "github.bad_branch": 422, "github.bad_file": 422, "github.secret_file": 422, "github.no_changes": 422,
+    "github.title_empty": 422, "github.title_long": 422, "github.body_long": 422,
+}  # fmt: skip
 # Jira's refusals: what Jira or its network did is 502 (a rejection too); what the user typed is 422.
 _JIRA_STATUS = {
     "jira.unreachable": 502, "jira.failed": 502, "jira.rejected": 502, "jira.unauthorized": 502,
@@ -874,6 +889,58 @@ def create_app(ctx: AppContext) -> FastAPI:
     @app.get("/api/github/status")
     async def github_status() -> dict:
         return (await asyncio.to_thread(_github().status)).model_dump(mode="json")
+
+    # -- GitHub pull requests (decision 98): a draft the user edits, then a branch, a commit, a push --
+
+    async def _pull_draft(project_id: str, request: str, changed: list[Path]) -> dict:
+        try:
+            folder = ctx.chats.project_folder(project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        gh = _github()
+        try:
+            repo, code = await asyncio.to_thread(gh.repo_of, folder), ""
+        except Refusal as exc:
+            repo, code = "", exc.code
+        state = await asyncio.to_thread(_github_call, lambda: gh.pull_state(folder, changed))
+        chosen = [f.path for f in state.files if f.selected]
+        diff = await asyncio.to_thread(gh.pull_diff, folder, chosen, state.base, state.resume, ctx.chats.pull_diff_limit())
+        try:
+            draft = await ctx.chats.draft_pull(request, chosen, diff)
+        except ChatError as exc:
+            raise _refuse(409, str(exc), exc.code, **exc.params) from exc
+        branch = state.branch if state.resume else await asyncio.to_thread(gh.suggest_branch, folder, draft.title)
+        return {
+            "title": draft.title, "body": draft.body, "repo": repo, "repo_code": code,
+            "scope": f"/projects/{project_id}", **state.model_dump(mode="json") | {"branch": branch},
+        }  # fmt: skip
+
+    @app.post("/api/tasks/{task_id}/pull/draft")
+    async def draft_task_pull(task_id: str) -> dict:
+        try:
+            project_id, request, changed = ctx.chats.pull_source_task(task_id)
+        except ChatError as exc:
+            raise _refuse(404 if exc.code == "task.missing" else 409, str(exc), exc.code, **exc.params) from exc
+        return await _pull_draft(project_id, request, changed)
+
+    @app.post("/api/features/{feature_id}/pull/draft")
+    async def draft_feature_pull(feature_id: str) -> dict:
+        try:
+            project_id, request, changed = ctx.chats.pull_source_feature(feature_id)
+        except ProjectError as exc:
+            raise _refuse(404 if exc.code in ("feature.missing", "project.missing") else 409, str(exc), exc.code, **exc.params) from exc
+        return await _pull_draft(project_id, request, changed)
+
+    @app.post("/api/projects/{project_id}/pulls")
+    async def create_pull(project_id: str, req: PullRequestBody) -> dict:
+        try:
+            folder = ctx.chats.project_folder(project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        made = await asyncio.to_thread(
+            _github_call, lambda: _github().create_pull(folder, req.branch, req.base, req.files, req.title, req.body)
+        )
+        return made.model_dump(mode="json")
 
     # -- Jira issues (app/jira.py, decision 95): the same sheet, created on approval -----------
 

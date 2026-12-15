@@ -46,6 +46,7 @@ from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, guard, mcp, permissions, sandbox
 from meitapo.agent import issue_draft
+from meitapo.github import pull as pull_git
 from meitapo.agent import split as feature_split
 from meitapo.agent import hooks as userhooks
 from meitapo.agent import contract as taskcontract
@@ -1341,6 +1342,59 @@ class ChatService:
         project, feature = self.projects.find_feature(feature_id)  # ProjectError when it is gone
         request = f"{feature.title}\n\n{feature.details}" if feature.details else feature.title
         return project.id, await self._draft_issue(project.id, request)
+
+    def pull_source_task(self, task_id: str) -> tuple[str, str, builtins.list[Path]]:
+        """What a pull request is drafted from for a task of a project: the project's id, the request, and
+        the files the task's chat changed (applied changes, not undone)."""
+        task = self.tasks.get(task_id)
+        if task is None:
+            raise ChatError(f"no task {task_id}", "task.missing")
+        chat = self.get(task.chat_id)
+        project = self._project_of(chat)
+        if project is None:
+            raise ChatError("the task is not in a project: only a project's task becomes a pull request", "github.no_project")
+        return project[0].id, task.request, self._changed_paths(chat)
+
+    def pull_source_feature(self, feature_id: str) -> tuple[str, str, builtins.list[Path]]:
+        """The same for a feature: its title and description, and the files its chat changed."""
+        project, feature = self.projects.find_feature(feature_id)  # ProjectError when it is gone
+        request = f"{feature.title}\n\n{feature.details}" if feature.details else feature.title
+        chat = self._chats.get(feature.chat_id)
+        return project.id, request, self._changed_paths(chat) if chat is not None else []
+
+    def _changed_paths(self, chat: Chat) -> builtins.list[Path]:
+        """The files the chat's changes wrote and still stand (not undone), in the order written."""
+        found: builtins.list[Path] = []
+        for message in chat.messages:
+            for call in message.tool_calls:
+                if call.change is None or call.change.status != "applied":
+                    continue
+                try:
+                    path = Path(self.changes.get(call.change.id).path)
+                except ChangeError:
+                    continue  # the record is gone
+                if path not in found:
+                    found.append(path)
+        return found
+
+    def pull_diff_limit(self) -> int:
+        """Characters of the diff the model may read to describe a change: what the review's prompt may
+        take, halved, and never more than the app reads (the model's context size sets it)."""
+        return min(pull_git.DIFF_LENGTH, supervisor.budget(self._context()) // 2)
+
+    async def draft_pull(self, request: str, files: builtins.list[str], diff: str) -> issue_draft.Draft:
+        """A pull request's title and description, written by the model from the work asked for, the
+        files chosen and the diff. Nothing is created here (app/github.py)."""
+        base_url = self._base_url()
+        if base_url is None:
+            raise ChatError("the model is not ready yet", "model.not_ready")
+        async with self._client_factory() as client:
+            try:
+                return await issue_draft.derive_pull(
+                    client, base_url, issue_draft.pull_request(request, files, diff), home=str(Path.home())
+                )
+            except (structured.StructuredError, httpx.HTTPError) as exc:
+                raise ChatError(f"the pull request could not be drafted: {exc}", "github.draft_failed", detail=exc) from exc
 
     async def _draft_issue(self, project_id: str, request: str) -> issue_draft.Draft:
         base_url = self._base_url()

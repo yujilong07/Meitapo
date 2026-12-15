@@ -64,6 +64,11 @@ when every check passes.
 - `check_sandbox.py`: the cards of a chat: a command run in a sandbox, one without it (bubblewrap
   missing; the reason comes from its code), commands the guard found risks in (asked each time), a trial run in
   a sandbox, and a write to a CI workflow (asked even in an "auto" folder). The window has no script errors.
+- `check_pull.py`: a pull request from a feature's work: a real git repository (its remote reads as a
+  github.com address, pushes go to a bare repository), the model's draft, the branch and base, the files
+  (the work's ticked, the user's own not, a secret disabled), the one line that says what will happen, nothing changed
+  before create, a push that cannot go (the reason is shown, the work stays on its branch), the same sheet pressed again
+  carrying on, and what gh and the remote got (a fake gh; nothing reaches GitHub).
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),

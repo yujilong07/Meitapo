@@ -3,7 +3,7 @@
 import { alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, PullDraft, PullMade, PullRequestBody, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -12,6 +12,7 @@ export type Overlay =
   | { kind: "task"; text?: string } // a new task, with its text when it repeats an earlier request
   | { kind: "memory"; project: string } // a project's memory and skills
   | { kind: "issue"; task?: string; feature?: string; review?: string; finding?: string; target?: "github" | "jira" } // an issue drafted from a task, a feature or one review finding
+  | { kind: "pull"; task?: string; feature?: string } // a pull request drafted from a task or a feature
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -504,6 +505,21 @@ export async function draftIssue(taskId: string): Promise<IssueDraft> {
     The core installs gh first when it has none. */
 export async function createIssue(scope: string, title: string, body: string): Promise<IssueMade> {
   return post<IssueMade>(`${scope}/issues`, { title, body });
+}
+
+/** The model drafts a pull request from a task of a project (its request and the files it changed). Nothing is changed. */
+export async function draftTaskPull(taskId: string): Promise<PullDraft> {
+  return post<PullDraft>(`/tasks/${taskId}/pull/draft`);
+}
+
+/** The same from a feature of a project. */
+export async function draftFeaturePull(featureId: string): Promise<PullDraft> {
+  return post<PullDraft>(`/features/${featureId}/pull/draft`);
+}
+
+/** Makes the branch, the commit, the push and the pull request the user has read and approved (`scope`: /projects/<id>). */
+export async function createPull(scope: string, request: PullRequestBody): Promise<PullMade> {
+  return post<PullMade>(`${scope}/pulls`, request);
 }
 
 /** The model drafts an issue from one code review finding. Nothing is created here. */

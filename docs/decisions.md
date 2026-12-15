@@ -2289,3 +2289,49 @@ Each was measured before it was fixed; one was not what it said.
   a hook, the config or a workflow but `git commit` and `git branch` work; a token variable is not seen and a plain
   one is; the agent socket is not a socket inside), [test_guard.py](tests/test_guard.py), [test_jira.py](tests/test_jira.py),
   [test_issue_draft.py](tests/test_issue_draft.py), [test_agent.py](tests/test_agent.py).
+
+## 98. A pull request: a branch, one commit of the files the user chose, a push and gh, on the user's approval (2026-12-15)
+
+- Problem: the owner wants the app to open a pull request for a finished piece of work (and later to merge it). That
+  changes the user's checkout and publishes code, so it must show exactly what it will do and do nothing before the
+  user presses create.
+- Decision: the sheet ([PullSheet.svelte](frontend/src/components/shell/PullSheet.svelte)) opens from the menu of a task or a
+  feature. The model writes the title and description from the request, the chosen files and the diff
+  ([issue_draft.py](src/meitapo/agent/issue_draft.py) `derive_pull`; the diff is cut to what the model's context allows, like
+  the review's prompt). The sheet shows the repository, the branch, the base, the files that differ from HEAD (the work's
+  ticked; the user's own file unticked; a file that looks like a secret listed struck out and never committed), and one line
+  saying what will happen. Pressing create runs, in this order, and only then: checks that change nothing (names, files,
+  the remote, gh and its login, git's identity); `git switch -c <branch>` from where the user is; `git add` and one
+  `git commit` of the ticked files; `git push --set-upstream origin <branch>` (never forced); `gh pr create`. The user
+  stays on the new branch (the base is not touched); the sheet says so.
+- Why this checkout and not a plumbing commit that leaves it alone: the changes stay uncommitted on the user's branch
+  when the commit is made on the side, and the later pull of the merged work then meets them. On the new branch the
+  state after the merge is the ordinary one: switch back and pull.
+- Failures: until the commit exists every step is undone (the files unstaged, the branch removed, the user back where
+  they were; a detached HEAD too). After it nothing is deleted or switched, because the commit would be the only copy.
+  A push that fails keeps the commit on its branch and says so (`github.push_failed`, with git's own reason line); the same
+  sheet pressed again carries on from the push, with the same files (they are committed now) or with none. A pull request
+  that already exists for the branch is returned as the made one. A second commit onto a branch the user is on is refused
+  (`github.branch_exists`).
+- Safety: the files in the request must be among those that differ from HEAD in the project's folder (a symlink that leads
+  out is not), and none may look like a secret (`.env`, keys, `.npmrc`, `credentials.*`, but `.env.example` is allowed); the
+  branch and base names are letters, digits, `.`, `_`, `-` and `/` between parts, so a name cannot be taken for an
+  option; paths are literal (`--literal-pathspecs`); the title goes as an argument and the body on stdin; git and gh start
+  without a shell and with prompts off (an ssh passphrase would wait for a terminal that is not there, so ssh runs in
+  batch mode unless the user's git has its own ssh command). The user's own git hooks run on the commit as they would
+  for the user. Status codes: what the user chose that cannot work is 422, a state of the repository 409, a push or gh that
+  failed 502.
+- Rejected: committing every changed file (a user's own work-in-progress file would go to GitHub); a force push (it can
+  destroy a remote branch); `--no-verify` (the project's own checks are the user's); `gh auth setup-git` (it changes the
+  user's git settings); choosing the base by a network call (`origin/HEAD` is known locally, and the user can edit it).
+- Not done: auto-merge (next, opt-in); a pull request for a code review; a draft pull request; assigning reviewers or
+  labels; a base other than a branch on `origin`; a repository that is not on github.com.
+- CHECKED: [test_github_pull.py](tests/test_github_pull.py) 97 tests with real git in scratch repositories (a bare
+  repository stands in for GitHub, a fake gh records its calls): the names, the changed files (modified, new, deleted,
+  renamed, a folder inside a repository, a symlink out, an unfinished merge), the commit of only the chosen files with the
+  user's own file untouched, the undo when a hook refuses (also from a detached HEAD), a file named like a pattern, the
+  push and its failure, the sheet pressed again, every refusal before anything changes (no branch, no gh call), and the
+  routes with their status codes and the session token. Each of four protections fails its test when removed (literal
+  paths, the undo, the secret check, the folder filter). WebKitGTK [check_pull.py](tools/ui-check/check_pull.py) 17 of 17;
+  screenshots read (the sheet, the failed push, the result at the top). Not checked: a real pull request on GitHub (it
+  would publish a branch to a repository): gh is a fake, and git pushes to a local bare repository.

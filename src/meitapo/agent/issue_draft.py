@@ -1,5 +1,5 @@
-"""A GitHub issue drafted from a task's request: a title and a Markdown body, written by the
-model from the request only. The user sees the draft and edits it; nothing is created until
+"""A GitHub issue (or a pull request) drafted from a task's request: a title and a Markdown body,
+written by the model from the request only (a pull request: and the diff). The user sees the draft and edits it; nothing is created until
 the user approves it (app/github.py). Like agent/split.py, the model answers a form the app
 reads itself, and a home folder in the text is written as `~`, so the issue does not carry
 the user's home path to GitHub.
@@ -29,6 +29,14 @@ SYSTEM = (
     "You write a GitHub issue for a software project from a request for work: a short title, and a "
     "body in Markdown that says what the work must do and how to tell it is done. Use the request's "
     "facts only; do not add steps, names or details the request does not give. Write in English."
+)
+
+
+PULL_SYSTEM = (
+    "You write a GitHub pull request for a software project: a short title in the imperative, and a "
+    "body in Markdown that says what the change does and why, in a few sentences or bullets. Use the "
+    "request and the diff only: do not claim tests passed, and do not mention anything the diff does "
+    "not show. Write in English."
 )
 
 
@@ -77,11 +85,28 @@ def finding_request(
     return "\n\n".join(parts)
 
 
-async def derive(client: httpx.AsyncClient, base_url: str, request: str, home: str = "") -> Draft:
+def pull_request(request: str, files: list[str], diff: str) -> str:
+    """The request a pull request is drafted from: the work asked for, the files the user chose, the diff."""
+    parts = [f"Work asked for:\n{request}"] if request.strip() else []
+    if files:
+        parts.append("Files in the pull request:\n" + "\n".join(f"- {name}" for name in files))
+    if diff.strip():
+        parts.append(f"Diff:\n{diff}")
+    return "\n\n".join(parts)
+
+
+async def derive(
+    client: httpx.AsyncClient, base_url: str, request: str, home: str = "", system: str = SYSTEM
+) -> Draft:
     """One short request to the model. Raises structured.StructuredError when no usable form came back."""
     text = await structured.ask_json(
         client, base_url,
-        [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"Request:\n{request}"}],
+        [{"role": "system", "content": system}, {"role": "user", "content": f"Request:\n{request}"}],
         ANSWER_TOKENS, SCHEMA, temperature=0.1,
     )  # fmt: skip
     return parse(text, home)
+
+
+async def derive_pull(client: httpx.AsyncClient, base_url: str, request: str, home: str = "") -> Draft:
+    """The same, for a pull request (`pull_request` builds the request)."""
+    return await derive(client, base_url, request, home, system=PULL_SYSTEM)

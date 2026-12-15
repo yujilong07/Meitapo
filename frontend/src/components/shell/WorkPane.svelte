@@ -3,6 +3,7 @@
 <script lang="ts">
   import Check from "@lucide/svelte/icons/check";
   import CircleDot from "@lucide/svelte/icons/circle-dot";
+  import GitPullRequest from "@lucide/svelte/icons/git-pull-request";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import ListStart from "@lucide/svelte/icons/list-start";
@@ -99,9 +100,11 @@
     if (project && feature) {
       items.push({ icon: CircleDot, label: t("task.menu.issue"), run: () => (app.overlay = { kind: "issue", feature: feature.id }) });
       items.push({ icon: CircleDot, label: t("task.menu.jira"), run: () => (app.overlay = { kind: "issue", feature: feature.id, target: "jira" }) });
+      items.push({ icon: GitPullRequest, label: t("task.menu.pull"), run: () => (app.overlay = { kind: "pull", feature: feature.id }) });
     } else if (project && task) {
       items.push({ icon: CircleDot, label: t("task.menu.issue"), run: () => (app.overlay = { kind: "issue", task: task.id }) });
       items.push({ icon: CircleDot, label: t("task.menu.jira"), run: () => (app.overlay = { kind: "issue", task: task.id, target: "jira" }) });
+      items.push({ icon: GitPullRequest, label: t("task.menu.pull"), run: () => (app.overlay = { kind: "pull", task: task.id }) });
     }
     if (project) items.push({ icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(project.id).catch(notify) });
     if (feature)
