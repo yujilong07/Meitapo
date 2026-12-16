@@ -2643,3 +2643,20 @@ filters must run.
 keeps what guards every request (host, token, origin, headers), the socket and the page. The bodies were moved as they are:
 the same 88 paths, handlers and sync/async were compared before and after. Guarding in one place, not per router, stays: a new
 route cannot forget it.
+
+## 111. A project's git history is shown in the app, over the whole window (2026-12-16)
+
+The first of the developer's tools drawn instead of typed (the owner's aim: take the routine off the programmer). A
+project's menu, a task's menu and the palette open "Git history": the commits as a graph with their branches and tags, what
+is not committed yet, and for a chosen commit its message, people, parents and each file with its diff; search, one branch,
+one file's history. It only reads.
+
+The core reads and lays out (`meitapo/history.py`), the window draws: the lanes are pure logic, so they are tested without a
+window. A commit's first parent keeps the commit's lane down to the parent's row, so a branch visibly starts where it was
+made. A search or an author filter leaves commits whose parents are not listed, so it has no graph. `meitapo/gitread.py` is
+the one way git runs when the app only reads, with decision 109's guards; the review uses it too.
+
+Not chosen: an Obsidian-like web of commits and files as the main view (history has an order, and a force layout loses it;
+it may come later as a second view around one file or pull request); a graph library (large, draws what it likes, and the
+page's CSP would constrain it); a side panel (a graph, messages and diffs do not fit in one); a plugin framework for tools
+(there is one tool; its shape is drawn from two, not one).

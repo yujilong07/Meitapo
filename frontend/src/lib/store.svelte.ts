@@ -10,6 +10,8 @@ import type {
   CommandRule,
   Download,
   Feature,
+  GitDetail,
+  GitHistory,
   GithubStatus,
   Hook,
   IssueDraft,
@@ -51,6 +53,7 @@ export type Overlay =
   | { kind: "issue"; task?: string; feature?: string; review?: string; finding?: string; target?: "github" | "jira" } // an issue drafted from a task, a feature or one review finding
   | { kind: "pull"; task?: string; feature?: string } // a pull request drafted from a task or a feature
   | { kind: "preview"; project: string } // the preview of what the model built in a project
+  | { kind: "history"; project: string } // a project's git history
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -597,6 +600,23 @@ export async function stopPull(id: string): Promise<void> {
 /** Takes a pull request that is over out of the list. */
 export async function forgetPull(id: string): Promise<void> {
   await api(`/pulls/${id}`, { method: "DELETE" });
+}
+
+/** A project's git history: the newest commits of every branch (or one), with their place in the graph. */
+export async function gitHistory(
+  projectId: string,
+  filters: { branch: string; search: string; path: string; limit: number },
+): Promise<GitHistory> {
+  const query = new URLSearchParams({ limit: String(filters.limit) });
+  if (filters.branch) query.set("branch", filters.branch);
+  if (filters.search) query.set("search", filters.search);
+  if (filters.path) query.set("path", filters.path);
+  return api<GitHistory>(`/projects/${projectId}/history?${query}`);
+}
+
+/** What one commit changed; "" for what is not committed yet. */
+export async function gitDetail(projectId: string, hash: string): Promise<GitDetail> {
+  return api<GitDetail>(hash ? `/projects/${projectId}/commits/${hash}` : `/projects/${projectId}/history/working`);
 }
 
 /** What a project offers to preview (what it declares to start, or a static site) and its preview as it is. */

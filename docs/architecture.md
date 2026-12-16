@@ -28,6 +28,9 @@ the internet except model downloads and, when the user approves it, web search.
    │                     the app; agent/serving.py holds the process pieces shared with trial runs; decision 101;
    │                     agent/launch.py finds the command, so the user does not type it: decision 103; app/faults.py
    │                     notices what a started server answers wrongly, and one press makes it a task: decision 105)
+   ├──► history.py (a project's git history for the window: commits laid out in lanes, one commit's files and
+   │                diffs; gitread.py runs git with nothing the repository names, review/source.py uses it too;
+   │                decision 111)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or

@@ -59,6 +59,10 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_stream.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_history.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -118,6 +122,10 @@ when every check passes.
 
 ## Files
 
+- `check_history.py`: a project's git history: a real repository with a branch, a merge, a tag and uncommitted
+  changes, opened from the project's menu: the graph and its lanes, a commit's details and diffs, its parents, the
+  arrow keys (not from the commit's pane), search, one file, one branch, a folder without git, and the header and the
+  panes at size 15 in Ukrainian, dark, teal.
 - `webkit_driver.py`: starts the core, opens the window, and has the helpers the scripts share
   (evaluate, wait, click, type, snapshot, the report of checks).
 - `check_panes.py`, `check_projects.py`: the scenarios.

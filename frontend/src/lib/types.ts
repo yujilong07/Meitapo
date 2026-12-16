@@ -594,6 +594,62 @@ export interface Listing {
   gated: boolean;
 }
 
+export interface GitRef {
+  kind: "head" | "branch" | "remote" | "tag";
+  name: string;
+  current: boolean;
+}
+
+export interface GitCommit {
+  hash: string;
+  parents: string[];
+  author: string;
+  when: number;
+  subject: string;
+  refs: GitRef[];
+  lane: number;
+}
+
+export interface GitEdge {
+  child: number; // places in GitHistory.commits
+  parent: number | null; // null: beyond the commits listed
+  lane: number;
+}
+
+export interface GitHistory {
+  commits: GitCommit[];
+  edges: GitEdge[];
+  lanes: number; // 0: no graph (a search leaves commits out)
+  more: boolean;
+  branches: { name: string; current: boolean }[];
+  uncommitted: number;
+}
+
+export interface GitFile {
+  path: string;
+  old_path: string | null;
+  status: "added" | "modified" | "deleted" | "renamed";
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  patch: string;
+  truncated: boolean;
+  secret: boolean;
+}
+
+export interface GitDetail {
+  hash: string; // "" for the changes not committed yet
+  parents: string[];
+  author: string;
+  email: string;
+  when: number;
+  committer: string; // only when it differs from the author
+  committed: number;
+  message: string;
+  refs: GitRef[];
+  files: GitFile[];
+}
+
 export interface Download {
   id: string;
   repo: string;

@@ -6,6 +6,7 @@
   import GitPullRequest from "@lucide/svelte/icons/git-pull-request";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
+  import GitGraph from "@lucide/svelte/icons/git-graph";
   import ListStart from "@lucide/svelte/icons/list-start";
   import MonitorPlay from "@lucide/svelte/icons/monitor-play";
   import MessageSquarePlus from "@lucide/svelte/icons/message-square-plus";
@@ -107,6 +108,7 @@
       items.push({ icon: CircleDot, label: t("task.menu.jira"), run: () => (app.overlay = { kind: "issue", task: task.id, target: "jira" }) });
       items.push({ icon: GitPullRequest, label: t("task.menu.pull"), run: () => (app.overlay = { kind: "pull", task: task.id }) });
     }
+    if (project) items.push({ icon: GitGraph, label: t("task.menu.history"), run: () => (app.overlay = { kind: "history", project: project.id }) });
     if (project) items.push({ icon: MonitorPlay, label: t("task.menu.preview"), run: () => (app.overlay = { kind: "preview", project: project.id }) });
     if (project) items.push({ icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(project.id).catch(notify) });
     if (feature)

@@ -6,6 +6,7 @@
   import Folder from "@lucide/svelte/icons/folder";
   import FolderPlus from "@lucide/svelte/icons/folder-plus";
   import GitCompare from "@lucide/svelte/icons/git-compare";
+  import GitGraph from "@lucide/svelte/icons/git-graph";
   import Palette from "@lucide/svelte/icons/palette";
   import Plug from "@lucide/svelte/icons/plug";
   import Plus from "@lucide/svelte/icons/plus";
@@ -34,6 +35,7 @@
       { group, icon: Plus, label: t("side.new"), run: () => (app.overlay = { kind: "task" }) },
       { group, icon: FolderPlus, label: t("project.new"), run: () => (app.overlay = { kind: "project" }) },
       { group, icon: GitCompare, label: t("project.menu.review"), run: () => (app.overlay = { kind: "review", folder: project?.path ?? "" }) },
+      ...(project ? [{ group, icon: GitGraph, label: t("project.menu.history"), run: () => (app.overlay = { kind: "history", project: project.id }) }] : []),
       { group, icon: Cpu, label: t("status.model.change"), run: onChangeModel },
       { group, icon: Settings, label: t("settings.open"), run: () => (app.overlay = { kind: "settings" }) },
       { group, icon: Shield, label: t("palette.rules"), run: () => (app.overlay = { kind: "settings", section: "access" }) },

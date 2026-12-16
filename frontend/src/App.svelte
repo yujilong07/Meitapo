@@ -4,6 +4,7 @@
   import NewProject from "./components/NewProject.svelte";
   import NewReview from "./components/NewReview.svelte";
   import ProjectMemory from "./components/ProjectMemory.svelte";
+  import GitHistory from "./components/history/GitHistory.svelte";
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
   import ModelStore from "./components/ModelStore.svelte";
@@ -130,9 +131,15 @@
   </div>
 
   {#if app.overlay?.kind === "settings"}
-    <div class="settings-layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}>
+    <div class="layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}>
       <Settings onBack={close} onChangeModel={changeModel} section={app.overlay.section} />
     </div>
+  {:else if app.overlay?.kind === "history"}
+    {@const id = app.overlay.project}
+    {@const project = app.projects.find((p) => p.id === id)}
+    {#if project}
+      <div class="layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}><GitHistory {project} onclose={close} /></div>
+    {/if}
   {:else if app.overlay?.kind === "palette"}
     <Palette onclose={close} onChangeModel={changeModel} />
   {:else if app.overlay?.kind === "task"}
@@ -192,7 +199,8 @@
     height: 100%;
   }
 
-  .settings-layer {
+  /* what takes the whole window: the settings, a project's history */
+  .layer {
     position: fixed;
     inset: 0;
     z-index: 20;

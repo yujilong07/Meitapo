@@ -136,8 +136,10 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    its own folder after the user approves its start command, the copy stays for the
    app's own checks). Then, as the owner agreed on 2026-12-14, roughly in this order:
    a panel of the servers the model started (logs, stop); exact errors from a language
-   server, as the model reads them; a terminal (xterm.js, bundled); a git panel
-   (commits, branches, history: the base for GitHub and Jira); undo by the task's steps;
+   server, as the model reads them; a terminal (xterm.js, bundled); ✅ a git panel
+   (commits, branches, history: the base for GitHub and Jira; a project's menu, "Git
+   history…", decision 111; next: the model explains a commit, pull requests on the
+   graph); undo by the task's steps;
    an "explore" helper with a fresh context that sums up a large project for a small
    model; a plan mode (the plan approved before the work); ✅ a notice when a task
    ends or waits for the user; a test panel; viewers for markdown, images, CSV and PDF; a screenshot checked by
