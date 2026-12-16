@@ -11,6 +11,8 @@ the internet except model downloads and, when the user approves it, web search.
    │  REST + WebSocket, 127.0.0.1 only, session token, Host/Origin checks, strict CSP
    ▼
  app/server.py ──► app/runtime.py ──► engines/ (install llama.cpp, start llama-server)
+   │  (server.py guards every request and serves the page and the socket; app/routes/ holds the API,
+   │   one module an area)
    │                     ▲                         ▲
    │                     └── planner/ ◄── hardware/ + catalog/ + models/ + calibration.py
    ├──► app/reviewer.py (a stronger installed model reviews the work, started for it;

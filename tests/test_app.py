@@ -1203,7 +1203,7 @@ def test_every_refusal_code_has_words_in_both_languages():
             if not isinstance(node, ast.Call):
                 continue
             name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
-            at = 2 if name == "_refuse" else 1 if name.endswith(("Error", "Busy", "Refusal")) else None
+            at = 2 if name == "refuse" else 1 if name.endswith(("Error", "Busy", "Refusal")) else None
             if at is not None and len(node.args) > at and isinstance(node.args[at], ast.Constant):
                 codes.add(node.args[at].value)
     # Codes set where a review stops (review/service.py's _failure), not raised.

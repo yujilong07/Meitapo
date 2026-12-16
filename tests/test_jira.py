@@ -18,7 +18,8 @@ from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.jira import JiraService, account_of
 from meitapo.app.runtime import ModelRuntime
-from meitapo.app.server import TOKEN_HEADER, AppContext, JiraPatch, _check_jira_patch, create_app
+from meitapo.app.routes.settings import JiraPatch, _check_jira_patch
+from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.errors import Refusal
 from meitapo.jira import api
 from meitapo.settings import JiraSettings, Settings, load_settings

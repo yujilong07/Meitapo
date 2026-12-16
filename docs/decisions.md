@@ -2635,3 +2635,11 @@ the environment, since a filter's name may hold `=`.
 Running the checks in the sandbox instead was the other way; the sandbox is not there on every system, and nothing is lost by
 not running the repository's copy. The pull request flow is unchanged: it commits the user's own work, where git's hooks and
 filters must run.
+
+## 110. The API's routes are in one module an area (2026-12-16)
+
+`create_app` was one function of 940 lines holding all 88 routes, their request models and error tables. The routes moved to
+`app/routes/` (settings, market, chats, projects, issues, previews, reviews), each a FastAPI `APIRouter`; `app/server.py`
+keeps what guards every request (host, token, origin, headers), the socket and the page. The bodies were moved as they are:
+the same 88 paths, handlers and sync/async were compared before and after. Guarding in one place, not per router, stays: a new
+route cannot forget it.
