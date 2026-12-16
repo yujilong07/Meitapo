@@ -63,6 +63,10 @@ _NEEDS_INPUT = re.compile(
 _DID_NOT_COME_UP = re.compile(r"(?i:startup failed|failed to start|app crashed)|[Ee]rror: listen|^Failed running")
 _EXCEPTION = re.compile(r"^(?:[\w.]+\.)?\w*(?:Error|Exception):")
 _TRACE = re.compile(r"^Traceback \(most recent call last\)|^\s+at ", re.M)
+# A server naming where it serves (not any address: a database's in an error is one too).
+_SAYS_IT_SERVES = re.compile(
+    r"\b(?:running on|listening (?:on|at)|serving (?:on|at))\b.*(?:https?://|port\b)|^\s*Local:\s+http", re.I | re.M
+)
 # Lines that belong to the one before them: a stack, the rest of an error's fields, node's closing words.
 _GOES_WITH_THE_LAST = re.compile(r"^(?:\s|[{}\[\]()]|Node\.js v|exit status )|^$")
 _LAST_LINES = 30
@@ -182,8 +186,11 @@ def trial(
 
 
 def _broke_down(output: str) -> bool:
-    """A program that stays running said last that it broke. An error it went on after is one it dealt with."""
+    """A program that stays running said last that it broke. An error it went on after is one it dealt with,
+    unless it had said it serves: it serves nothing (a reloader whose server died)."""
     lines = output.splitlines()[-_LAST_LINES:]
+    if _SAYS_IT_SERVES.search(output) and _TRACE.search("\n".join(lines)):
+        return True
     said = next((line for line in reversed(lines) if not _GOES_WITH_THE_LAST.match(line)), "")
     if _DID_NOT_COME_UP.search(said) or any(line.startswith("panic:") for line in lines):
         return True

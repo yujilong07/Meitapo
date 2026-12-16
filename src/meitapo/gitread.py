@@ -77,9 +77,31 @@ def _call(command: list[str], env: dict[str, str], timeout: float) -> subprocess
 
 def _top(folder: Path) -> Path | None:
     """The folder that holds the .git `folder` belongs to. git is told this is the work tree, whatever the
-    config says; a bare repository has none and is not read."""
+    config says; a bare repository has none and is not read, nor one whose .git leads to another folder's."""
     here = folder.resolve()
-    return next((p for p in (here, *here.parents) if (p / ".git" / "HEAD").exists() or (p / ".git").is_file()), None)
+    top = next((p for p in (here, *here.parents) if (p / ".git" / "HEAD").exists() or (p / ".git").is_file()), None)
+    return top if top is not None and _own(top) else None
+
+
+def _own(top: Path) -> bool:
+    """The git directory is this folder's: inside it, or a linked worktree's or a submodule's, which points
+    back. An archive can bring a .git that leads into one of the user's other repositories."""
+    dot = top / ".git"
+    try:
+        if dot.is_dir():
+            return dot.resolve().is_relative_to(top) and not (dot / "commondir").exists()
+        said = dot.read_text(encoding="utf-8", errors="replace").strip()
+        if not said.startswith("gitdir:"):
+            return False
+        gitdir = (top / said.removeprefix("gitdir:").strip()).resolve()
+        if gitdir.is_relative_to(top):
+            return not (gitdir / "commondir").exists()
+        if (gitdir / "gitdir").is_file():  # a linked worktree's names the .git that leads to it
+            return Path((gitdir / "gitdir").read_text(encoding="utf-8").strip()).resolve() == dot.resolve()
+        named = _call(["git", "config", "--file", str(gitdir / "config"), "core.worktree"], dict(os.environ), TIMEOUT)
+        return bool(named.stdout.strip()) and (gitdir / named.stdout.strip()).resolve() == top  # a submodule's
+    except OSError:
+        return False
 
 
 def _filters(git: list[str], env: dict[str, str]) -> set[str] | None:

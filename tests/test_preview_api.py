@@ -694,6 +694,33 @@ def test_a_passing_check_that_did_not_make_a_reported_request_leaves_it_to_the_m
         assert not [m for m in chat.messages if m.role == "note" and m.kind == "unchecked"]
 
 
+def test_a_passing_check_after_the_users_answer_still_asks_for_the_reported_requests(api):
+    """The reply to a fix's question went past the app's repair, which alone compared the check with the report."""
+    ctx, project, shop, _ = api
+    script = BROKEN.replace(
+        "    def do_GET(self):\n",
+        "    def do_POST(self):\n        self.send_response(500); self.send_header('Content-Length', '0'); self.end_headers()\n"
+        "    def do_GET(self):\n",
+    ).replace("    def log_message(self, *args): pass\n", "")
+    looked = call("read_file", {"path": "~/shop/serve.py"})
+    change = call("edit_file", json.dumps({"path": "serve.py", "old_text": "STATUS = 422", "new_text": "STATUS = 200"}))
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop, script)
+        noticed(client, view)
+        assert httpx.post(current(client, project)["url"] + "order", trust_env=False).status_code == 500  # type: ignore[index]
+        steps = [sse(looked), sse(call("ask_user", {"question": "Виправити?", "options": ["Так", "Ні"]})),
+                 sse(looked), sse(change)] + [words("Готово.")] * 4
+        model = scripted_model(ctx, steps, ["{}"] * 4)
+        made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": "Виправ помилки"}).json()
+        done(ctx, made["id"])
+        assert client.post(f"/api/chats/{made['id']}/messages", headers=HEADERS, json={"text": "Так"}).status_code == 200
+        done(ctx, made["id"])
+        chat = ctx.chats.get(made["id"])
+        notes = [m.detail for m in chat.messages if m.role == "note" and m.kind == "unreached"]
+        assert notes == [{"requests": "POST /order"}]
+        assert "did not make these requests" in json.dumps(model.stepped[-1]["messages"])
+
+
 def test_what_the_model_changes_after_the_check_is_checked_with_the_previews_command(api):
     ctx, project, shop, _ = api
     change = json.dumps({"path": "serve.py", "old_text": "<h1>ok</h1>", "new_text": "<h1>saved</h1>"})

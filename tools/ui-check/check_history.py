@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,6 +58,13 @@ def make_repository(repo: Path) -> None:
 
 ROWS = "document.querySelectorAll('.history .commit').length"
 TITLE = "(document.querySelector('.history article h3')?.textContent || '')"
+ESCAPE = "document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"
+AGAIN = "document.querySelector(\".history [aria-label='Read again']\").click()"
+# each row of the pane's diff of one file: its numbers and its text
+LINES = (
+    "[...[...document.querySelectorAll('.history article li')].find((li) => li.textContent.includes(%s))"
+    ".querySelectorAll('pre .line:not(.hunk)')].map((l) => l.dataset.nums.trim() + ' ' + l.textContent.trim())"
+)
 
 
 def open_history(window: Window) -> None:
@@ -95,6 +103,69 @@ def refusing(subject: str, repo: Path) -> None:
         return real(folder, full)
 
     history.commit = commit
+
+
+def large_and_odd_changes(report: Report, window: Window, folder: Path) -> None:
+    """Many lines, a lone carriage return, a repository inside the folder."""
+    for name in ("one.txt", "two.txt"):
+        (folder / name).write_text("a line of text\n" * 1_800)
+    window.ev(AGAIN)
+    window.until("document.querySelector('.history article').textContent.includes('two.txt')")
+    row(window, "Merge discounts")
+    window.until(f"{TITLE} === 'Merge discounts'")
+    row(window, "Not committed yet")
+    window.until(f"{TITLE} === 'Not committed yet'")
+    settle(0.5)
+    report.check("a big change does not open its files by itself", window.ev("!document.querySelector('.history article pre')"))
+    window.ev("document.querySelector('.history .read').click()")
+    window.until("!!document.querySelector('.reader pre')")
+    drawn = window.ev("[...document.querySelectorAll('.reader section')].filter((s) => s.querySelector('pre')).map((s) => s.dataset.path)")
+    report.check("the reader draws up to a limit", drawn == ["app.py", "one.txt"], str(drawn))
+    window.ev("[...document.querySelectorAll('.reader nav button')].find((b) => b.title === 'two.txt').click()")
+    settle(0.8)
+    report.check("and a file asked for after it", window.ev("!!document.querySelector(\".reader section[data-path='two.txt'] pre\")"))
+    window.ev(ESCAPE)
+    window.until("!document.querySelector('.reader')")
+    for name in ("one.txt", "two.txt"):
+        (folder / name).unlink()
+
+    (folder / "cr.py").write_bytes(b"a = 1\rb = 2\nc = 3\n")
+    (folder / "vendor").mkdir()
+    git(folder / "vendor", "init", "-q")
+    (folder / "vendor" / "lib.py").write_text("x = 1\n")
+    window.ev(AGAIN)
+    window.until("document.querySelector('.history article').textContent.includes('cr.py')")
+    window.ev("[...document.querySelectorAll('.history .file')].find((b) => b.textContent.includes('cr.py') && b.getAttribute('aria-expanded') !== 'true')?.click()")
+    settle(0.5)
+    lines = window.ev(LINES % "'cr.py'")
+    report.check("a lone carriage return moves no line", len(lines) == 2 and lines[1] == "2 +c = 3", str(lines))
+    window.ev("document.querySelector('.history .read').click()")
+    window.until("!!document.querySelector('.reader pre')")
+    names = window.ev("[...document.querySelectorAll('.reader nav .name')].map((n) => n.textContent)")
+    report.check("a repository inside the folder is named", "vendor" in names, str(names))
+    window.ev(ESCAPE)
+    window.until("!document.querySelector('.reader')")
+    (folder / "cr.py").unlink()
+    shutil.rmtree(folder / "vendor")
+
+
+def failed_read_under_the_reader(report: Report, window: Window) -> None:
+    open_history(window)
+    window.until(f"{ROWS} > 0 && !!document.querySelector('.history .read')")
+    window.ev("document.querySelector('.history .read').click()")
+    window.until("!!document.querySelector('.reader')")
+    real = history.log
+
+    def broken(*args, **kwargs):
+        raise history.HistoryError("broken", "history.failed", message="broken on purpose")
+
+    history.log = broken
+    window.ev("window.dispatchEvent(new Event('focus'))")
+    window.until("!!document.querySelector('.history .empty')")
+    window.ev(ESCAPE)
+    settle(0.5)
+    report.check("Escape works after a failed read under the reader", window.ev("!document.querySelector('.history')"))
+    history.log = real
 
 
 def main(out: Path) -> int:
@@ -188,6 +259,12 @@ def main(out: Path) -> int:
         report.check("a parent opens that commit, with its message body", "Ten percent" in window.ev("document.querySelector('.history article').textContent"))
         window.ev("document.querySelector('.history .file').click()")
         report.check("a file's diff closes on a click", window.until("!document.querySelector('.history article pre')"))
+        window.ev("document.querySelector('.history .read').click()")
+        window.until("!!document.querySelector('.reader pre')")
+        window.ev(ESCAPE)
+        window.until("!document.querySelector('.reader')")
+        settle(0.3)
+        report.check("leaving the reader finds the commit as it was left", window.ev("!document.querySelector('.history article pre')"))
 
         window.ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))")
         report.check("arrows move through the commits", window.until(f"{TITLE} === 'Start the shop'"))
@@ -231,10 +308,19 @@ def main(out: Path) -> int:
         window.ev("[...document.querySelectorAll('.history .file')].find((b) => b.textContent.includes('big.txt') && b.getAttribute('aria-expanded') !== 'true')?.click()")
         settle(0.3)
         report.check("a file too big is said to be", "Too big to show here" in window.ev("document.querySelector('.history article').textContent"))
+        window.ev("document.querySelector('.history .read').click()")
+        window.until("!!document.querySelector('.reader')")
+        listed = window.ev("[...document.querySelectorAll('.reader nav button')].find((b) => b.title === 'big.txt').textContent")
+        report.check("the reader claims no lines for it", "+0" not in listed, listed)
+        window.ev(ESCAPE)
+        window.until("!document.querySelector('.reader')")
         (folder / "big.txt").unlink()
 
-        window.ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        large_and_odd_changes(report, window, folder)
+
+        window.ev(ESCAPE)
         report.check("Escape goes back", window.until("!document.querySelector('.history')"))
+        failed_read_under_the_reader(report, window)
 
         window.open(core, chats[other.id])
         open_history(window)

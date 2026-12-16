@@ -2,10 +2,10 @@
      right, in one column or the old beside the new. Escape goes back to the commit. -->
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { look, setLook } from "../../lib/appearance.svelte";
-  import { FILE_MARK } from "../../lib/diff";
-  import { t, tf } from "../../lib/i18n";
+  import { DRAW_LINES, FILE_MARK, counted, patchLines } from "../../lib/diff";
+  import { t, tf, tn } from "../../lib/i18n";
   import { notify } from "../../lib/store.svelte";
   import type { GitDetail } from "../../lib/types";
   import DiffBlock from "../DiffBlock.svelte";
@@ -15,13 +15,33 @@
 
   let current = $state(untrack(() => start)); // the file chosen on the left
   let diffs: HTMLElement | undefined = $state();
+  let wanted = $state<Record<string, boolean>>({}); // files asked for past the limit
 
-  const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-  const folder = (path: string) => path.slice(0, path.length - name(path).length);
+  // The files drawn at once: in order, as long as they fit. The others wait to be asked for, so a large
+  // commit does not hold up the window.
+  const within = $derived.by(() => {
+    const paths = new Set<string>();
+    let left = DRAW_LINES;
+    for (const file of detail.files) {
+      const lines = patchLines(file);
+      if (lines > left) continue;
+      left -= lines;
+      paths.add(file.path);
+    }
+    return paths;
+  });
+  const drawn = (path: string) => within.has(path) || !!wanted[path];
+
+  // a folder git lists whole (a repository inside this one) ends in a slash
+  const bare = (path: string) => path.replace(/\/$/, "");
+  const name = (path: string) => bare(path).slice(bare(path).lastIndexOf("/") + 1);
+  const folder = (path: string) => bare(path).slice(0, bare(path).length - name(path).length);
   const title = $derived(detail.hash ? detail.message.split("\n")[0] : t("history.uncommitted"));
 
-  function go(path: string) {
+  async function go(path: string) {
     current = path;
+    wanted[path] = true;
+    await tick();
     diffs?.querySelector(`[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "start" });
   }
   onMount(() => go(start));
@@ -72,7 +92,7 @@
         <button class:on={file.path === current} title={file.path} onclick={() => go(file.path)}>
           <span class="mark {file.status}">{FILE_MARK[file.status]}</span>
           <span class="names"><span class="name">{name(file.path)}</span><span class="dir">{folder(file.path)}</span></span>
-          {#if !file.binary}<span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span>{/if}
+          {#if counted(file)}<span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span>{/if}
         </button>
       {/each}
     </nav>
@@ -83,7 +103,9 @@
             <span class="mark {file.status}">{FILE_MARK[file.status]}</span>
             <span class="path">{file.old_path ? `${file.old_path} → ${file.path}` : file.path}</span>
           </h4>
-          {#if file.patch}
+          {#if file.patch && !drawn(file.path)}
+            <button class="btn link small draw" onclick={() => (wanted[file.path] = true)}>{tn("act.more", patchLines(file))}</button>
+          {:else if file.patch}
             <DiffBlock diff={file.patch} path={file.path} split={look.diff_view === "split"} wrap maxHeight={null} />
           {:else}
             <p class="none">{file.binary ? t("history.binary") : file.omitted ? t("history.omitted") : t("history.no_text")}</p>
@@ -234,6 +256,10 @@
     color: var(--red);
     font-family: var(--mono);
     font-size: 11px;
+  }
+
+  .draw {
+    margin-bottom: 8px;
   }
 
   .none {

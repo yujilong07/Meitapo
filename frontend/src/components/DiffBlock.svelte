@@ -9,7 +9,6 @@
     split = false,
     wrap = false,
     maxHeight = 360,
-    rows = Infinity, // lines drawn; the rest is left out
     focusLine = null,
   }: {
     diff: string;
@@ -17,7 +16,6 @@
     split?: boolean;
     wrap?: boolean;
     maxHeight?: number | null;
-    rows?: number;
     focusLine?: number | null;
   } = $props();
 
@@ -35,7 +33,7 @@
       if (hunk.header) all.push({ header: hunk.header });
       for (const row of split ? paired(hunk.lines) : hunk.lines.map((line) => ({ line }))) all.push(row);
     }
-    return rows === Infinity ? all : all.slice(0, rows);
+    return all;
   });
   const number = (n: number | null) => String(n ?? "").padStart(digits);
 

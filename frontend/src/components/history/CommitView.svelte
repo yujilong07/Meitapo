@@ -5,7 +5,7 @@
   import Copy from "@lucide/svelte/icons/copy";
   import Maximize from "@lucide/svelte/icons/maximize-2";
   import { untrack } from "svelte";
-  import { FILE_MARK } from "../../lib/diff";
+  import { DRAW_LINES, FILE_MARK, counted, patchLines } from "../../lib/diff";
   import { lang, t, tf, tn } from "../../lib/i18n";
   import type { GitDetail } from "../../lib/types";
   import DiffBlock from "../DiffBlock.svelte";
@@ -20,8 +20,8 @@
   const additions = $derived(detail.files.reduce((sum, f) => sum + f.additions, 0));
   const deletions = $derived(detail.files.reduce((sum, f) => sum + f.deletions, 0));
 
-  // A commit of a few files opens them all; what the user opened or closed stays when it is read again.
-  const few = untrack(() => detail.files.length <= 3);
+  // A small commit opens all its files; what the user opened or closed stays when it is read again.
+  const few = untrack(() => detail.files.length <= 3 && detail.files.reduce((sum, f) => sum + patchLines(f), 0) <= DRAW_LINES);
   let toggled = $state<Record<string, boolean>>({});
   const open = (path: string) => toggled[path] ?? few;
 
@@ -84,7 +84,7 @@
           <span class="chevron" class:open={open(file.path)}><ChevronRight size={13} /></span>
           <span class="mark {file.status}" title={t(`history.status.${file.status}`)}>{FILE_MARK[file.status]}</span>
           <span class="path">{#if file.old_path}<span class="faint">{file.old_path} → </span>{/if}{file.path}</span>
-          {#if !file.binary && !(file.omitted && !file.additions && !file.deletions)}<span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span>{/if}
+          {#if counted(file)}<span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span>{/if}
         </button>
         <button class="open" title={t("history.read_file")} aria-label={t("history.read_file")} onclick={() => onread(file.path)}><Maximize size={12} /></button>
         </div>

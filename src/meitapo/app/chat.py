@@ -1923,6 +1923,8 @@ class ChatService:
                     if not checked:
                         verified = await self._verify(chat, answer, request, changed, repro)
                     changed = []  # checked: only later changes need another check
+                    if verified is not None and self._missed(chat, verified) and not final:
+                        continue
                     if verified is not None and verified.problem:
                         if not final and handoffs < MAX_HANDOFFS:
                             # The check failed: not done yet. The model debugs it with the tools.
@@ -2477,12 +2479,21 @@ class ChatService:
             result = await self._guided_check(chat, answer, client, base_url, request, plan, {}, ran=ran)
         if check and not any(c.status == "error" for m in chat.messages for c in m.tool_calls):
             return None
-        if check and not result.problem and result.reached is not None:
-            if missed := ", ".join(wanted for wanted in check.faults if wanted not in result.reached):
-                note = Message(role="note", kind="unreached", detail={"requests": missed}, content=UNREACHED.format(requests=missed))
-                self._add_note(chat, result.answer, note)
-                return None
+        if self._missed(chat, result):
+            return None
         return command, result
+
+    def _missed(self, chat: Chat, result: CheckResult) -> bool:
+        """A fix of a preview passed without making a request its report is about: the model is told, once."""
+        check = self._known_check(chat)
+        if check is None or result.problem or result.reached is None:
+            return False
+        missed = ", ".join(wanted for wanted in check.faults if wanted not in result.reached)
+        if not missed or any(m.kind == "unreached" for m in self._current(chat)):
+            return False
+        note = Message(role="note", kind="unreached", detail={"requests": missed}, content=UNREACHED.format(requests=missed))
+        self._add_note(chat, result.answer, note)
+        return True
 
     def _stuck(self, chat: Chat, reason: str, after: Message | None = None, failure: str = "") -> None:
         """Tell the model to stop trying and finish: report or ask (see STUCK). The last

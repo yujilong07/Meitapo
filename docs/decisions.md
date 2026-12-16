@@ -2683,3 +2683,14 @@ The numbers are not part of the text, so a copy of a diff is clean. Words are ma
 shorter and a quarter of the longer: on rewritten lines the marks were noise. highlight.js was already bundled. A diff
 library (diff2html, Monaco) was not taken: a new dependency to keep in step with the page's CSP and the app's look, for
 what is a few hundred lines.
+
+## 114. A folder's `.git` may not lend it another repository; a large diff is drawn on request (2026-12-16)
+
+A second review of 112 found that the folder's `.git` itself could point away: a `gitdir:` file, a symlink or a
+`commondir` naming another of the user's repositories, whose commits the history and a review would then show. Meitapo
+now reads a repository only when the git directory is inside the folder, or names the folder back (a linked worktree, a
+submodule). A repository made with `git init --separate-git-dir` is therefore not read.
+
+The reader of a commit's changes draws files up to 3000 diff lines; the rest open on a click. Drawing all of up to
+20,000 lines holds up a weak machine's window. Drawing each file as it scrolls into view was not taken: WebKit keeps no
+scroll position when content above grows, so the page would jump.

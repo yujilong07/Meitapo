@@ -52,8 +52,10 @@ export function languageOf(path: string): string | null {
 /** Lines of one text as safe HTML, one string each. Coloured together, so a string or a comment that runs
  * over lines reads as one. */
 export function highlightLines(lines: string[], language: string | null): string[] {
-  if (!language || !lines.length) return lines.map(escape);
-  const html = DOMPurify.sanitize(hljs.highlight(lines.join("\n"), { language, ignoreIllegals: true }).value);
+  if (!lines.length) return [];
+  // the HTML parser reads a lone carriage return as a newline, which would move every line after it
+  const source = lines.map((line) => line.replace(/\r$/, "").replace(/\r/g, "␍")).join("\n");
+  const html = DOMPurify.sanitize(language ? hljs.highlight(source, { language, ignoreIllegals: true }).value : escape(source));
   // cut at the newlines: a span open across one is closed there and opened again
   const out: string[] = [];
   const open: string[] = [];

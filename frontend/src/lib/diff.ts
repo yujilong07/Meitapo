@@ -23,6 +23,14 @@ export interface Pair {
   right: Line | null;
 }
 
+/** Diff lines the history draws unasked: more of them hold up a weak machine's window. */
+export const DRAW_LINES = 3000;
+
+export const patchLines = (file: GitFile): number => (file.patch ? file.patch.split("\n").length : 0);
+
+/** A file none of whose diff is given has no known count of lines. */
+export const counted = (file: GitFile): boolean => !file.binary && !(file.omitted && !file.additions && !file.deletions);
+
 export const FILE_MARK: Record<GitFile["status"], string> = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 
 const HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;

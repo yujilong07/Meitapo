@@ -32,6 +32,8 @@
   let unread = $state<string | null>(null); // why the chosen one cannot be read; the list stays
   let reading = $state<string | null>(null); // the file the chosen one's changes are read from, over the window
   let list: HTMLElement | undefined = $state();
+  // the reader is over the window only while there is something to read; then the keys are its own
+  const reader = $derived(reading !== null && !!detail?.files.length);
 
   const filtered = $derived(!!(branch || search.trim() || path.trim()));
   const top = $derived(log && log.uncommitted && !filtered ? 1 : 0); // the uncommitted changes' row
@@ -75,7 +77,7 @@
     } catch (error) {
       if (mine !== asked) return;
       log = null;
-      detail = null;
+      detail = reading = null;
       failed = said(error);
     } finally {
       if (mine === asked) loading = false;
@@ -91,10 +93,12 @@
     if (hash === null) return;
     try {
       const found = await gitDetail(project.id, hash);
-      if (mine === shown) detail = found;
+      if (mine !== shown) return;
+      detail = found;
+      if (!found.files.length) reading = null; // committed since: nothing left to read
     } catch (error) {
       if (mine !== shown) return;
-      detail = null;
+      detail = reading = null;
       unread = said(error);
     }
   }
@@ -121,7 +125,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (reading !== null || event.defaultPrevented) return; // the reader takes the keys
+    if (reader || event.defaultPrevented) return; // the reader takes the keys
     // in a field the arrows move the caret, in the commit's pane they scroll its diff
     const taken = !!(event.target as HTMLElement).closest("input, select, textarea, .side");
     if (event.key === "Escape") onclose();
@@ -135,9 +139,8 @@
 <svelte:window onkeydown={keydown} onfocus={load} />
 
 <div class="history">
-  {#if reading !== null && detail?.files.length}
-    <DiffReader {detail} start={reading} onclose={() => (reading = null)} />
-  {:else}
+  <!-- stays as it is under the reader: its scroll and the files opened are there on the way back -->
+  <div class="commits" inert={reader}>
   <header>
     <button class="btn ghost small" onclick={onclose}><ArrowLeft size={14} />{t("settings.back")}</button>
     <h2>{t("history.title")} <span class="faint">· {project.name}</span></h2>
@@ -223,15 +226,33 @@
       </div>
     </div>
   {/if}
+  </div>
+  {#if reader && detail}
+    <div class="over">
+      <DiffReader {detail} start={reading ?? ""} onclose={() => (reading = null)} />
+    </div>
   {/if}
 </div>
 
 <style>
   .history {
+    position: relative;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .commits {
     display: flex;
     flex-direction: column;
     height: 100%;
     min-height: 0;
+  }
+
+  .over {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: var(--window);
   }
 
   header {

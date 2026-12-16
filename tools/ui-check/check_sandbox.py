@@ -39,12 +39,12 @@ def command_message(
     return Message(role="assistant", content="Done.", tool_calls=[call])
 
 
-def write_message(path: str, risks: list[str]) -> Message:
+def write_message(path: str, risks: list[str], line: str = "run: pytest") -> Message:
     view = ChangeView(
-        id="change-1", path=path, diff="@@ -0,0 +1 @@\n+run: pytest\n", added=1, removed=0, new_file=True,
+        id=f"change-{path}", path=path, diff=f"@@ -0,0 +1 @@\n+{line}\n", added=1, removed=0, new_file=True,
         status="applied", risks=risks,
     )  # fmt: skip
-    call = ToolCall(id="call-write", name="write_file", status="done", approved="once", change=view)
+    call = ToolCall(id=f"call-{path}", name="write_file", status="done", approved="once", change=view)
     return Message(role="assistant", content="Written.", tool_calls=[call])
 
 
@@ -61,6 +61,7 @@ def main(out: Path) -> int:
         command_message("chmod -R 777 .", "on", risks=["rewrites"]),
         command_message("python app.py", "on", name="trial_run"),
         write_message("~/shop/.github/workflows/ci.yml", ["runs_code"]),
+        write_message("~/shop/app.min.js", [], line="var a = 1;" * 10_000),
     ]
     core.chats._save(chat)
     window = Window()
@@ -94,6 +95,8 @@ def main(out: Path) -> int:
             "asked each time: a file that runs code by itself (a git hook or CI)" in text,
             text[-300:],
         )
+        longest = window.ev("Math.max(...[...document.querySelectorAll('pre.diff')].map((p) => p.textContent.length))")
+        report.check("a folded diff of one long line is cut", longest < 1_000, str(longest))
         window.snap(out / "shots" / "sandbox-cards.png")
         problems = window.problems()
         report.check("no script or content errors in the window", problems == [], str(problems))

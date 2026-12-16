@@ -37,7 +37,7 @@
 
 {#if text.trim()}
   {#if kind === "diff"}
-    <div class="ad"><DiffBlock diff={text} {path} wrap maxHeight={full ? 480 : null} rows={full || !folds ? Infinity : LINES} /></div>
+    <div class="ad"><DiffBlock diff={shown.join("\n")} {path} wrap maxHeight={full ? 480 : null} /></div>
   {:else}
     <pre class="ao" class:full>{#each shown as line, i (i)}<span>{line}
 </span>{/each}</pre>

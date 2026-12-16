@@ -369,3 +369,29 @@ def test_a_git_that_takes_too_long_is_an_answer(repo: Path, monkeypatch: pytest.
     with pytest.raises(HistoryError) as refused:
         working(repo)
     assert refused.value.code == "history.failed"
+
+
+@pytest.mark.parametrize("way", ["a .git file", "a linked .git", "a commondir"])
+def test_a_folder_cannot_borrow_another_repository(repo: Path, tmp_path: Path, way: str):
+    """An archive can bring a `.git` that leads to one of the user's other repositories: its history and files
+    would be shown, and a review would give them to the model."""
+    given = tmp_path / "given"
+    given.mkdir()
+    if way == "a .git file":
+        (given / ".git").write_text(f"gitdir: {repo / '.git'}\n")
+    elif way == "a linked .git":
+        (given / ".git").symlink_to(repo / ".git", target_is_directory=True)
+    else:
+        git(given, "init", "-q", "-b", "main")
+        (given / ".git" / "commondir").write_text(f"{repo / '.git'}\n")
+    with pytest.raises(HistoryError) as refused:
+        log(given)
+    assert refused.value.code == "history.not_repo"
+
+
+def test_a_worktree_and_a_submodule_are_read(repo: Path, tmp_path: Path):
+    """Their `.git` is a file that leads outside the folder, to a repository that points back to it."""
+    git(repo, "worktree", "add", "-q", str(tmp_path / "tree"), "feature")
+    assert [c.subject for c in log(tmp_path / "tree", branch="feature").commits] == ["a feature", "first"]
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(tmp_path / "tree"), "sub")
+    assert log(repo / "sub").commits

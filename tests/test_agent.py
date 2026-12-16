@@ -1241,6 +1241,9 @@ _TRACE = ["Traceback (most recent call last):", '  File "a.py", line 1, in <modu
         (["Error: listen EADDRINUSE: address already in use", "    at Server.setup", "[nodemon] app crashed - waiting"], True),
         (["panic: runtime error: nil map", "", "goroutine 1 [running]:", "exit status 2"], True),
         (["APPLICATION FAILED TO START"], True),
+        # under a reloader: it named an address it does not serve, and the error's words run over lines
+        (["Uvicorn running on http://127.0.0.1:1 (Press CTRL+C to quit)", *_TRACE,
+          "pydantic_core.ValidationError: 1 validation error for Settings", "database_url", "  Field required"], True),
     ],
 )  # fmt: skip
 def test_only_a_program_that_broke_fails_while_it_stays_running(tmp_path: Path, said: list[str], broke: bool):
