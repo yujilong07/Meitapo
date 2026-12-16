@@ -84,9 +84,12 @@
       const row = at();
       if (row) sized.observe(row, { box: "border-box" }); // density changes padding only
     };
+    // What comes or goes above the row (a row that has left) moves it without changing its size.
+    const moved = new MutationObserver(() => place(hl, at()));
     tick().then(() => {
       place(hl, at(), instant);
       watch();
+      if (rows) moved.observe(rows, { childList: true, subtree: true });
     });
     // rows that moved finish their slide later: follow them there (and watch the row that
     // stayed, not one that was leaving)
@@ -97,6 +100,7 @@
     return () => {
       clearTimeout(later);
       sized.disconnect();
+      moved.disconnect();
     };
   });
 

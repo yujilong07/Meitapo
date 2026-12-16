@@ -95,7 +95,9 @@ when every check passes.
   and found by its port with its output shown, a close of the window ending the preview, a command that fails (its code and
   its output), a project's Procfile and Dockerfile offered, a project that declares nothing read by a stub model (its
   command put in the field but not started; what the user typed meanwhile kept; a command that deletes files marked;
-  no answer said so), and a command that served offered again. The folder is under /var/tmp: a sandbox hides /tmp from
+  no answer said so), a command that served offered again, and a server that answers wrongly: the notice, the button, the
+  one task it makes, the fix checked with the same command (a stub model), the task list's highlight on the opened row and
+  no notice after a restart. The folder is under /var/tmp: a sandbox hides /tmp from
   the command.
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,

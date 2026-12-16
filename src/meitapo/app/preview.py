@@ -20,6 +20,9 @@ The user does not have to type the command: it is the one that served the projec
 trial run or a preview), one the project declares, or one the model reads out of its files (agent/launch.py,
 decision 103).
 
+What the server answers wrongly is noticed (app/faults.py): the sheet says it and offers a task that fixes it
+(decision 105).
+
 Errors the user sees are Refusals with codes the interface translates.
 """
 
@@ -41,6 +44,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meitapo.agent import guard, launch, sandbox, serving, toolchains
 from meitapo.agent.launch import COMMAND_LENGTH
+from meitapo.app import faults
 from meitapo.app.events import EventBus
 from meitapo.errors import Refusal
 from meitapo.github.pull import is_secret
@@ -90,6 +94,19 @@ class PreviewView(BaseModel):
     reason: Reason  # why it failed
     exit_code: int | None
     started: float
+
+
+class Report(BaseModel):
+    """What a fix of a preview is told about it (decision 105)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    command: str  # "" for a static site
+    folder: str  # as the user knows it
+    reason: Reason  # why it failed, when it did
+    exit_code: int | None
+    faults: tuple[faults.Fault, ...]
+    log: str  # the end of the output, without this computer's other paths
 
 
 class Windows(Protocol):
@@ -249,7 +266,11 @@ class StaticSite:
 class _Preview:
     """One preview as the service keeps it (mutable: the state the app works on)."""
 
-    def __init__(self, project_id: str, title: str, folder: str, kind: Kind, command: str, sandbox_state: str, code: str) -> None:
+    def __init__(
+        self, project_id: str, title: str, folder: str, kind: Kind, command: str, sandbox_state: str, code: str, root: Path
+    ) -> None:  # fmt: skip
+        self.root = root
+        self.fault: faults.Fault | None = None  # what the start page showed wrong, when the app asked for it
         self.id = uuid.uuid4().hex[:12]
         self.project_id, self.title, self.folder, self.kind, self.command = project_id, title, folder, kind, command
         self.sandbox, self.sandbox_code = ("none" if kind == "static" else sandbox_state), code
@@ -286,6 +307,10 @@ class PreviewService:
         with self._lock:
             return [p.view().model_dump(mode="json") for p in reversed(self._previews.values())]
 
+    def view(self, preview_id: str) -> PreviewView:
+        with self._lock:
+            return self._find(preview_id).view()
+
     def of_project(self, project_id: str) -> PreviewView | None:
         """The project's newest preview (running or not)."""
         with self._lock:
@@ -293,11 +318,33 @@ class PreviewService:
             return found[-1].view() if found else None
 
     def log(self, preview_id: str) -> str:
+        return self._said(preview_id)[1][-LOG_TAIL:]
+
+    def faults(self, preview_id: str) -> list[faults.Fault]:
+        """What the preview's server answered wrongly: on the start page, then in its output."""
+        preview, text = self._said(preview_id)
+        return faults.from_output(text, preview.fault)
+
+    def report(self, preview_id: str) -> Report:
+        """The faults with what the server answered, and the end of its output, for a task that fixes them.
+        A page it answered wrongly is asked for again (GET only) to read the answer."""
+        preview, text = self._said(preview_id)
+        found = faults.from_output(text, preview.fault)
+        if preview.state == "running":
+            found = [
+                (faults.probe(preview.url, f.path) or f) if f.method == "GET" and not f.answer else f for f in found
+            ]  # fmt: skip
+        return Report(
+            command=preview.command, folder=preview.folder, reason=preview.reason, exit_code=preview.exit_code,
+            faults=tuple(found), log=faults.tidy(text, preview.root),
+        )  # fmt: skip
+
+    def _said(self, preview_id: str) -> tuple[_Preview, str]:
+        """A preview and what its server (or Meitapo's own site) has printed."""
         with self._lock:
             preview = self._find(preview_id)
             source = preview.site if preview.site is not None else preview.output
-        text = source.text() if source is not None else ""
-        return text[-LOG_TAIL:]
+        return preview, source.text() if source is not None else ""
 
     # -- starting and stopping --------------------------------------------------------------------
     # What ends a server (a signal, a wait of seconds for a server that ignores it) and what opens or closes a window
@@ -328,7 +375,7 @@ class PreviewService:
                     ends.append(self._halt(old))
                 if sum(p.state in ("starting", "running") for p in self._previews.values()) >= MAX_PREVIEWS:
                     raise Refusal("too many previews are running", "preview.too_many", limit=MAX_PREVIEWS)
-                preview = _Preview(project_id, title, shown, kind, command, "on" if confinement else "off", sandbox_code)
+                preview = _Preview(project_id, title, shown, kind, command, "on" if confinement else "off", sandbox_code, folder)
                 self._previews[preview.id] = preview
                 self._tidy()
                 self._changed()
@@ -460,8 +507,11 @@ class PreviewService:
             if not stale:
                 preview.state, preview.window = "running", shown
                 self._changed()
-        if stale and shown:  # stopped while its window was opening
-            self._close_window(preview.id)
+        if stale:
+            if shown:  # stopped while its window was opening
+                self._close_window(preview.id)
+            return
+        preview.fault = faults.probe(preview.url)  # the start page, as the window shows it
 
     def _finish(self, preview: _Preview, state: State, reason: Reason = "", exit_code: int | None = None) -> None:
         """The preview is over by itself (it failed, or the server ended): its window has nothing to show any more."""

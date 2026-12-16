@@ -69,6 +69,8 @@ class Task(BaseModel):
     request: str  # the user's message, sent to the chat when the task starts
     message_id: str = ""  # that message in the chat, once started
     thinking: bool = False
+    check: str = ""  # the command that shows the problem, when the app knows it (a fix of a preview)
+    ran: bool = False  # that command has started the project here: its dependencies are there
     stage: Stage = "queued"
     # While `waiting`: the stage it waits in (the board keeps the card in that column).
     waiting_in: Literal["running", "checking"] | None = None
@@ -134,9 +136,9 @@ class TaskStore:
         tmp.write_text(TaskList(tasks=self.tasks).model_dump_json())
         tmp.replace(self.path)
 
-    def add(self, chat_id: str, request: str, thinking: bool) -> Task:
+    def add(self, chat_id: str, request: str, thinking: bool, check: str = "", ran: bool = False) -> Task:
         number = max((t.number for t in self.tasks), default=0) + 1
-        task = Task(number=number, chat_id=chat_id, request=request, thinking=thinking)
+        task = Task(number=number, chat_id=chat_id, request=request, thinking=thinking, check=check, ran=ran)
         self.tasks.append(task)
         self.save()
         return task

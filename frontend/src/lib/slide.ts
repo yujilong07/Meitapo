@@ -12,7 +12,12 @@ export function place(hl: HTMLElement | undefined, row: Element | null | undefin
   }
   if (instant) hl.style.transition = "none";
   hl.style.opacity = "1";
-  hl.style.transform = `translateY(${row.offsetTop}px)`;
+  // A row's wrapper that is being moved (a transform) is its offsetParent for a moment: the
+  // places add up to the highlight's own box.
+  let top = 0;
+  const home = hl.parentElement;
+  for (let el: Element | null = row; el instanceof HTMLElement && el !== home && home?.contains(el); el = el.offsetParent) top += el.offsetTop;
+  hl.style.transform = `translateY(${top}px)`;
   hl.style.height = `${row.offsetHeight}px`;
   if (instant) {
     void hl.offsetHeight; // apply the place before the slide comes back

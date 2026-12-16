@@ -28,6 +28,7 @@ from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.hardware.types import Note
+from scripted import Model, words
 
 PORT = 8765
 ORIGIN = f"http://127.0.0.1:{PORT}"
@@ -540,3 +541,127 @@ def test_where_a_trials_command_is_remembered(api):
         assert chats.projects.get(project).start == "cd web && python3 app.py"  # outside it; a folder of pages
     chats._remember_start(chats.create(), shop, None, "python3 other.py")  # a chat of no project
     assert chats.projects.get(project).start == "cd web && python3 app.py"
+
+
+# -- "let the model fix it" (decision 105) ----------------------------------------------------------
+
+# A server whose start page is broken until STATUS says otherwise.
+BROKEN = SERVER.replace(
+    "    def do_GET(self):\n",
+    "    def do_GET(self):\n        if STATUS != 200:\n            self.send_response(STATUS); self.send_header('Content-Length', '15')\n"
+    "            self.end_headers(); self.wfile.write(b'missing request'); return\n",
+).replace("import http.server, os\n", "import http.server, os\nSTATUS = 422\n")
+
+
+def run_broken(client: TestClient, project: str, shop: Path, script: str = BROKEN) -> dict[str, Any]:
+    (shop / "serve.py").write_text(script)
+    body = {"kind": "command", "command": f"{shlex.quote(sys.executable)} serve.py"}
+    view = client.post(f"/api/projects/{project}/preview", headers=HEADERS, json=body).json()
+    until(lambda: (current(client, project) or {}).get("state") == "running", 25)
+    return view
+
+
+def scripted_model(ctx: AppContext, steps: list[bytes], guided: list[str]) -> Model:
+    model = Model(steps, guided)
+    ctx.chats._client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(model))
+    ctx.chats._auto_decide = lambda call: "approve"
+    return model
+
+
+def done(ctx: AppContext, chat_id: str) -> None:
+    until(lambda: not ctx.chats.is_busy(chat_id), 40)
+
+
+def test_an_error_of_the_previewed_server_is_noticed_and_can_be_reported(api):
+    ctx, project, shop, _ = api
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop)
+
+        def faults_now() -> list[dict]:
+            return client.get(f"/api/previews/{view['id']}/log", headers=HEADERS).json()["faults"]
+
+        until(lambda: bool(faults_now()) and bool(faults_now()[0]["answer"]))  # the start page, asked by the app
+        assert faults_now() == [{"method": "GET", "path": "/", "status": 422, "answer": "missing request"}]
+        report = client.get(f"/api/previews/{view['id']}/report", headers=HEADERS).json()
+        assert report["faults"] == faults_now() and report["command"].endswith(" serve.py") and report["folder"] == "~/shop"
+        assert str(shop.parent) not in report["log"]
+        (shop / "serve.py").unlink()
+        assert client.get("/api/previews/nope/report", headers=HEADERS).status_code == 404
+        assert client.get(f"/api/previews/{view['id']}/report").status_code == 403
+
+
+def test_the_report_reads_what_a_page_opened_later_answered(api):
+    """The user clicks on in the preview: the log names the page, and the report asks for its answer."""
+    ctx, project, shop, _ = api
+    script = SERVER.replace(
+        "    def do_GET(self):\n",
+        "    def do_GET(self):\n        if self.path == '/save':\n            self.send_response(500); "
+        "self.send_header('Content-Length', '14'); self.end_headers(); self.wfile.write(b'no such column'); return\n",
+    ).replace("    def log_message(self, *args): pass\n", "")
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop, script)
+        assert httpx.get(current(client, project)["url"] + "save", trust_env=False).status_code == 500  # type: ignore[index]
+        report = client.get(f"/api/previews/{view['id']}/report", headers=HEADERS).json()
+        assert report["faults"] == [{"method": "GET", "path": "/save", "status": 500, "answer": "no such column"}]
+
+
+def test_the_press_starts_a_task_that_fixes_the_preview_and_checks_it_with_the_previews_command(api):
+    ctx, project, shop, _ = api
+    (shop / "requirements.txt").write_text("nothing-to-install\n")  # it has started: nothing is set up again
+    remedy = {"cause": "the status", "action": "edit_file", "path": "serve.py", "old": "STATUS = 422", "new": "STATUS = 200",
+              "content": "", "command": ""}  # fmt: skip
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop)
+        model = scripted_model(ctx, [words("Виправив.")] * 3, [json.dumps(remedy)] + ["{}"] * 3)
+        said = "Виправ помилку в проєкті ~/shop: GET / відповідає 422."
+        made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": said}).json()
+        assert made["project"] == project
+        done(ctx, made["id"])
+        chat = ctx.chats.get(made["id"])
+        task = ctx.chats.tasks.of_chat(chat.id)[0]
+        assert chat.messages[0].content == said and (task.check, task.ran) == (view["command"], True)
+        calls = [c for m in chat.messages for c in m.tool_calls if c.name in ("trial_run", "run_command")]
+        assert [(c.name, c.status) for c in calls] == [("trial_run", "error"), ("trial_run", "done")]
+        assert {json.loads(c.arguments)["command"] for c in calls} == {view["command"]}
+        assert "STATUS = 200" in (shop / "serve.py").read_text()
+        assert not any("shows the problem" in json.dumps(r["messages"]) for r in model.requests)  # not asked for one
+
+
+def test_when_the_check_finds_nothing_the_model_takes_the_report_itself(api):
+    """The user saw an error on a page the trial does not reach."""
+    ctx, project, shop, _ = api
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop, SERVER)
+        model = scripted_model(ctx, [words("Дивлюсь на сторінку /save.")] * 3, ["{}"] * 3)
+        made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": "Виправ: /save дає 500"}).json()
+        done(ctx, made["id"])
+        assert model.stepped and "/save" in json.dumps(model.stepped[0]["messages"], ensure_ascii=False)
+        assert model.stepped[0]["tool_choice"] == "auto"  # it works on the report, not just words about a passed check
+        trials = [c for m in ctx.chats.get(made["id"]).messages for c in m.tool_calls if c.name == "trial_run"]
+        assert [c.status for c in trials] == ["done"]
+
+
+def test_a_fix_of_a_folder_of_pages_is_checked_by_serving_it(api):
+    ctx, project, _, _ = api
+    with client_of(ctx) as client:
+        view = client.post(f"/api/projects/{project}/preview", headers=HEADERS, json={"kind": "static"}).json()
+        scripted_model(ctx, [words("Готово.")] * 3, ["{}"] * 3)
+        made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": "Подивись на перегляд"}).json()
+        done(ctx, made["id"])
+        assert ctx.chats.tasks.of_chat(made["id"])[0].check == "python3 -m http.server {port} --bind 127.0.0.1"
+        trials = [c for m in ctx.chats.get(made["id"]).messages for c in m.tool_calls if c.name == "trial_run"]
+        assert [c.status for c in trials] == ["done"]  # checked whatever the words say: the press is the request
+
+
+def test_no_empty_chat_is_left_when_the_fix_cannot_start(api):
+    ctx, project, _, _ = api
+    with client_of(ctx) as client:
+        view = client.post(f"/api/projects/{project}/preview", headers=HEADERS, json={"kind": "static"}).json()
+        url, before = f"/api/previews/{view['id']}/fix", len(ctx.chats.list())
+        response = client.post(url, headers=HEADERS, json={"text": "  "})
+        assert (response.status_code, response.json()["code"]) == (409, "chat.empty")
+        ctx.chats._base_url = lambda: None
+        response = client.post(url, headers=HEADERS, json={"text": "Виправ"})
+        assert (response.status_code, response.json()["code"]) == (409, "model.not_ready")
+        assert len(ctx.chats.list()) == before
+        assert client.post("/api/previews/nope/fix", headers=HEADERS, json={"text": "x"}).status_code == 404

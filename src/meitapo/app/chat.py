@@ -995,7 +995,7 @@ class ChatService:
                 pass
             self._publish_projects()
 
-    def send(self, chat_id: str, text: str, *, thinking: bool = False) -> Task:
+    def send(self, chat_id: str, text: str, *, thinking: bool = False, check: str = "", ran: bool = False) -> Task:
         """Add the request as a task: it starts at once when nothing else runs, else it
         waits its turn (returns at once either way). Its message joins the chat when it
         starts, so a running task never sees a later request in its history."""
@@ -1005,7 +1005,7 @@ class ChatService:
         if self._base_url() is None:
             raise ChatError("the model is not ready yet", "model.not_ready")
         chat = self.get(chat_id)
-        task = self.tasks.add(chat_id, text, thinking)
+        task = self.tasks.add(chat_id, text, thinking, check, ran)
         if not chat.title:
             chat.title = title_of(text)
             self._save(chat)
@@ -1022,6 +1022,19 @@ class ChatService:
                 await asyncio.gather(running, return_exceptions=True)
             else:
                 await asyncio.sleep(0.02)
+
+    def fix_preview(self, project_id: str, text: str, command: str, *, ran: bool, thinking: bool = False) -> Chat:
+        """A new task of a project that fixes what its preview shows wrong (decision 105): `command` is how the
+        preview started it, so the app checks the fix with it and does not ask the model for one; `ran`: it did
+        start, so the project's dependencies are not installed again."""
+        self.projects.get(project_id)  # ProjectError when it is gone
+        if not text.strip():
+            raise ChatError("empty message", "chat.empty")
+        if self._base_url() is None:  # before a chat is made: none is left behind empty
+            raise ChatError("the model is not ready yet", "model.not_ready")
+        chat = self.create(project=project_id)
+        self.send(chat.id, text, thinking=thinking, check=command, ran=ran)
+        return chat
 
     def stop(self, chat_id: str) -> None:
         """Stop the chat's running task. Requests that wait their turn stay in the queue:
@@ -1681,11 +1694,16 @@ class ChatService:
                         handoffs += 1  # built, but broken: the model debugs it with the tools
                         self._handoff(chat, result)
                     answer = self._next_answer(chat)
-            elif self._policy is not None and await self._look(chat, answer, request):
-                answer = self._next_answer(chat)
-                folder = self._named_folder(chat, request)
-                if folder is not None and guided.wants_repair(request):
-                    repair = await self._repair(chat, answer, request, folder)
+            elif self._policy is not None:
+                looked = await self._look(chat, answer, request)
+                if looked:
+                    answer = self._next_answer(chat)
+                check = self._known_check(chat)  # a fix of a preview is a repair whatever was opened
+                folder = self._project_folder(chat) if check else self._named_folder(chat, request) if looked else None
+                if folder is not None and (check or guided.wants_repair(request)):
+                    repair = await self._repair(chat, answer, request, folder, check)
+                    if repair is None and check:
+                        answer = self._next_answer(chat)  # the check passed: the model takes the report itself
                     if repair is not None:
                         command, result = repair
                         repro, worked = (folder, command), True
@@ -2356,26 +2374,52 @@ class ChatService:
                 return folder
         return None
 
-    async def _repair(self, chat: Chat, answer: Message, request: str, folder: Path) -> tuple[str, CheckResult] | None:
+    def _known_check(self, chat: Chat) -> tuple[str, bool] | None:
+        """The command that shows the running task's problem and whether it has started the project, when the
+        app knows it (a fix of a preview)."""
+        task = self._running
+        return (task.check, task.ran) if task is not None and task.chat_id == chat.id and task.check else None
+
+    def _project_folder(self, chat: Chat) -> Path | None:
+        project, policy = self._project_of(chat), self._policy_for(chat.id)
+        if project is None or policy is None:
+            return None
+        try:
+            return project_files.root_of(Path(project[0].path), policy)
+        except PathError:
+            return None
+
+    async def _repair(
+        self, chat: Chat, answer: Message, request: str, folder: Path, check: tuple[str, bool] | None = None
+    ) -> tuple[str, CheckResult] | None:
         """A repair in a named folder, led by the app as a build is: the model names the
         command that shows the problem (one narrow question), the app runs it in a trial
         copy and debugs it (exact fixes, a diagnosis, one action, run again). Returns the
         command and how it ended; None when no command could be found (the free loop
-        takes the task)."""
+        takes the task).
+
+        `check` (a fix of a preview): the command is known and starts a server, so the model is not
+        asked. When that check finds nothing wrong, None too: the report names what the trial did not
+        reach, and the free loop takes it."""
         policy = self._policy_for(chat.id)
         base_url = self._base_url()
         if policy is None or base_url is None:
             return None
         shown = policy.show(folder)
+        command, ran = check or ("", False)
         async with self._client_factory() as client:
-            try:
-                command = await guided.repro_command(client, base_url, request, shown, _listing(folder))
-            except (guided.GuidedError, httpx.HTTPError):
-                return None
+            if not command:
+                try:
+                    command = await guided.repro_command(client, base_url, request, shown, _listing(folder))
+                except (guided.GuidedError, httpx.HTTPError):
+                    return None
             if not command:
                 return None
-            plan = guided.Plan(folder=shown, files=[], start=command, kind="program")
-            return command, await self._guided_check(chat, answer, client, base_url, request, plan, {})
+            plan = guided.Plan(folder=shown, files=[], start=command, kind="server" if check else "program")
+            result = await self._guided_check(chat, answer, client, base_url, request, plan, {}, ran=ran)
+        if check and not any(c.status == "error" for m in chat.messages for c in m.tool_calls):
+            return None
+        return command, result
 
     def _stuck(self, chat: Chat, reason: str, after: Message | None = None, failure: str = "") -> None:
         """Tell the model to stop trying and finish: report or ask (see STUCK). The last
@@ -2940,18 +2984,18 @@ class ChatService:
 
     async def _guided_check(
         self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
-        plan: guided.Plan, written: dict[str, str],
+        plan: guided.Plan, written: dict[str, str], *, ran: bool = False,
     ) -> CheckResult:  # fmt: skip
         """The task's check stage: see `_check_and_debug`."""
         before = self._stage(chat, "checking")
         try:
-            return await self._check_and_debug(chat, answer, client, base_url, request, plan, written)
+            return await self._check_and_debug(chat, answer, client, base_url, request, plan, written, ran=ran)
         finally:
             self._stage(chat, before)
 
     async def _check_and_debug(
         self, chat: Chat, answer: Message, client: httpx.AsyncClient, base_url: str, request: str,
-        plan: guided.Plan, written: dict[str, str],
+        plan: guided.Plan, written: dict[str, str], *, ran: bool = False,
     ) -> CheckResult:  # fmt: skip
         """Check the written project the same way for every language, and debug it.
 
@@ -2978,6 +3022,8 @@ class ChatService:
         tried: list[str] = []  # the model's earlier attempts and how they ended, for the next diagnosis
         refused = 0  # fixes refused (no change, or a changed check): the first gets another round
         used = False  # a library's usage script was asked for (once)
+        if ran and chain and chain.manifest:  # it has started here: its dependencies are installed
+            setups.add(_read_text(root / chain.manifest) or "")
         for round_ in range(guided.FIX_ROUNDS + 1):
             failed: ToolCall | None = None
             outcome: trial.TrialResult | None = None

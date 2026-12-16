@@ -388,6 +388,24 @@ export interface PullWatch {
 
 export type PreviewState = "starting" | "running" | "failed" | "ended" | "stopped";
 
+/** A request the preview's server answered with an error (decision 105). */
+export interface PreviewFault {
+  method: string;
+  path: string;
+  status: number;
+  answer: string; // what it said, when the app asked itself
+}
+
+/** What the task that fixes a preview is told. */
+export interface PreviewReport {
+  command: string; // "" for a static site
+  folder: string;
+  reason: "" | "exited" | "no_port" | "spawn_failed";
+  exit_code: number | null;
+  faults: PreviewFault[];
+  log: string;
+}
+
 /** A preview of what the model built: a project's site or service, shown in a window of its own (decision 101). */
 export interface PreviewView {
   id: string;

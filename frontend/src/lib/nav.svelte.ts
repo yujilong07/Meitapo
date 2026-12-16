@@ -285,15 +285,19 @@ export function placeProject(): Project | null {
   return app.projects.find((p) => p.id === app.nav) ?? null;
 }
 
-/** A new task: a new chat (in a project, or of its own) with the request sent, then opened.
- * While the model works on something else, the request waits in the queue. */
-export async function startTask(text: string, projectId: string | null): Promise<void> {
-  const chat = projectId ? await post<Chat>(`/projects/${projectId}/chats`) : await post<Chat>("/chats");
-  // Open it before the request is sent, so the core's events about it land on it.
+/** Shows a task's chat that was just made, in its place. */
+export function showTask(chat: Chat, projectId: string | null): void {
   app.nav = projectId ?? "loose";
   app.view = "list";
   app.sel = chatKey(chat.id);
   app.current = chat;
+}
+
+/** A new task: a new chat (in a project, or of its own) with the request sent, then opened.
+ * While the model works on something else, the request waits in the queue. */
+export async function startTask(text: string, projectId: string | null): Promise<void> {
+  const chat = projectId ? await post<Chat>(`/projects/${projectId}/chats`) : await post<Chat>("/chats");
+  showTask(chat, projectId); // open it before the request is sent, so the core's events about it land on it
   await post(`/chats/${chat.id}/messages`, { text });
   const now = await api<Chat>(`/chats/${chat.id}`);
   if (app.sel === chatKey(chat.id)) app.current = now;

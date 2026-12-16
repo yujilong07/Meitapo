@@ -1,24 +1,29 @@
 <!-- The preview of what the model built in a project, in a sheet (decision 101). The user does not have to type
      the command: the sheet offers the one that served the project before, or the one its files declare, or its
      static site (an index.html); when there is none, the model reads the project and offers one (decision 103).
-     The user can change it. The press of "Start" is the approval: a static site is served by Meitapo
+     The user can change it. When the server answers with an error (or does not start), the sheet says so and
+     offers a task that fixes it, with the address, the answer and the output (decision 105).
+     The press of "Start" is the approval: a static site is served by Meitapo
      itself and nothing of the project runs; a command runs in the project's folder, in the sandbox when there is
      one. The page opens in a window of its own, apart from the app; closing that window stops the preview.
      After the start the sheet shows the state, the address and the output, and can stop it. -->
 <script lang="ts">
   import { ApiError } from "../../lib/api";
   import { noteText, refusalText, t, tf, tx } from "../../lib/i18n";
+  import { showTask } from "../../lib/nav.svelte";
   import {
     app,
+    fixPreview,
     guessPreviewCommand,
     notify,
     openPreview,
     previewLog,
     previewOffer,
+    previewReport,
     startPreview,
     stopPreview,
   } from "../../lib/store.svelte";
-  import type { PreviewOffer } from "../../lib/types";
+  import type { PreviewFault, PreviewOffer, PreviewReport } from "../../lib/types";
   import Segmented from "../ui/Segmented.svelte";
   import Sheet from "../ui/Sheet.svelte";
 
@@ -33,6 +38,8 @@
   let busy = $state(false);
   let again = $state(false); // the form is shown again after a preview that is over
   let log = $state("");
+  let faults = $state<PreviewFault[]>([]); // what the server answered wrongly
+  let fixing = $state(false);
   let guessing = $state(false); // the model is reading the project's files
   let guessed = $state<{ command: string; risks: string[] } | null>(null); // what it answered
   let guessError = $state("");
@@ -69,15 +76,16 @@
   $effect(() => {
     const id = current?.id;
     const going = live;
-    if (!id) {
-      log = "";
-      return;
-    }
+    log = "";
+    faults = [];
+    if (!id) return;
     let alive = true;
     const pull = () =>
       previewLog(id)
-        .then((text) => {
-          if (alive) log = text;
+        .then((found) => {
+          if (!alive) return;
+          log = found.log;
+          faults = found.faults;
         })
         .catch(() => {});
     void pull();
@@ -137,6 +145,41 @@
     }
   }
 
+  // What the task that fixes the preview says: the user sees it as their own request in the chat.
+  function request(report: PreviewReport): string {
+    const how = report.command ? tf("preview.fix.command", { command: report.command }) : t("preview.fix.static");
+    const wrong = report.faults.length
+      ? report.faults
+          .map((f) => tf("preview.fix.fault", { method: f.method, path: f.path, status: String(f.status) }) + (f.answer ? ` ${f.answer}` : ""))
+          .join("\n")
+      : reason;
+    const output = report.log ? `\n\n${t("preview.fix.output")}\n\`\`\`\n${report.log.replaceAll("```", "'''")}\n\`\`\`` : "";
+    return `${tf("preview.fix.request", { folder: report.folder })}\n${how}\n${wrong}${output}\n\n${t("preview.fix.goal")}`;
+  }
+
+  async function fix() {
+    if (!current || fixing) return;
+    const id = current.id;
+    fixing = true;
+    error = "";
+    try {
+      const chat = await fixPreview(id, request(await previewReport(id)));
+      showTask(chat, project);
+      onclose();
+    } catch (e) {
+      failed(e);
+    } finally {
+      fixing = false;
+    }
+  }
+
+  // The same command (or the same folder of pages) started anew: what a fix changed is then what is served.
+  async function restart() {
+    if (!current) return;
+    const { kind: was, command: line } = current;
+    await act(() => startPreview(project, was, line));
+  }
+
   async function act(run: () => Promise<unknown>) {
     error = "";
     try {
@@ -179,6 +222,18 @@
       <div class="lbl">{t("preview.address")}</div>
       <code class="url">{current.url}</code>
       {#if current.state === "running" && !current.window}<p class="hint">{t("preview.no_window")}</p>{/if}
+    {/if}
+    {#if faults.length || current.state === "failed"}
+      <div class="fault" role="alert">
+        <div class="what">
+          <b>
+            {faults.length ? tf("preview.problem", { path: faults[0].path, status: String(faults[0].status) }) : t("preview.problem.failed")}
+            {#if faults.length > 1}{tf("preview.problem.more", { count: String(faults.length - 1) })}{/if}
+          </b>
+          <span>{t("preview.fix.hint")}</span>
+        </div>
+        <button class="btn primary" disabled={fixing} onclick={fix}>{fixing ? t("preview.fix.busy") : t("preview.fix")}</button>
+      </div>
     {/if}
     <div class="lbl">{t("preview.log")}</div>
     <pre class="log" aria-label={t("preview.log")}>{log || t("preview.log.empty")}</pre>
@@ -238,9 +293,10 @@
         <button class="btn" onclick={() => (again = true)}>{t("preview.again")}</button>
       {/if}
       {#if current.state === "running"}
+        <button class="btn" onclick={restart}>{t("preview.restart")}</button>
         <button class="btn" onclick={() => act(() => openPreview(current.id))}>{t("preview.window")}</button>
       {/if}
-      <button class="btn primary" onclick={onclose}>{t("preview.close")}</button>
+      <button class="btn" class:primary={!faults.length && current.state !== "failed"} onclick={onclose}>{t("preview.close")}</button>
     {:else}
       <button class="btn" onclick={onclose}>{t("sheet.cancel")}</button>
       <button class="btn primary" disabled={!canStart} onclick={start}>{busy ? t("preview.starting") : t("preview.start")}</button>
@@ -253,6 +309,38 @@
     color: var(--secondary);
     font-size: 12.5px;
     font-family: var(--mono);
+  }
+
+  .fault {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 12px 0 4px;
+    padding: 10px 12px;
+    border-radius: var(--r-s);
+    background: var(--fill);
+  }
+
+  .fault .what {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+  }
+
+  .fault b {
+    color: var(--orange);
+    word-break: break-word;
+  }
+
+  .fault span {
+    color: var(--secondary);
+  }
+
+  .fault button {
+    flex: none;
   }
 
   .row {

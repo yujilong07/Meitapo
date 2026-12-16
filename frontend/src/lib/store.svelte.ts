@@ -3,7 +3,44 @@
 import { alertPulls, alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
 import { refusalText } from "./i18n";
-import type { AppEvent, Chat, ChatSummary, CommandRule, Download, Hook, Feature, GithubStatus, IssueDraft, IssueMade, JiraIssueMade, JiraPatch, JiraStatus, Listing, McpStatus, Offer, Project, ProjectMemory, ProjectSkill, PullDraft, PullMade, PreviewOffer, PreviewView, PullRequestBody, PullWatch, Review, ReviewMode, ReviewSummary, RuntimeState, Settings, Share, Speed, Task, Workspace } from "./types";
+import type {
+  AppEvent,
+  Chat,
+  ChatSummary,
+  CommandRule,
+  Download,
+  Feature,
+  GithubStatus,
+  Hook,
+  IssueDraft,
+  IssueMade,
+  JiraIssueMade,
+  JiraPatch,
+  JiraStatus,
+  Listing,
+  McpStatus,
+  Offer,
+  PreviewFault,
+  PreviewOffer,
+  PreviewReport,
+  PreviewView,
+  Project,
+  ProjectMemory,
+  ProjectSkill,
+  PullDraft,
+  PullMade,
+  PullRequestBody,
+  PullWatch,
+  Review,
+  ReviewMode,
+  ReviewSummary,
+  RuntimeState,
+  Settings,
+  Share,
+  Speed,
+  Task,
+  Workspace,
+} from "./types";
 
 /** What is shown over the window; one at a time. */
 export type Overlay =
@@ -577,9 +614,19 @@ export async function startPreview(projectId: string, kind: "static" | "command"
   return post<PreviewView>(`/projects/${projectId}/preview`, { kind, command });
 }
 
-/** The tail of a preview's output (the command's, or the static site's requests). */
-export async function previewLog(id: string): Promise<string> {
-  return (await api<{ log: string }>(`/previews/${id}/log`)).log;
+/** The tail of a preview's output (the command's, or the static site's requests) and what its server answered wrongly. */
+export async function previewLog(id: string): Promise<{ log: string; faults: PreviewFault[] }> {
+  return api<{ log: string; faults: PreviewFault[] }>(`/previews/${id}/log`);
+}
+
+/** What a task that fixes the preview is told: the errors, the server's answers and the end of its output. */
+export async function previewReport(id: string): Promise<PreviewReport> {
+  return api<PreviewReport>(`/previews/${id}/report`);
+}
+
+/** A new task of the preview's project that fixes it, checked with the preview's own command. */
+export async function fixPreview(id: string, text: string): Promise<Chat> {
+  return post<Chat>(`/previews/${id}/fix`, { text });
 }
 
 /** Stops a preview: its server and its window. */

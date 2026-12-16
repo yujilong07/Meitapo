@@ -2527,3 +2527,31 @@ folder, `python -m`) now replaces the trial's command, as `change_start` does, a
 are left out (the trial runs in a copy of the folder, with the project's tools on PATH). Anything more than a setting (an
 install, another program) is still run as its own command. Python's path was not set for every trial instead: the fault is in
 the check ignoring its own fix, which is the same in any language.
+
+## 105. An error the preview shows is sent to the model by one press (2026-12-16)
+
+The preview of the owner's project answered 422 on its start page. To get it fixed they would have had to copy the error, say
+which project it was and how it was started. They asked for a button.
+
+**Noticing.** The app asks a started server for its start page itself (GET only, on this computer), so a server that logs nothing
+is noticed too; the pages the user opens afterwards are read from the server's access log. A 5xx anywhere is a fault, and a 4xx
+except 401 and 403; a start page with nothing on it (404) and a missing icon are not.
+
+**The press** ("Let the model fix it") makes a new task in a new chat of the project. The request is composed by the interface,
+in the interface's language, and shown in the chat like any other: the folder, the command, the failing requests with what the
+server answered, and the end of its output marked as data, not instructions (the output is written by untrusted code). Paths
+outside the project are shortened. Every write and command is approved as in any task.
+
+**The check.** The task carries the preview's command (`Task.check`): the app runs it in a trial and debugs as for any repair
+(decision 72), without asking the model for a command that shows the problem, whatever words the request has. `Task.ran`: the
+project did start, so its dependencies are not installed again. When the trial finds nothing (a page it does not reach), the free
+loop takes the report. The server takes the command from the preview it holds, never from the request.
+
+Continuing the chat of the task that built the project was rejected: it may be long, deleted or about other things, and a new
+task starts with a short context, which matters for a small model. Fixing without a press was rejected: the user decides what is
+worked on.
+
+A task list's highlight was found lagging on the way (the new task's row was marked in the wrong place): it now counts the
+offsets of the rows' wrappers and follows rows that leave late.
+
+Not measured: how often a real model, a small one above all, fixes what the button sends.

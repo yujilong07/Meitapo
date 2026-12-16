@@ -42,6 +42,7 @@ from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
 from meitapo.app.jira import JiraService
+from meitapo.agent import toolchains
 from meitapo.agent.guard import assess as command_risks
 from meitapo.app.preview import Kind as PreviewKind
 from meitapo.app.preview import PreviewService, has_page, suggest as suggest_preview
@@ -143,6 +144,14 @@ class PreviewRequest(BaseModel):
 
     kind: PreviewKind
     command: str = ""
+
+
+class PreviewFixRequest(BaseModel):
+    """The words of the task that fixes a preview, written by the interface in the user's language; the command
+    that checks it is the preview's own, never the request's."""
+
+    text: str
+    thinking: bool | None = None  # None: use the saved setting
 
 
 class JiraIssueRequest(BaseModel):
@@ -1078,7 +1087,31 @@ def create_app(ctx: AppContext) -> FastAPI:
 
     @app.get("/api/previews/{preview_id}/log")
     def preview_log(preview_id: str) -> dict:
-        return {"log": _preview_call(lambda: _previews().log(preview_id))}
+        previews = _previews()
+        return _preview_call(lambda: {
+            "log": previews.log(preview_id),
+            "faults": [fault.model_dump(mode="json") for fault in previews.faults(preview_id)],
+        })  # fmt: skip
+
+    @app.get("/api/previews/{preview_id}/report")
+    async def preview_report(preview_id: str) -> dict:
+        report = await asyncio.to_thread(_preview_call, lambda: _previews().report(preview_id))
+        return report.model_dump(mode="json")
+
+    @app.post("/api/previews/{preview_id}/fix")
+    async def fix_preview(preview_id: str, req: PreviewFixRequest) -> dict:
+        """The user's press of "let the model fix it": a new task of the preview's project (decision 105)."""
+        view = _preview_call(lambda: _previews().view(preview_id))
+        # What checks the fix is how the preview runs: its command, or a plain server for a folder of pages.
+        command = view.command or next(chain.start for chain in toolchains.toolchains() if chain.id == "web")
+        thinking = req.thinking if req.thinking is not None else load_settings(ctx.settings_path).thinking
+        try:
+            chat = ctx.chats.fix_preview(view.project_id, req.text, command, ran=bool(view.url), thinking=thinking)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        except ChatError as exc:
+            raise _refuse(409, str(exc), exc.code, **exc.params) from exc
+        return chat.model_dump(mode="json")
 
     @app.post("/api/previews/{preview_id}/stop")
     async def stop_preview(preview_id: str) -> dict:

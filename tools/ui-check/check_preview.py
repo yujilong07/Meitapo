@@ -8,7 +8,9 @@ origin, no token: its reads are blocked and its blind POST is refused); stopping
 server; a start command is typed, run in the sandbox when there is one, found by its port, and its output
 shown; closing the window by hand ends the preview; a command that fails says why and shows its output; a
 project with a Procfile or a Dockerfile offers its command; one that declares none has the model (a stub)
-read it, without overwriting what the user typed; a command that served is offered again (decision 103).
+read it, without overwriting what the user typed; a command that served is offered again (decision 103). A server
+whose start page answers an error is noticed; "Let the model fix it" starts a task in the project that the stub
+model fixes and the app checks, and "Restart" then serves it without the error (decision 105).
 
 Usage (from the repository root, after `npm --prefix frontend run build`):
     .venv/bin/python tools/ui-check/check_preview.py [OUT_DIR]
@@ -87,16 +89,44 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler)
 """
 
 
+BROKEN_SERVER = """
+import http.server, os
+STATUS = 422
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"ok" if STATUS == 200 else b'{"detail": "Field required: request"}'
+        self.send_response(STATUS); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+print("listening", flush=True)
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+"""
+
+REMEDY = {"cause": "the status is wrong", "action": "edit_file", "path": "web.py", "old": "STATUS = 422", "new": "STATUS = 200",
+          "content": "", "command": ""}  # fmt: skip
+
+
 class StubModel(BaseHTTPRequestHandler):
-    """A model server that says how a project starts, by the files it is shown; slow enough to be watched."""
+    """A model server: says how a project starts by the files it is shown (slow enough to be watched), and for a
+    fix gives the one edit of the broken server."""
 
     def do_POST(self) -> None:
-        told = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))["messages"][-1]["content"]
-        time.sleep(1.5)
-        command = f"{PYTHON} serve.py" if "serve.py" in told else "rm -rf out && make site" if "clean.sh" in told else ""
-        body = json.dumps({"choices": [{"message": {"content": json.dumps({"command": command})}, "finish_reason": "stop"}]}).encode()
+        asked = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        told = asked["messages"][-1]["content"]
+        kind = "application/json"
+        if asked.get("stream"):
+            kind = "text/event-stream"
+            body = f"data: {json.dumps({'choices': [{'delta': {'content': 'Fixed.'}}]})}\n\ndata: [DONE]\n\n".encode()
+        else:
+            wanted = asked.get("response_format", {}).get("json_schema", {}).get("schema", {}).get("properties", {})
+            if "action" in wanted:
+                content = REMEDY
+            elif "command" in wanted:
+                time.sleep(1.5)
+                content = {"command": f"{PYTHON} serve.py" if "serve.py" in told else "rm -rf out && make site" if "clean.sh" in told else ""}
+            else:
+                content = {}
+            body = json.dumps({"choices": [{"message": {"content": json.dumps(content)}, "finish_reason": "stop"}]}).encode()
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -229,6 +259,60 @@ def determined(window: Window, core, report: Report, shots: Path) -> None:
     report.check("when the model finds no way, the sheet says to write one", field() == "", field())
     report.check("and nothing can be started", window.ev("document.querySelector('.sheet .footer .btn.primary').disabled") is True, "")
     close()
+
+
+def repaired(window: Window, core, report: Report, shots: Path) -> None:
+    """A server that answers an error: noticed, fixed by a task started from the sheet, served anew."""
+    folder = core.home / "web"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "web.py").write_text(BROKEN_SERVER)
+    (folder / "Procfile").write_text(f"web: {PYTHON} web.py\n")
+    made = core.chats.new_project(str(folder), "web")
+    feature = core.chats.new_feature(made.id, "Web", "Web.")
+    core.chats.tasks.add(feature.chat_id, "Serve it", False)
+    core.chats._auto_decide = lambda call: "approve"  # the cards' approvals are not what is looked at here
+
+    open_sheet(window, core, feature.chat_id)
+    window.until("!!document.querySelector('#preview-command')")
+    window.click_text(".sheet .footer .btn", "Start")
+    window.until("!!document.querySelector('.sheet .fault')", 40)
+    window.until("document.querySelector('.sheet .log')?.textContent.includes('422')", 10)
+    said = text(window, ".sheet .fault")
+    report.check("an error of the start page is said in the sheet", "The page / answers with error 422." in said, said)
+    report.check("with a button that lets the model fix it", "Let the model fix it" in said, said)
+    window.snap(shots / "preview-fault.png")
+    before = [chat["id"] for chat in core.chats.list()]
+    window.click_text(".sheet .fault .btn", "Let the model fix it")
+    window.until("!document.querySelector('.sheet')", 15)
+    new = [chat["id"] for chat in core.chats.list() if chat["id"] not in before]
+    report.check("one task is started, in the project", len(new) == 1 and core.chats.get(new[0]).project == made.id, str(new))
+    window.until("document.querySelector('section.work')?.textContent.includes('Fix the error in the project ~/web')", 10)
+    request = core.chats.get(new[0]).messages[0].content
+    report.check("its request carries the command, the answer and the output", all(
+        part in request for part in (f"{PYTHON} web.py", "- GET / answers 422.", "Field required: request", "listening")
+    ), request)  # fmt: skip
+    deadline = time.time() + 60
+    while core.chats.is_busy(new[0]) and time.time() < deadline:
+        settle(0.2)
+    calls = [(c.name, c.status) for m in core.chats.get(new[0]).messages for c in m.tool_calls if c.name in ("trial_run", "run_command")]
+    report.check("the app checks the fix by starting the server: it fails, then passes", calls == [("trial_run", "error"), ("trial_run", "done")], str(calls))
+    report.check("the file is fixed", "STATUS = 200" in (folder / "web.py").read_text(), "")
+    settle(6.0)  # the notices of finished tasks leave
+    place = window.ev("""(() => { const row = document.querySelector('.tasks .task.sel').getBoundingClientRect();
+      const mark = document.querySelector('.tasks .hl').getBoundingClientRect(); return [Math.round(row.top), Math.round(mark.top)]; })()""")
+    report.check("the list marks the task that was opened, on its own row", abs(place[0] - place[1]) <= 2, str(place))
+    window.snap(shots / "preview-fixed-chat.png")
+
+    open_sheet(window, core, feature.chat_id)
+    window.until("!!document.querySelector('.sheet .status')")
+    window.click_text(".sheet .footer .btn", "Restart")
+    window.until("document.querySelector('.sheet .status')?.dataset.state === 'running' && !document.querySelector('.sheet .fault')", 40)
+    window.until("document.querySelector('.sheet .log')?.textContent.includes('\"GET / HTTP/1.1\" 200')", 15)
+    report.check("restarted, it serves the page and no error is said", window.ev("!document.querySelector('.sheet .fault')") is True, text(window, ".sheet"))
+    window.click_text(".sheet .footer .btn", "Stop")
+    window.until("document.querySelector('.sheet .status')?.dataset.state === 'stopped'", 10)
+    window.ev("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+    window.until("!document.querySelector('.sheet')")
 
 
 def main(out: Path) -> int:
@@ -369,6 +453,7 @@ def main(out: Path) -> int:
         window.until("!document.querySelector('.sheet')")
 
         determined(window, core, report, shots)
+        repaired(window, core, report, shots)
 
         problems = window.problems()
         report.check("no content-policy or script errors in the app's window", problems == [], str(problems))
