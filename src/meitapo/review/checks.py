@@ -10,6 +10,7 @@ import ast
 import json
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,10 +87,16 @@ def _python_pitfalls(repo: Path, path: str) -> list[CheckFinding]:
 
 
 def _ruff_binary(repo: Path) -> str | None:
-    for candidate in (repo / ".venv" / "bin" / "ruff", repo / "venv" / "bin" / "ruff"):
-        if candidate.is_file():
-            return str(candidate)
-    return shutil.which("ruff")
+    """Meitapo's own ruff, else the one on the user's PATH. Never a program the reviewed repository brings: its
+    `.venv/bin/ruff` would run on the press of "Review", with no question and outside the sandbox."""
+    own = Path(sys.executable).parent / ("ruff.exe" if sys.platform == "win32" else "ruff")
+    if own.is_file():
+        return str(own)
+    found = shutil.which("ruff")
+    if found is None:
+        return None
+    path = Path(found).resolve()  # a relative entry of PATH is taken here, not in the repository
+    return None if path.is_relative_to(repo) else str(path)
 
 
 def _ruff(repo: Path, paths: list[str]) -> list[CheckFinding]:

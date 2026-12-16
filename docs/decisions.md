@@ -2622,3 +2622,16 @@ exactly as when the chat is opened again. `tools/ui-check/check_stream.py` pins 
 Drawing long answers less often was simpler, but each draw would still freeze the window and the text would jump; a tree
 diffing library is a new dependency and still parses everything each time. The per-token checks for loops and copies in the
 core were measured too (1.3 s of processor over 8,000 tokens, under 2% of the answer's time) and left as they are.
+
+## 109. A review runs nothing the reviewed repository brings (2026-12-16)
+
+Pressing "Review" on a repository ran `.venv/bin/ruff` from that repository, and git ran the file watcher and filters its
+`.git/config` named: code of an untrusted folder (an archive that came with its `.git`), with no question and outside the
+sandbox. The linter is now Meitapo's own ruff or the one on the user's PATH, never a file inside the repository (its
+configuration still applies; it runs no code). git reads the changes with the watcher off, the repository's own filters
+empty (the user's global ones, such as git lfs, stay), no text converters and no signature checks; the overrides go through
+the environment, since a filter's name may hold `=`.
+
+Running the checks in the sandbox instead was the other way; the sandbox is not there on every system, and nothing is lost by
+not running the repository's copy. The pull request flow is unchanged: it commits the user's own work, where git's hooks and
+filters must run.

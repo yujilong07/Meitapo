@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -112,6 +114,41 @@ def test_branches_and_commits(repo: Path):
     git(repo, "commit", "-qam", "swap")
     assert parse_diff(diff_text(repo, Target(mode="branch")))[0].path == "calc.py"  # against main
     assert parse_diff(diff_text(repo, Target(mode="commit")))[0].additions == 1  # the last commit
+
+
+def _trap(path: Path, marker: Path) -> str:
+    """A program a hostile repository brings: running it at all leaves `marker`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\ncat \"$@\" 2>/dev/null\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the traps are shell scripts")
+@pytest.mark.parametrize("mode", ["working", "branch", "commit"])
+def test_reading_a_repositorys_changes_runs_nothing_it_names(repo: Path, tmp_path: Path, mode: str):
+    """A repository that came with its .git (an archive, a shared folder) may name programs in its config that
+    git runs while it shows a diff: a file watcher, a text converter, a filter."""
+    git(repo, "switch", "-q", "-c", "work")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    git(repo, "commit", "-q", "-am", "second")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a * b\n")
+    ran = tmp_path / "ran"
+    for key, name in (("core.fsmonitor", "watcher"), ("diff.trap.textconv", "converter"), ("filter.trap.clean", "filter")):
+        git(repo, "config", key, _trap(tmp_path / name, ran.with_name(f"ran-{name}")))
+    git(repo, "config", "filter.trap.required", "true")
+    (repo / ".gitattributes").write_text("*.py diff=trap filter=trap\n")
+    text = diff_text(repo_root(repo), Target(mode=mode, base="main" if mode == "branch" else None))
+    assert sorted(p.name for p in tmp_path.glob("ran-*")) == []
+    assert "return a" in text  # and the changes are still shown
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the trap is a shell script")
+def test_the_checks_do_not_run_a_linter_the_repository_brings(repo: Path, tmp_path: Path):
+    for folder in (".venv", "venv"):
+        _trap(repo / folder / "bin" / "ruff", tmp_path / "ran")
+    run_checks(repo_root(repo), ["calc.py"])
+    assert not (tmp_path / "ran").exists()
 
 
 def test_not_a_repository(tmp_path: Path):
