@@ -21,6 +21,7 @@ from meitapo.agent import pages
 
 MAX_FAULTS = 5
 ANSWER_LENGTH = 300  # characters of what the server answered
+PATH_LENGTH = 200
 LOG_LINES, LOG_LENGTH = 30, 3000
 _BODY = 20_000  # bytes of a wrong answer that are read
 _TIMEOUT = 15.0
@@ -56,12 +57,15 @@ def wrong(path: str, status: int) -> bool:
 
 def from_output(text: str, probed: Fault | None = None) -> list[Fault]:
     """The requests of the server's access log that went wrong, the newest last; one that answered well
-    afterwards is not one of them. `probed`: what the app saw itself, first in the list unless the log says
+    afterwards is not one of them. A request that names another computer (a proxy's line, or a line the project
+    printed) is none of this server's. `probed`: what the app saw itself, first in the list unless the log says
     that request answered well since."""
     last: dict[tuple[str, str], int] = {}
     for line in _ACCESS.finditer(_ANSI.sub("", text)):
         method, target, status = line.group(1, 2, 3) if line.group(1) else line.group(4, 5, 6)
-        key = (method, target.split("?", 1)[0][:200])
+        if not target.startswith("/"):
+            continue  # the app asks for these again: never anything but a path of the preview
+        key = (method, target.split("?", 1)[0][:PATH_LENGTH])
         last.pop(key, None)  # the newest answer of a request, in its place
         last[key] = int(status)
     found = [Fault(method=method, path=path, status=status) for (method, path), status in last.items() if wrong(path, status)]
@@ -75,7 +79,9 @@ def from_output(text: str, probed: Fault | None = None) -> list[Fault]:
 
 def probe(url: str, path: str = "/") -> Fault | None:
     """Ask the preview for a page (GET only, on this computer, redirects within it followed): the fault it
-    shows, or None."""
+    shows, or None. Only a path is asked for: the address stays the preview's."""
+    if not path.startswith("/"):
+        return None
     base = url.rstrip("/")
     try:
         with httpx.Client(timeout=_TIMEOUT, trust_env=False, follow_redirects=False) as client:
@@ -96,8 +102,9 @@ def probe(url: str, path: str = "/") -> Fault | None:
                         body += chunk
                         if len(body) >= _BODY:
                             break
-                    return Fault(method="GET", path=path, status=status, answer=_words(body, response.headers.get("content-type", "")))
-    except (httpx.HTTPError, ValueError):
+                    said = _words(body, response.headers.get("content-type", ""))
+                    return Fault(method="GET", path=path[:PATH_LENGTH], status=status, answer=said)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return None  # not there any more, or not a page: the output says what it can
     return None
 
@@ -113,6 +120,7 @@ def tidy(text: str, root: Path) -> str:
     """The end of the server's output as the model is told it: the project's files relative to its folder, other
     places of this computer left out of their paths."""
     text = _ANSI.sub("", text).replace(f"{root}/", "").replace(str(root), ".")
-    elsewhere = rf"(?:{re.escape(str(Path.home()))}|/usr|/tmp|/var|/opt)(?:/[^\s\"'`:()<>/]+)*/"
+    # Only where a path begins: `/static/tmp/app.js` is the project's, not the computer's /tmp.
+    elsewhere = rf"(?<![\w.-])(?:{re.escape(str(Path.home()))}|/usr|/tmp|/var|/opt)(?:/[^\s\"'`:()<>/]+)*/"
     text = re.sub(elsewhere, ".../", text)
     return "\n".join(text.rstrip().splitlines()[-LOG_LINES:])[-LOG_LENGTH:]

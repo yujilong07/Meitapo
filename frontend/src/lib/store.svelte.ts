@@ -605,8 +605,8 @@ export async function previewOffer(projectId: string): Promise<PreviewOffer> {
 }
 
 /** The start command the model reads out of the project's files ("" when it finds none): offered, never run. */
-export async function guessPreviewCommand(projectId: string): Promise<{ command: string; risks: string[] }> {
-  return post(`/projects/${projectId}/preview/guess`, {});
+export async function guessPreviewCommand(projectId: string, asked: boolean): Promise<{ command: string; risks: string[] }> {
+  return post(`/projects/${projectId}/preview/guess`, { asked });
 }
 
 /** Starts the preview the user chose and approved: a static site or a start command. The state follows by event. */

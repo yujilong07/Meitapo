@@ -67,7 +67,7 @@
         const says = found.suggestion;
         kind = says.kind === "static" ? "static" : "command";
         command = says.kind === "command" ? says.command : "";
-        if (says.kind === "none" && !current) void guess(); // nothing declares a command: the model looks
+        if (says.kind === "none" && !current) void guess(false); // nothing declares a command: the model looks
       })
       .catch(failed);
   });
@@ -98,7 +98,7 @@
   });
 
   // What the model reads out of the files takes its place only in an empty field: what the user typed stays.
-  async function guess() {
+  async function guess(asked: boolean) {
     if (guessing) return;
     const id = project;
     guessing = true;
@@ -106,7 +106,7 @@
     guessed = null;
     const before = command;
     try {
-      const found = await guessPreviewCommand(id);
+      const found = await guessPreviewCommand(id, asked);
       if (id !== project) return;
       guessed = found;
       if (found.command && command === before) command = found.command;
@@ -149,11 +149,13 @@
   function request(report: PreviewReport): string {
     const how = report.command ? tf("preview.fix.command", { command: report.command }) : t("preview.fix.static");
     const wrong = report.faults.length
-      ? report.faults
-          .map((f) => tf("preview.fix.fault", { method: f.method, path: f.path, status: String(f.status) }) + (f.answer ? ` ${f.answer}` : ""))
-          .join("\n")
+      ? report.faults.map((f) => tf("preview.fix.fault", { method: f.method, path: f.path, status: String(f.status) })).join("\n")
       : reason;
-    const output = report.log ? `\n\n${t("preview.fix.output")}\n\`\`\`\n${report.log.replaceAll("```", "'''")}\n\`\`\`` : "";
+    // What the server answered and printed is written by the project's code: all of it goes in the block that
+    // says it is data, and cannot close that block.
+    const answers = report.faults.filter((f) => f.answer).map((f) => `${f.method} ${f.path} ${f.status}: ${f.answer}`);
+    const said = [...answers, report.log].filter(Boolean).join("\n");
+    const output = said ? `\n\n${t("preview.fix.output")}\n\`\`\`\n${said.replaceAll("```", "'''")}\n\`\`\`` : "";
     return `${tf("preview.fix.request", { folder: report.folder })}\n${how}\n${wrong}${output}\n\n${t("preview.fix.goal")}`;
   }
 
@@ -178,6 +180,15 @@
     if (!current) return;
     const { kind: was, command: line } = current;
     await act(() => startPreview(project, was, line));
+  }
+
+  // The form again, filled with what was run: a command that failed is no longer offered by itself.
+  function startOver() {
+    if (current) {
+      kind = current.kind;
+      if (current.kind === "command") command = current.command;
+    }
+    again = true;
   }
 
   async function act(run: () => Promise<unknown>) {
@@ -230,7 +241,7 @@
             {faults.length ? tf("preview.problem", { path: faults[0].path, status: String(faults[0].status) }) : t("preview.problem.failed")}
             {#if faults.length > 1}{tf("preview.problem.more", { count: String(faults.length - 1) })}{/if}
           </b>
-          <span>{t("preview.fix.hint")}</span>
+          <span>{t(live ? "preview.fix.hint" : "preview.fix.hint.stopped")}</span>
         </div>
         <button class="btn primary" disabled={fixing} onclick={fix}>{fixing ? t("preview.fix.busy") : t("preview.fix")}</button>
       </div>
@@ -249,7 +260,7 @@
     {:else}
       <div class="row">
         <label class="lbl" for="preview-command">{t("preview.command.label")}</label>
-        <button class="btn small" disabled={guessing} onclick={guess}>{t("preview.guess")}</button>
+        <button class="btn small" disabled={guessing} onclick={() => guess(true)}>{t("preview.guess")}</button>
       </div>
       <input
         id="preview-command"
@@ -290,7 +301,7 @@
       {#if live}
         <button class="btn" onclick={() => act(() => stopPreview(current.id))}>{t("preview.stop")}</button>
       {:else}
-        <button class="btn" onclick={() => (again = true)}>{t("preview.again")}</button>
+        <button class="btn" onclick={startOver}>{t("preview.again")}</button>
       {/if}
       {#if current.state === "running"}
         <button class="btn" onclick={restart}>{t("preview.restart")}</button>

@@ -159,6 +159,10 @@ UNCHECKED = (
     "[Meitapo] Note from the app: the program was not started: no command to start it is known. Its "
     "dependencies and static checks passed; whether it runs is not checked. Do not say that it runs."
 )
+UNREACHED = (
+    "[Meitapo] Note from the app: the check passes now: the project starts and the pages it opened answer. It did "
+    "not make these requests of the report: {requests}. Look at the code that answers them and fix what is wrong there."
+)
 TRIAL_SKIPPED = (
     "[Meitapo] Note from the app: the trial run was skipped because the project could not be copied safely. "
     "No code was executed, so do not claim the program was run or verified."
@@ -474,6 +478,7 @@ class CheckResult:
     problem: str = ""
     command: str = ""
     output: str = ""
+    reached: frozenset[str] | None = None  # the requests a passing trial made; None: no trial passed
 
 
 class Chat(BaseModel):
@@ -823,6 +828,8 @@ class ChatService:
         # from above the one before it.
         self.tasks_revision = time.time_ns() // 1_000_000
         self._running: Task | None = None
+        self._guesses: dict[str, tuple[str, str]] = {}  # project -> (what the model read, the command it said)
+        self._guessing: dict[str, asyncio.Task[str]] = {}
         # Projects and their features group chats (app/projects.py).
         self.projects = projects or ProjectStore(self.root.parent / "projects.json")
         self._resumed: dict[str, str] = {}  # task id -> what stopped it, until it goes on
@@ -995,7 +1002,10 @@ class ChatService:
                 pass
             self._publish_projects()
 
-    def send(self, chat_id: str, text: str, *, thinking: bool = False, check: str = "", ran: bool = False) -> Task:
+    def send(
+        self, chat_id: str, text: str, *, thinking: bool = False, check: str = "", ran: bool = False,
+        faults: Sequence[str] = (),
+    ) -> Task:  # fmt: skip
         """Add the request as a task: it starts at once when nothing else runs, else it
         waits its turn (returns at once either way). Its message joins the chat when it
         starts, so a running task never sees a later request in its history."""
@@ -1005,7 +1015,7 @@ class ChatService:
         if self._base_url() is None:
             raise ChatError("the model is not ready yet", "model.not_ready")
         chat = self.get(chat_id)
-        task = self.tasks.add(chat_id, text, thinking, check, ran)
+        task = self.tasks.add(chat_id, text, thinking, check, ran, faults)
         if not chat.title:
             chat.title = title_of(text)
             self._save(chat)
@@ -1023,17 +1033,21 @@ class ChatService:
             else:
                 await asyncio.sleep(0.02)
 
-    def fix_preview(self, project_id: str, text: str, command: str, *, ran: bool, thinking: bool = False) -> Chat:
+    def fix_preview(
+        self, project_id: str, text: str, command: str, *, ran: bool, faults: Sequence[str] = (),
+        thinking: bool = False,
+    ) -> Chat:  # fmt: skip
         """A new task of a project that fixes what its preview shows wrong (decision 105): `command` is how the
         preview started it, so the app checks the fix with it and does not ask the model for one; `ran`: it did
-        start, so the project's dependencies are not installed again."""
+        start, so the project's dependencies are not installed again; `faults`: the requests that answered
+        wrongly ("GET /x"), which a check must have made to say they are fixed."""
         self.projects.get(project_id)  # ProjectError when it is gone
         if not text.strip():
             raise ChatError("empty message", "chat.empty")
         if self._base_url() is None:  # before a chat is made: none is left behind empty
             raise ChatError("the model is not ready yet", "model.not_ready")
         chat = self.create(project=project_id)
-        self.send(chat.id, text, thinking=thinking, check=command, ran=ran)
+        self.send(chat.id, text, thinking=thinking, check=command, ran=ran, faults=faults)
         return chat
 
     def stop(self, chat_id: str) -> None:
@@ -1339,20 +1353,37 @@ class ChatService:
             worked=project.start,
         )
 
-    async def guess_start(self, project_id: str) -> str:
+    async def guess_start(self, project_id: str, *, asked: bool = False) -> str:
         """The start command the model reads out of the project's files (agent/launch.py), or "" when it
-        finds none. Only for a project that declares none; nothing is run here."""
+        finds none. Only for a project that declares none; nothing is run here.
+
+        The sheet asks by itself when it opens: then an answer about the same files is given again, and
+        while a task runs the model is left to it (it has one slot: another question in it costs the task
+        its prompt cache). `asked`: the user pressed for it, so the model is asked anew."""
         folder = self.project_folder(project_id)
         base_url = self._base_url()
         if base_url is None:
             raise ChatError("the model is not ready yet", "model.not_ready")
         limit = max(3000, min(12_000, supervisor.budget(self._context()) // 2))
         told = await asyncio.to_thread(launch.facts, folder, limit)
+        kept = self._guesses.get(project_id)
+        if not asked and kept is not None and kept[0] == told:
+            return kept[1]
+        flying = self._guessing.get(project_id)
+        if flying is None or flying.done():
+            if not asked and self._running is not None:
+                raise ChatError("a task is running: the model is not asked on its own", "preview.guess_busy")
+            flying = self._guessing[project_id] = asyncio.create_task(self._ask_start(project_id, base_url, told))
+        return await asyncio.shield(flying)  # a sheet closed while the model answers: the answer is still kept
+
+    async def _ask_start(self, project_id: str, base_url: str, told: str) -> str:
         async with self._client_factory() as client:
             try:
-                return await launch.guess(client, base_url, told)
+                command = await launch.guess(client, base_url, told)
             except (structured.StructuredError, httpx.HTTPError) as exc:
                 raise ChatError(f"the model could not say how the project starts: {exc}", "preview.guess_failed", detail=exc) from exc
+        self._guesses[project_id] = (told, command)
+        return command
 
     def _on_previews(self, event: dict) -> None:
         """A command that served in a preview is remembered for its project; a remembered one that
@@ -1703,7 +1734,9 @@ class ChatService:
                 if folder is not None and (check or guided.wants_repair(request)):
                     repair = await self._repair(chat, answer, request, folder, check)
                     if repair is None and check:
-                        answer = self._next_answer(chat)  # the check passed: the model takes the report itself
+                        repro = (folder, check.check)  # what the model changes next is checked the preview's way
+                        self._app_changes(chat, [], touched)  # the check passed with these: only reviewed
+                        answer = self._next_answer(chat)  # the report is not dealt with: the model takes it
                     if repair is not None:
                         command, result = repair
                         repro, worked = (folder, command), True
@@ -2374,11 +2407,10 @@ class ChatService:
                 return folder
         return None
 
-    def _known_check(self, chat: Chat) -> tuple[str, bool] | None:
-        """The command that shows the running task's problem and whether it has started the project, when the
-        app knows it (a fix of a preview)."""
+    def _known_check(self, chat: Chat) -> Task | None:
+        """The running task, when the app knows the command that shows its problem (a fix of a preview)."""
         task = self._running
-        return (task.check, task.ran) if task is not None and task.chat_id == chat.id and task.check else None
+        return task if task is not None and task.chat_id == chat.id and task.check else None
 
     def _project_folder(self, chat: Chat) -> Path | None:
         project, policy = self._project_of(chat), self._policy_for(chat.id)
@@ -2390,7 +2422,7 @@ class ChatService:
             return None
 
     async def _repair(
-        self, chat: Chat, answer: Message, request: str, folder: Path, check: tuple[str, bool] | None = None
+        self, chat: Chat, answer: Message, request: str, folder: Path, check: Task | None = None
     ) -> tuple[str, CheckResult] | None:
         """A repair in a named folder, led by the app as a build is: the model names the
         command that shows the problem (one narrow question), the app runs it in a trial
@@ -2398,15 +2430,15 @@ class ChatService:
         command and how it ended; None when no command could be found (the free loop
         takes the task).
 
-        `check` (a fix of a preview): the command is known and starts a server, so the model is not
-        asked. When that check finds nothing wrong, None too: the report names what the trial did not
-        reach, and the free loop takes it."""
+        `check` (a fix of a preview): its command is known and starts a server, so the model is not
+        asked for one. None too when that check finds nothing wrong, or passes without having made a
+        request the report is about: the free loop takes the report."""
         policy = self._policy_for(chat.id)
         base_url = self._base_url()
         if policy is None or base_url is None:
             return None
         shown = policy.show(folder)
-        command, ran = check or ("", False)
+        command, ran = (check.check, check.ran) if check else ("", False)
         async with self._client_factory() as client:
             if not command:
                 try:
@@ -2419,6 +2451,11 @@ class ChatService:
             result = await self._guided_check(chat, answer, client, base_url, request, plan, {}, ran=ran)
         if check and not any(c.status == "error" for m in chat.messages for c in m.tool_calls):
             return None
+        if check and not result.problem and result.reached is not None:
+            if missed := ", ".join(wanted for wanted in check.faults if wanted not in result.reached):
+                note = Message(role="note", kind="unreached", detail={"requests": missed}, content=UNREACHED.format(requests=missed))
+                self._add_note(chat, result.answer, note)
+                return None
         return command, result
 
     def _stuck(self, chat: Chat, reason: str, after: Message | None = None, failure: str = "") -> None:
@@ -3076,7 +3113,7 @@ class ChatService:
                     if outcome.url:
                         self._remember_start(chat, root, chain, start)
                     self._run_hint(chat, answer, folder, root, chain, start, outcome)
-                    return CheckResult(answer)
+                    return CheckResult(answer, reached=frozenset(outcome.requests))
             if failed is None and outcome is None:
                 if not start and kind != "library":
                     self._add_note(chat, answer, Message(role="note", kind="unchecked", content=UNCHECKED))
@@ -3234,16 +3271,17 @@ class ChatService:
         self, chat: Chat, root: Path, chain: toolchains.Toolchain | None, start: str
     ) -> None:  # fmt: skip
         """A server's trial run passed with this command: the project's preview offers it (decision 103).
-        Not for a folder of pages (the preview serves those itself)."""
+        Not for a folder of pages (the preview serves those itself, hiding what a bare file server would
+        hand out), whatever toolchain its files look like."""
         project = self._project_of(chat)
         policy = self._policy_for(chat.id)
-        if project is None or policy is None or (chain is not None and chain.id == "web"):
+        if project is None or policy is None or (chain is not None and chain.id == "web") or launch.serves_files(start):
             return
         try:
             inside = root.relative_to(project_files.root_of(Path(project[0].path), policy)).as_posix()
         except (PathError, ValueError):
             return  # the program is outside the project's folder
-        command = toolchains.local_command(start, root, chain)
+        command = launch.localise(toolchains.local_command(start, root, chain))
         if inside != ".":
             command = f"cd {shlex.quote(inside)} && {command}"
         self.projects.set_start(project[0].id, command)

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -71,6 +72,7 @@ class Task(BaseModel):
     thinking: bool = False
     check: str = ""  # the command that shows the problem, when the app knows it (a fix of a preview)
     ran: bool = False  # that command has started the project here: its dependencies are there
+    faults: list[str] = Field(default_factory=list)  # the requests that answered wrongly ("GET /x")
     stage: Stage = "queued"
     # While `waiting`: the stage it waits in (the board keeps the card in that column).
     waiting_in: Literal["running", "checking"] | None = None
@@ -136,9 +138,13 @@ class TaskStore:
         tmp.write_text(TaskList(tasks=self.tasks).model_dump_json())
         tmp.replace(self.path)
 
-    def add(self, chat_id: str, request: str, thinking: bool, check: str = "", ran: bool = False) -> Task:
+    def add(
+        self, chat_id: str, request: str, thinking: bool, check: str = "", ran: bool = False, faults: Sequence[str] = ()
+    ) -> Task:  # fmt: skip
         number = max((t.number for t in self.tasks), default=0) + 1
-        task = Task(number=number, chat_id=chat_id, request=request, thinking=thinking, check=check, ran=ran)
+        task = Task(
+            number=number, chat_id=chat_id, request=request, thinking=thinking, check=check, ran=ran, faults=list(faults)
+        )  # fmt: skip
         self.tasks.append(task)
         self.save()
         return task

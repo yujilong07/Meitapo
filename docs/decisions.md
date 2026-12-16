@@ -2510,6 +2510,10 @@ Nothing changes about who approves: a command found any of these ways is only pu
 that starts with a dot, looks like a secret or is a link leading out; the same holds now for the files the declarations are read
 from. The placeholder is no longer a command.
 
+A bare file server (`http.server`) is never remembered: it would hand out `.env` and `.git`, which the preview's own static
+server hides. Remembered and Procfile commands listen on this computer only. The model has one slot, so while a task runs the
+sheet does not ask it by itself (the button does), and an answer about the same files is kept.
+
 Trying candidate commands until one opens a port was rejected: it would run code the user had not approved.
 
 Tried on a copy of the project that failed: the Dockerfile's command, rewritten, started it in the sandbox. Not tried with a real
@@ -2544,8 +2548,13 @@ outside the project are shortened. Every write and command is approved as in any
 
 **The check.** The task carries the preview's command (`Task.check`): the app runs it in a trial and debugs as for any repair
 (decision 72), without asking the model for a command that shows the problem, whatever words the request has. `Task.ran`: the
-project did start, so its dependencies are not installed again. When the trial finds nothing (a page it does not reach), the free
-loop takes the report. The server takes the command from the preview it holds, never from the request.
+project did start, so its dependencies are not installed again. When the trial finds nothing, or passes without having made a
+request the report is about (a POST no form sends), the free loop takes the report with its tools, the chat says which request
+was not made, and what the model then changes is checked with the preview's command. The server takes the command and the
+failing requests from the preview it holds, never from the request.
+
+**The output is written by untrusted code.** Only paths of the preview are asked for again (a line naming another computer is
+not read), and what the server answered and printed is inside the block marked as data.
 
 Continuing the chat of the task that built the project was rejected: it may be long, deleted or about other things, and a new
 task starts with a short context, which matters for a small model. Fixing without a press was rejected: the user decides what is

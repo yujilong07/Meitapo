@@ -74,6 +74,7 @@ class TrialResult:
     pages: int = 0
     forms: int = 0
     note: str = ""
+    requests: set[str] = field(default_factory=set)  # "GET /x" of each one the server answered, without queries
 
     def report(self) -> str:
         """For the user's card and the model: the problems come last, where a reader
@@ -187,8 +188,11 @@ def _use_site(client: httpx.Client, base: str, root: Path, result: TrialResult, 
         budget[0] -= 1
         try:
             if method == "GET":
-                return client.get(base + path, params=data or None)
-            return client.request(method, base + path, data=data or {})
+                response = client.get(base + path, params=data or None)
+            else:
+                response = client.request(method, base + path, data=data or {})
+            result.requests.add(f"{method} {path.split('?', 1)[0]}")
+            return response
         except httpx.TimeoutException:
             problem(f"{method} {path} got no answer within {REQUEST_TIMEOUT:.0f} s.")
         except httpx.TransportError:

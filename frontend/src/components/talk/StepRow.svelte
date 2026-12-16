@@ -84,6 +84,8 @@
   </Row>
 {:else if m.kind === "unchecked"}
   <Row tone="warn" icon={TriangleAlert} verb={t("act.meitapo")}><div class="atext">{t("message.unchecked")}</div></Row>
+{:else if m.kind === "unreached"}
+  <Row tone="warn" icon={TriangleAlert} verb={t("act.meitapo")}><div class="atext">{tf("message.unreached", d)}</div></Row>
 {:else if m.kind === "checkpoint"}
   <Row tone="app" icon={Shrink} verb={t("act.meitapo")}><div class="atext">{t("message.checkpoint")}</div></Row>
 {:else if m.kind === "import_fix"}

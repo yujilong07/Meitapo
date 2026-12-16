@@ -40,7 +40,7 @@ def test_a_procfile_web_process_is_the_start_command(tmp_path: Path):
     (tmp_path / "Procfile").write_text("worker: python jobs.py\nweb: gunicorn app:app --bind 0.0.0.0:$PORT\n")
     (tmp_path / "index.html").write_text("<p>x</p>")
     found = preview.suggest(tmp_path)
-    assert (found.kind, found.command, found.source) == ("command", "gunicorn app:app --bind 0.0.0.0:$PORT", "Procfile")
+    assert (found.kind, found.command, found.source) == ("command", "gunicorn app:app --bind 127.0.0.1:$PORT", "Procfile")
 
 
 @pytest.mark.parametrize(

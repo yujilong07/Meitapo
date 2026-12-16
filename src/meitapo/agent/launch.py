@@ -39,6 +39,7 @@ _ENTRIES = 6  # entry files shown, at most
 
 ANSWER_TOKENS = 200
 SCHEMA = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+_SYSTEM_BINS = ("/usr/local/sbin/", "/usr/local/bin/", "/usr/sbin/", "/usr/bin/", "/sbin/", "/bin/")
 SYSTEM = (
     "You say how to start a project as a local web server, so the user can look at it. Answer with the one shell "
     "command, run from the project's folder, that starts it. Use only what the files show. Write {port} where the "
@@ -91,7 +92,7 @@ def _from_procfile(text: str) -> str:
     for line in text.splitlines():
         name, _, command = line.partition(":")
         if name.strip() == "web" and command.strip():
-            return command.strip()  # start refuses one too long
+            return localise(command.strip())  # start refuses one too long
     return ""
 
 
@@ -117,8 +118,8 @@ def _from_dockerfile(text: str) -> str:
     ports = re.findall(r"(?<!\S)(\d+)(?!\S)", last.get("EXPOSE", "").replace("/tcp", ""))
     entry, entry_shell = _form(last.get("ENTRYPOINT", ""))
     cmd, cmd_shell = _form(last.get("CMD", ""))
-    if entry and not entry_shell and _wrapper(entry[0]):
-        entry = []  # what the wrapper starts is the command
+    if not entry_shell:
+        entry = _unwrapped(entry)
     if entry_shell:
         command = entry[0]  # a shell-form ENTRYPOINT ignores CMD
     elif entry:
@@ -133,17 +134,26 @@ def _from_dockerfile(text: str) -> str:
     if workdir.startswith("/"):
         command = re.sub(rf"(?<![\w./-]){re.escape(workdir)}/", "./", command)
     words = command.split()
-    if words and words[0].startswith("/") and not Path(words[0]).exists():
-        return ""  # a program or a script of the image only
+    if words and words[0].startswith(_SYSTEM_BINS):
+        command = command.replace(words[0], os.path.basename(words[0]), 1)  # the image's python is our python
+    elif words and words[0].startswith(("/", "-")):
+        return ""  # a program or a script of the image only, or only the arguments of one
     return localise(command, ports[0] if ports else "")
 
 
-def _wrapper(program: str) -> bool:
-    """An ENTRYPOINT that belongs to the image: an init process, a program at a path of the image, or the
-    base image's own script."""
-    if program.startswith("/") or os.path.basename(program) in ("tini", "dumb-init"):
-        return True
-    return "/" not in program and program.endswith("entrypoint.sh")
+def _unwrapped(entry: list[str]) -> list[str]:
+    """An exec-form ENTRYPOINT without what only the image needs: an init process before the program, and an
+    entry script (it prepares the container, then runs CMD). What stays is part of the command."""
+    if entry and os.path.basename(entry[0]) in ("tini", "dumb-init"):
+        rest = entry[1:]
+        while rest and rest[0].startswith("-"):
+            flag, rest = rest[0], rest[1:]
+            if flag == "--":
+                break
+        return _unwrapped(rest)
+    if entry and entry[0].endswith("entrypoint.sh") and ("/" not in entry[0] or entry[0].startswith("/")):
+        return []
+    return entry
 
 
 def _instructions(text: str) -> list[tuple[str, str]]:
@@ -179,6 +189,12 @@ def _form(value: str) -> tuple[list[str], bool]:
 def _from_makefile(text: str) -> str:
     targets = set(re.findall(r"^([A-Za-z0-9_.-]+)[ \t]*:(?![:=])", text, re.M))
     return next((f"make {name}" for name in MAKE_TARGETS if name in targets), "")
+
+
+def serves_files(command: str) -> bool:
+    """Whether the command is a bare file server. It hands out every file of the folder, the hidden and secret
+    ones too, so the app never offers one on its own: a folder of pages is served by the preview itself."""
+    return re.search(r"(?<![\w-])(?:http\.server|SimpleHTTPServer|http-server)(?![\w.-])", command) is not None
 
 
 def localise(command: str, port: str = "") -> str:

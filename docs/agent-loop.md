@@ -97,7 +97,9 @@ questions are answered in words, as the model would answer them on its own.
   debugs it (`_guided_check`); the free loop only takes over what that cannot fix.
 - **A fix asked from the preview** (decision 105) is such a repair with the command already
   known (`Task.check`): no question, whatever the request's words; setup is skipped when the
-  project did start (`Task.ran`). A check that finds nothing leaves the report to the free loop.
+  project did start (`Task.ran`). A check that finds nothing, or passes without making a
+  reported request (`Task.faults` against `TrialResult.requests`, the `unreached` note), leaves
+  the report to the free loop; what that changes is checked with the same command.
 - **The app's own work ends as the model's does** (decision 72): a build or a repair
   that passes its check goes through the user's end hooks and the supervisor; what they
   find goes to the model's loop as a note.

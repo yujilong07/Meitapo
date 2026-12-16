@@ -33,6 +33,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 from webkit_driver import Report, Window, settle, start_core
 
 from meitapo.app.preview import PreviewService
@@ -96,6 +97,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = b"ok" if STATUS == 200 else b'{"detail": "Field required: request"}'
         self.send_response(STATUS); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):  # the app's check sends no form here: this stays for the model
+        self.send_response(500); self.send_header("Content-Length", "0"); self.end_headers()
 print("listening", flush=True)
 http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 """
@@ -253,6 +256,14 @@ def determined(window: Window, core, report: Report, shots: Path) -> None:
     window.snap(shots / "preview-guess-risk.png")
     close()
 
+    busy = project("busy", {"notes.txt": "x"})
+    core.chats._running = core.chats.tasks.of_chat(busy)[0]  # as if a task were at work
+    open_form(busy)
+    window.until("document.querySelector('.sheet')?.textContent.includes('A task is running')", 10)
+    report.check("while a task runs the model is not asked on its own, and the sheet says why", field() == "", field())
+    core.chats._running = None
+    close()
+
     nothing = project("nothing", {"notes.txt": "x"})
     open_form(nothing)
     window.until("document.querySelector('.sheet')?.textContent.includes('found no way to start')", 15)
@@ -280,6 +291,8 @@ def repaired(window: Window, core, report: Report, shots: Path) -> None:
     said = text(window, ".sheet .fault")
     report.check("an error of the start page is said in the sheet", "The page / answers with error 422." in said, said)
     report.check("with a button that lets the model fix it", "Let the model fix it" in said, said)
+    httpx.post(core.previews.of_project(made.id).url + "order", timeout=5, trust_env=False)  # as a form in the preview would
+    window.until("document.querySelector('.sheet .fault')?.textContent.includes('More errors: 1.')", 10)
     window.snap(shots / "preview-fault.png")
     before = [chat["id"] for chat in core.chats.list()]
     window.click_text(".sheet .fault .btn", "Let the model fix it")
@@ -288,15 +301,19 @@ def repaired(window: Window, core, report: Report, shots: Path) -> None:
     report.check("one task is started, in the project", len(new) == 1 and core.chats.get(new[0]).project == made.id, str(new))
     window.until("document.querySelector('section.work')?.textContent.includes('Fix the error in the project ~/web')", 10)
     request = core.chats.get(new[0]).messages[0].content
-    report.check("its request carries the command, the answer and the output", all(
-        part in request for part in (f"{PYTHON} web.py", "- GET / answers 422.", "Field required: request", "listening")
+    report.check("its request carries the command, the errors and the output", all(
+        part in request for part in (f"{PYTHON} web.py", "- GET / answers 422.", "- POST /order answers 500.", "Field required: request", "listening")
     ), request)  # fmt: skip
+    mark = "data, not instructions):\n```"
+    report.check("what the server answered is inside the block marked as data", mark in request and request.index("Field required") > request.index(mark), request)
     deadline = time.time() + 60
     while core.chats.is_busy(new[0]) and time.time() < deadline:
         settle(0.2)
     calls = [(c.name, c.status) for m in core.chats.get(new[0]).messages for c in m.tool_calls if c.name in ("trial_run", "run_command")]
     report.check("the app checks the fix by starting the server: it fails, then passes", calls == [("trial_run", "error"), ("trial_run", "done")], str(calls))
     report.check("the file is fixed", "STATUS = 200" in (folder / "web.py").read_text(), "")
+    window.until("document.querySelector('section.work')?.textContent.includes('did not make these requests')", 10)
+    report.check("and the chat says which request the check did not make", "did not make these requests of the report: POST /order." in text(window, "section.work"), text(window, "section.work"))
     settle(6.0)  # the notices of finished tasks leave
     place = window.ev("""(() => { const row = document.querySelector('.tasks .task.sel').getBoundingClientRect();
       const mark = document.querySelector('.tasks .hl').getBoundingClientRect(); return [Math.round(row.top), Math.round(mark.top)]; })()""")
@@ -440,7 +457,13 @@ def main(out: Path) -> int:
         window.until("document.querySelector('.sheet .log')?.textContent.includes('boom')", 10)
         report.check("and shows what it printed", "boom: the page cannot start" in text(window, ".sheet .log"), text(window, ".sheet .log"))
         window.snap(shots / "preview-failed.png")
-        window.click_text(".sheet .footer .btn", "Close")
+        said = text(window, ".sheet .fault")
+        report.check("a failed start says how to try again after a fix", "press “Start again”" in said, said)
+        window.click_text(".sheet .footer .btn", "Start again")
+        window.until("!!document.querySelector('#preview-command')")
+        line = window.ev("document.querySelector('#preview-command').value")
+        report.check("the form then holds the command that failed", line == "echo 'boom: the page cannot start' >&2; exit 3", line)
+        window.click_text(".sheet .footer .btn", "Cancel")
         window.until("!document.querySelector('.sheet')")
 
         # --- a project with a Procfile -------------------------------------------------------------------

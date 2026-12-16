@@ -28,7 +28,7 @@ from meitapo.app.events import EventBus
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.hardware.types import Note
-from scripted import Model, words
+from scripted import Model, call, sse, words
 
 PORT = 8765
 ORIGIN = f"http://127.0.0.1:{PORT}"
@@ -459,6 +459,35 @@ def test_a_model_that_cannot_answer_is_said_so_with_a_code(api):
         assert client.post(f"/api/projects/{project}/preview/guess").status_code == 403  # no token
 
 
+def test_the_sheets_own_question_is_answered_once_for_the_same_files(api):
+    ctx, project, shop, _ = api
+    asked: list[dict] = []
+    model_answers(ctx, json.dumps({"command": "python3 app.py"}), asked)
+    url = f"/api/projects/{project}/preview/guess"
+    with client_of(ctx) as client:
+        for _ in range(2):
+            assert client.post(url, headers=HEADERS, json={}).json()["command"] == "python3 app.py"
+        assert len(asked) == 1
+        assert client.post(url, headers=HEADERS, json={"asked": True}).status_code == 200 and len(asked) == 2  # pressed
+        (shop / "app.py").write_text("print('new')\n")
+        assert client.post(url, headers=HEADERS, json={}).status_code == 200 and len(asked) == 3  # other files
+
+
+def test_while_a_task_runs_the_model_is_asked_only_when_the_user_presses(api):
+    """One slot: a question of the app's own would cost the running task its prompt cache."""
+    ctx, project, _, _ = api
+    asked: list[dict] = []
+    model_answers(ctx, json.dumps({"command": "python3 app.py"}), asked)
+    ctx.chats._running = ctx.chats.tasks.add("a chat", "build it", False)
+    url = f"/api/projects/{project}/preview/guess"
+    with client_of(ctx) as client:
+        response = client.post(url, headers=HEADERS, json={})
+        assert (response.status_code, response.json()["code"], asked) == (409, "preview.guess_busy", [])
+        assert client.post(url, headers=HEADERS, json={"asked": True}).json()["command"] == "python3 app.py"
+        assert client.post(url, headers=HEADERS, json={}).json()["command"] == "python3 app.py"  # known by now
+        assert len(asked) == 1
+
+
 def test_a_command_that_served_is_offered_again_and_one_that_stops_working_is_forgotten(api):
     ctx, project, shop, _ = api
     (shop / "serve.py").write_text(SERVER)
@@ -541,6 +570,11 @@ def test_where_a_trials_command_is_remembered(api):
         assert chats.projects.get(project).start == "cd web && python3 app.py"  # outside it; a folder of pages
     chats._remember_start(chats.create(), shop, None, "python3 other.py")  # a chat of no project
     assert chats.projects.get(project).start == "cd web && python3 app.py"
+    node = next(c for c in toolchains.toolchains() if c.id == "node")  # pages with a script look like node's
+    chats._remember_start(chat, shop, node, "python3 -m http.server {port} --bind 127.0.0.1")
+    assert chats.projects.get(project).start == "cd web && python3 app.py"  # it would hand out .env and .git
+    chats._remember_start(chat, shop, None, "uvicorn a:app --host 0.0.0.0 --port 8000")
+    assert chats.projects.get(project).start == "uvicorn a:app --host 127.0.0.1 --port {port}"
 
 
 # -- "let the model fix it" (decision 105) ----------------------------------------------------------
@@ -559,6 +593,11 @@ def run_broken(client: TestClient, project: str, shop: Path, script: str = BROKE
     view = client.post(f"/api/projects/{project}/preview", headers=HEADERS, json=body).json()
     until(lambda: (current(client, project) or {}).get("state") == "running", 25)
     return view
+
+
+def noticed(client: TestClient, view: dict[str, Any]) -> None:
+    """Until the app has asked the running server for its start page: that follows "running" by a moment."""
+    until(lambda: bool(client.get(f"/api/previews/{view['id']}/log", headers=HEADERS).json()["faults"]))
 
 
 def scripted_model(ctx: AppContext, steps: list[bytes], guided: list[str]) -> Model:
@@ -627,6 +666,60 @@ def test_the_press_starts_a_task_that_fixes_the_preview_and_checks_it_with_the_p
         assert not any("shows the problem" in json.dumps(r["messages"]) for r in model.requests)  # not asked for one
 
 
+def test_a_passing_check_that_did_not_make_a_reported_request_leaves_it_to_the_model(api):
+    """The start page fails and so does a POST the trial never sends: the app fixes the one it can check."""
+    ctx, project, shop, _ = api
+    script = BROKEN.replace(
+        "    def do_GET(self):\n",
+        "    def do_POST(self):\n        self.send_response(500); self.send_header('Content-Length', '0'); self.end_headers()\n"
+        "    def do_GET(self):\n",
+    ).replace("    def log_message(self, *args): pass\n", "")
+    remedy = {"cause": "the status", "action": "edit_file", "path": "serve.py", "old": "STATUS = 422", "new": "STATUS = 200",
+              "content": "", "command": ""}  # fmt: skip
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop, script)
+        noticed(client, view)
+        assert httpx.post(current(client, project)["url"] + "order", trust_env=False).status_code == 500  # type: ignore[index]
+        model = scripted_model(ctx, [words("Дивлюсь на /order.")] * 3, [json.dumps(remedy)] + ["{}"] * 3)
+        made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": "Виправ помилки"}).json()
+        done(ctx, made["id"])
+        chat = ctx.chats.get(made["id"])
+        assert ctx.chats.tasks.of_chat(chat.id)[0].faults == ["GET /", "POST /order"]
+        notes = [m.detail for m in chat.messages if m.role == "note" and m.kind == "unreached"]
+        assert notes == [{"requests": "POST /order"}]
+        assert model.stepped[0]["tool_choice"] == "auto"  # not just words about a check that passed
+        assert "did not make these requests" in json.dumps(model.stepped[0]["messages"])
+        # The model changed nothing: what the app had checked is not run again.
+        assert [c.status for m in chat.messages for c in m.tool_calls if c.name == "trial_run"] == ["error", "done"]
+        assert not [m for m in chat.messages if m.role == "note" and m.kind == "unchecked"]
+
+
+def test_what_the_model_changes_after_the_check_is_checked_with_the_previews_command(api):
+    ctx, project, shop, _ = api
+    change = json.dumps({"path": "serve.py", "old_text": "<h1>ok</h1>", "new_text": "<h1>saved</h1>"})
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop, SERVER)  # the check finds nothing: the model takes the report
+        model = scripted_model(ctx, [sse(call("edit_file", change)), words("Змінив.")] + [words("Готово.")] * 3, ["{}"] * 3)
+        made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": "Виправ: /save дає 500"}).json()
+        done(ctx, made["id"])
+        chat = ctx.chats.get(made["id"])
+        trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+        assert [json.loads(c.arguments)["command"] for c in trials] == [view["command"]] * 2
+        assert not any("start command" in json.dumps(r.get("response_format", {})) for r in model.requests)
+        assert not [m for m in chat.messages if m.role == "note" and m.kind == "unchecked"]
+
+
+def test_what_the_server_answered_is_tidied_before_the_report(api):
+    ctx, project, shop, _ = api
+    said = f"error in {Path.home()}/lib/site.py"
+    script = BROKEN.replace("'15'", f"'{len(said.encode())}'").replace("b'missing request'", f"{said.encode()!r}")
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop, script)
+        noticed(client, view)
+        report = client.get(f"/api/previews/{view['id']}/report", headers=HEADERS).json()
+        assert report["faults"][0]["answer"] == "error in .../site.py"
+
+
 def test_when_the_check_finds_nothing_the_model_takes_the_report_itself(api):
     """The user saw an error on a page the trial does not reach."""
     ctx, project, shop, _ = api
@@ -642,7 +735,8 @@ def test_when_the_check_finds_nothing_the_model_takes_the_report_itself(api):
 
 
 def test_a_fix_of_a_folder_of_pages_is_checked_by_serving_it(api):
-    ctx, project, _, _ = api
+    ctx, project, shop, _ = api
+    (shop / "script.js").write_text("document.title = 'shop'\n")  # pages with a script look like node's
     with client_of(ctx) as client:
         view = client.post(f"/api/projects/{project}/preview", headers=HEADERS, json={"kind": "static"}).json()
         scripted_model(ctx, [words("Готово.")] * 3, ["{}"] * 3)
@@ -651,6 +745,7 @@ def test_a_fix_of_a_folder_of_pages_is_checked_by_serving_it(api):
         assert ctx.chats.tasks.of_chat(made["id"])[0].check == "python3 -m http.server {port} --bind 127.0.0.1"
         trials = [c for m in ctx.chats.get(made["id"]).messages for c in m.tool_calls if c.name == "trial_run"]
         assert [c.status for c in trials] == ["done"]  # checked whatever the words say: the press is the request
+        assert ctx.chats.projects.get(project).start == ""  # the pages stay served by the preview, not by http.server
 
 
 def test_no_empty_chat_is_left_when_the_fix_cannot_start(api):

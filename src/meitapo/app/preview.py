@@ -334,6 +334,7 @@ class PreviewService:
             found = [
                 (faults.probe(preview.url, f.path) or f) if f.method == "GET" and not f.answer else f for f in found
             ]  # fmt: skip
+        found = [f.model_copy(update={"answer": faults.tidy(f.answer, preview.root)}) for f in found]
         return Report(
             command=preview.command, folder=preview.folder, reason=preview.reason, exit_code=preview.exit_code,
             faults=tuple(found), log=faults.tidy(text, preview.root),

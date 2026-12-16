@@ -146,6 +146,12 @@ class PreviewRequest(BaseModel):
     command: str = ""
 
 
+class PreviewGuessRequest(BaseModel):
+    """`asked`: the user pressed for the model's answer; else the sheet asks as it opens."""
+
+    asked: bool = False
+
+
 class PreviewFixRequest(BaseModel):
     """The words of the task that fixes a preview, written by the interface in the user's language; the command
     that checks it is the preview's own, never the request's."""
@@ -1070,11 +1076,11 @@ def create_app(ctx: AppContext) -> FastAPI:
         return started.model_dump(mode="json")
 
     @app.post("/api/projects/{project_id}/preview/guess")
-    async def guess_preview_command(project_id: str) -> dict:
+    async def guess_preview_command(project_id: str, req: PreviewGuessRequest | None = None) -> dict:
         """The command the model reads out of the project's files, for the sheet to offer: nothing runs."""
         _previews()
         try:
-            command = await ctx.chats.guess_start(project_id)
+            command = await ctx.chats.guess_start(project_id, asked=req is not None and req.asked)
         except ProjectError as exc:
             raise _project_refusal(exc) from exc
         except ChatError as exc:
@@ -1105,8 +1111,11 @@ def create_app(ctx: AppContext) -> FastAPI:
         # What checks the fix is how the preview runs: its command, or a plain server for a folder of pages.
         command = view.command or next(chain.start for chain in toolchains.toolchains() if chain.id == "web")
         thinking = req.thinking if req.thinking is not None else load_settings(ctx.settings_path).thinking
+        reported = [f"{f.method} {f.path}" for f in _preview_call(lambda: _previews().faults(preview_id))]
         try:
-            chat = ctx.chats.fix_preview(view.project_id, req.text, command, ran=bool(view.url), thinking=thinking)
+            chat = ctx.chats.fix_preview(
+                view.project_id, req.text, command, ran=bool(view.url), faults=reported, thinking=thinking
+            )
         except ProjectError as exc:
             raise _project_refusal(exc) from exc
         except ChatError as exc:

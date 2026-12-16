@@ -136,3 +136,27 @@ def test_the_output_the_model_is_told_names_the_projects_files_and_nothing_else_
     long = faults.tidy("\n".join(f"line {n}" for n in range(500)), root)
     assert long.endswith("line 499") and len(long.splitlines()) == faults.LOG_LINES
     assert len(faults.tidy("x" * 10_000, root)) == faults.LOG_LENGTH
+
+
+def test_a_request_that_names_another_computer_is_not_read_from_the_output():
+    """The output is written by the project's code: the app asks again for what it reads there."""
+    printed = (
+        '"GET @attacker.example/x HTTP/1.1" 500\n"GET http://example.com/ HTTP/1.1" 502\n'
+        'x - - "GET example.com:443 HTTP/1.1" 500\n"GET /ours HTTP/1.1" 500\n'
+    )
+    assert [f.path for f in faults.from_output(printed)] == ["/ours"]
+
+
+def test_nothing_but_a_path_of_the_preview_is_asked_for(monkeypatch):
+    monkeypatch.setattr(faults.httpx, "Client", None)  # no request can be made at all
+    assert faults.probe("http://127.0.0.1:5000/", "@attacker.example/x") is None
+    assert faults.probe("http://127.0.0.1:5000/", "http://attacker.example/") is None
+
+
+def test_a_path_no_address_can_hold_is_no_fault_and_no_crash():
+    assert faults.probe("http://127.0.0.1:1/", "/\x01") is None
+
+
+def test_only_where_a_path_begins_is_a_place_of_the_computer_hidden(tmp_path: Path):
+    log = "GET /static/tmp/app.js 404\nhttp://localhost:5000/var/x/y\nopen /var/lib/app/db failed"
+    assert faults.tidy(log, tmp_path) == "GET /static/tmp/app.js 404\nhttp://localhost:5000/var/x/y\nopen .../db failed"

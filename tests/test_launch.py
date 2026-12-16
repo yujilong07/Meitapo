@@ -38,6 +38,14 @@ def test_a_dockerfiles_command_runs_here_on_a_free_port(tmp_path: Path):
         ("FROM x\nENTRYPOINT python app.py\nCMD ignored", "python app.py"),
         ('FROM x\nENTRYPOINT ["/sbin/tini", "--"]\nCMD ["python", "app.py"]', "python app.py"),
         ('FROM x\nENTRYPOINT ["docker-entrypoint.sh"]\nCMD ["node", "a.js"]', "node a.js"),
+        ('FROM x\nENTRYPOINT ["/sbin/tini", "-s", "--"]\nCMD ["python", "app.py"]', "python app.py"),
+        ('FROM x\nENTRYPOINT ["/usr/bin/dumb-init", "--", "node", "a.js"]', "node a.js"),
+        # The program at a path of the image is the image's copy of one of ours; its arguments stay.
+        ('FROM x\nEXPOSE 80\nENTRYPOINT ["/usr/local/bin/python", "server.py"]\nCMD ["--port", "80"]', "python server.py --port {port}"),
+        ('FROM x\nWORKDIR /app\nENTRYPOINT ["/app/serve.sh"]\nCMD ["--all"]', "./serve.sh --all"),
+        ('FROM x\nENTRYPOINT ["/app/server"]\nCMD ["--verbose"]', ""),  # a program of the image only
+        ('FROM x\nENTRYPOINT ["/docker-entrypoint.sh"]\nCMD ["--appendonly"]', ""),  # arguments, of no program
+        ('FROM x\nENTRYPOINT ["./entrypoint.sh"]\nCMD ["web"]', "./entrypoint.sh web"),  # the project's own
         ('FROM x\nCMD ["sh", "-c", "python app.py --port ${PORT:-8000}"]', "python app.py --port ${PORT:-8000}"),
         ('FROM node AS build\nCMD ["npm", "test"]\nFROM node\nCMD ["npm", "run", "serve"]', "npm run serve"),
         ('FROM x\nWORKDIR /srv\nCMD ["python", "/srv/app/main.py"]', "python ./app/main.py"),
@@ -164,3 +172,20 @@ def test_the_model_is_asked_for_one_command_in_a_form():
 def test_an_answer_that_is_not_the_form_is_an_error():
     with pytest.raises(structured.StructuredError):
         ask("just run it", [])
+
+
+def test_a_procfiles_command_listens_on_this_computer_only(tmp_path: Path):
+    (tmp_path / "Procfile").write_text("web: gunicorn app:app -b 0.0.0.0:$PORT\n")
+    assert launch.declared(tmp_path) == launch.Found("gunicorn app:app -b 127.0.0.1:$PORT", "Procfile")
+
+
+@pytest.mark.parametrize(
+    ("command", "bare"),
+    [
+        ("python3 -m http.server {port} --bind 127.0.0.1", True), ("python -m SimpleHTTPServer", True),
+        ("npx http-server -p {port}", True), ("cd site && python3 -m http.server", True),
+        ("python3 app.py", False), ("uvicorn my_http.server:app", False), ("node http-server.js", False),
+    ],
+)  # fmt: skip
+def test_a_bare_file_server_is_known(command: str, bare: bool):
+    assert launch.serves_files(command) is bare
