@@ -2719,6 +2719,8 @@ text converter of the user's is not used for these diffs: its output names no fi
 
 The price: a source file named like one (`credentials.py`) is not reviewed either. Looking for secrets in the content
 was not taken: it misses what it does not know, and a miss here cannot be undone.
+Names are compared without their case, and `prod.env`, `.envrc` and service account keys count too: the first rule
+knew only names that start with `.env`. A secret under a name that says nothing (`config.json`) is still not known.
 
 ## 117. Pull requests are drawn on the history's graph, read with gh when the history opens (2026-12-16)
 

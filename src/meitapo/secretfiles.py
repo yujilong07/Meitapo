@@ -6,18 +6,22 @@ from __future__ import annotations
 import fnmatch
 from pathlib import PurePosixPath
 
+# Compared in lower case: `.ENV` holds what `.env` does, and some filesystems do not tell them apart.
 # (`.env.example` and its like are the shape of a secret file, not a secret.)
 _SECRET_NAMES = (
-    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_dsa*", "id_ecdsa*",
-    "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials", "credentials.*",
-    "secrets.*", "*.secret", "*.secrets",
+    ".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_dsa*",
+    "id_ecdsa*", "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials", "credentials.*",
+    "secrets.*", "*.secret", "*.secrets", "service-account*.json", "service_account*.json",
 )  # fmt: skip
-_NOT_SECRET = (".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub", "*.pem.pub")
+_NOT_SECRET = (
+    ".env.example", ".env.sample", ".env.template", ".env.dist", "example.env", "sample.env", "template.env",
+    "*.env.example", "*.env.sample", "*.env.template", "*.env.dist", "*.pub",
+)  # fmt: skip
 
 
 def is_secret(path: str) -> bool:
     """The file's name is one that holds a secret."""
-    name = PurePosixPath(path).name
+    name = PurePosixPath(path).name.lower()
     if any(fnmatch.fnmatchcase(name, pattern) for pattern in _NOT_SECRET):
         return False
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in _SECRET_NAMES)
