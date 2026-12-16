@@ -2514,3 +2514,16 @@ Trying candidate commands until one opens a port was rejected: it would run code
 
 Tried on a copy of the project that failed: the Dockerfile's command, rewritten, started it in the sandbox. Not tried with a real
 model: how often a small one gets the command right is unmeasured.
+
+## 104. A fix that only changes how the check runs becomes how the check runs (2026-12-16)
+
+In the owner's FastAPI build the check ran `pytest`, which could not import the project. The diagnosis chose `run_command`:
+`export PYTHONPATH=$PYTHONPATH:. && pytest …`. Run as its own command it got 6 of 8 tests to pass; the next round ran plain
+`pytest` again, saw the same import error, and called that "the same failure came back". The build was handed off, never
+reached the server, and left pages that answer 422 and 500.
+
+A remedy that is the failed trial command with only a setting before it (variables, an activation, a move to the project's
+folder, `python -m`) now replaces the trial's command, as `change_start` does, and the card says so. A move and an activation
+are left out (the trial runs in a copy of the folder, with the project's tools on PATH). Anything more than a setting (an
+install, another program) is still run as its own command. Python's path was not set for every trial instead: the fault is in
+the check ignoring its own fix, which is the same in any language.

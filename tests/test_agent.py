@@ -1134,3 +1134,26 @@ def test_a_port_held_only_on_a_lan_address_is_not_busy_for_a_trial():
         local.listen()
         busy = _busy_ports()
         assert held.getsockname()[1] not in busy and local.getsockname()[1] in busy
+
+
+@pytest.mark.parametrize(
+    ("command", "adopted"),
+    [
+        ("export PYTHONPATH=$PYTHONPATH:. && pytest t.py", "export PYTHONPATH=$PYTHONPATH:. && pytest t.py"),
+        ("PYTHONPATH=. pytest t.py", "PYTHONPATH=. pytest t.py"),
+        ("python -m pytest t.py", "python -m pytest t.py"),
+        ("cd {root} && source .venv/bin/activate && PYTHONPATH={root}:$PYTHONPATH pytest t.py", "PYTHONPATH=.:$PYTHONPATH pytest t.py"),
+        ("cd . && pytest t.py", "pytest t.py"),
+        ("pytest t.py", ""),  # the same line: nothing changes
+        ("pip install x && pytest t.py", ""),  # more than a setting
+        ("cd /tmp && pytest t.py", ""),  # somewhere else
+        ("mypytest t.py", ""),  # the end of another word
+        ("X=$(cat /etc/passwd) pytest t.py", ""),
+        ("pytest t.py -x", ""),
+    ],
+)  # fmt: skip
+def test_the_same_run_in_another_setting(tmp_path: Path, command: str, adopted: str):
+    from meitapo.agent.guided import in_another_setting
+
+    command, adopted = command.replace("{root}", str(tmp_path)), adopted.replace("{root}", str(tmp_path))
+    assert in_another_setting(command, "pytest t.py", tmp_path) == adopted

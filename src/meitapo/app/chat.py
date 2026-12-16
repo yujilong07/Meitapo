@@ -3091,6 +3091,9 @@ class ChatService:
             finally:
                 note.status = "done"  # also when stopped: no endless "working it out"
                 self._publish_message(chat, note)
+            if remedy.action == "run_command" and failed is None and command == start:
+                if again := guided.in_another_setting(remedy.command, start, root):
+                    remedy = replace(remedy, action="change_start", command=again)  # so the next check runs it
             note.content = remedy.cause
             target = remedy.command if remedy.action in ("run_command", "change_start") else remedy.path
             note.detail |= {"action": remedy.action, "target": target, "old": remedy.old, "new": remedy.new}

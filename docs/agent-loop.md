@@ -106,6 +106,9 @@ questions are answered in words, as the model would answer them on its own.
   that check a result (`assert…`, `expect(…)`; `guided.failed_checks`) are kept: a fix
   that changes one is refused, in the app's repair (the first refused or no-op fix gets
   one more round, told why) and in the model's own steps after a handoff (`CHECK_EDIT`).
+- **A fix that is the same run in another setting** (`export PYTHONPATH=. && …`,
+  `python -m …`) is how the check runs from then on (`guided.in_another_setting`, decision
+  104): run once on its own it would change nothing for the next check.
 - **A failure that changed is progress**, even when nothing says "Error" (a compiler in
   another language): the failure is compared by its error line, else its last line.
 

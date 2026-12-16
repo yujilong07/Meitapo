@@ -100,6 +100,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     1.7B: read_file at line 1, 2, 3, ...)          calls before it run, the task goes on
     "fixes" a failing assert by changing the       refused (in the app's repair and in its own
     assert (Qwen3 1.7B: `== 4` -> `== 4.0`)        steps); told the check is right, fix the code
+    fixes the run by putting a setting before it   that is how the check runs from then on: run
+    (`export PYTHONPATH=. && pytest`), in a        once on its own it passed, and the next check
+    command of its own                             ran the old line and failed the same way
     asks the user in words instead of ask_user     words with a question mark are checked (one
     (Gemma 4 after tool_choice "auto")             short request): a question gets its options;
                                                    a closing offer stays an answer
@@ -935,6 +938,32 @@ def test_changes_the_failed_check_in_the_apps_repair(home: Path, tmp_path: Path)
     assert first.detail["outcome"] == "check_edit"
     trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
     assert trials[-1].status == "done"
+
+
+def test_fixes_the_run_by_putting_a_setting_before_it(home: Path, tmp_path: Path):
+    """The owner's test2 build: `pytest` could not import the project; the diagnosis said
+    `export PYTHONPATH=$PYTHONPATH:. && pytest ...`, which got 6 of 8 tests to pass, and the next
+    check ran plain `pytest` again: "the same failure came back", and the build was given up."""
+    project = home / "project" / "tool"
+    project.mkdir(parents=True)
+    (project / "check.py").write_text(
+        "import os\nimport sys\n\nif not os.environ.get('TOOL_DATA'):\n    sys.exit('error: TOOL_DATA is not set')\nprint('PASS')\n"
+    )
+    command = f"{shlex.quote(sys.executable)} check.py"
+    fixed = f"export TOOL_DATA=. && {command}"
+    remedy = {"cause": "a variable is missing", "action": "run_command", "path": "", "old": "", "new": "", "content": "", "command": fixed}
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/tool скрипт check.py падає. Виправ.",
+        steps=[words("Готово.")], guided=[json.dumps({"command": command}), json.dumps(remedy)],
+    )  # fmt: skip
+    calls = [c for m in chat.messages for c in m.tool_calls if c.name in ("trial_run", "run_command")]
+    ran = [(c.name, c.status, json.loads(c.arguments)["command"]) for c in calls]
+    assert ran[-1] == ("trial_run", "done", fixed)  # the next check runs it, and passes
+    assert set(ran[:-1]) == {("trial_run", "error", command)}  # not run on its own, then the old line again
+    assert kinds(chat, "handoff") == []
+    note = next(m for m in chat.messages if m.kind == "diagnosis")
+    assert note.detail["action"] == "change_start"  # said as what the app did
+    assert next(m for m in chat.messages if m.kind == "run_hint").detail["command"] == fixed
 
 
 def test_changes_the_failed_check_in_its_own_steps(home: Path, tmp_path: Path):

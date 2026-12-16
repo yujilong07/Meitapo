@@ -573,6 +573,42 @@ def _runs_a_document(command: str) -> bool:
     return any(Path(word).suffix.lower() in facts.DOCUMENT_SUFFIXES for word in words)
 
 
+# What may stand before a command that then runs the same thing in another setting: variables, a virtual
+# environment's activation, a move to a folder, the interpreter asked to run it as a module.
+_SETTING = re.compile(
+    r"\s*(?P<variable>(?:export\s+)?[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|[^\s;&|\"'`()]*)(?=[\s;&])\s*(?:&&|;)?)"
+    r"|\s*(?P<activation>(?:source|\.)\s+[^\s;&|]*activate\s*(?:&&|;))"
+    r"|\s*(?P<move>cd\s+(?P<folder>\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s*(?:&&|;))"
+    r"|\s*(?P<module>(?:[^\s;&|]*/)?python[\d.]*\s+-m(?=\s))"
+)
+
+
+def in_another_setting(command: str, failed: str, root: Path) -> str:
+    """`command` when it runs what failed again with only a setting put before it (`export PYTHONPATH=. && …`):
+    that is then how the check runs, as run on its own it would fix nothing for the next check. Returned as a
+    trial runs it, in a copy of `root`: a move to the project's folder and an activation are left out (the trial
+    starts there, with the project's tools on PATH). "" when it is some other command."""
+    command, failed = command.strip(), failed.strip()
+    if not failed or command == failed or not command.endswith(failed):
+        return ""
+    before = command[: -len(failed)]
+    if not before[-1].isspace():
+        return ""  # the end of another word
+    kept: list[str] = []
+    at = 0
+    while before[at:].strip():
+        found = _SETTING.match(before, at)
+        if found is None:
+            return ""
+        at = found.end()
+        if found["move"]:
+            if (root / os.path.expanduser(found["folder"].strip("\"'"))).resolve() != root.resolve():
+                return ""
+        elif not found["activation"]:
+            kept.append(found[0].strip().replace(str(root), "."))
+    return " ".join([*kept, failed])
+
+
 def program_kind(plan: Plan, chain: Toolchain | None) -> str:
     return chain.kind if chain is not None and chain.kind else plan.kind
 
