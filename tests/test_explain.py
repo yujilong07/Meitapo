@@ -108,11 +108,11 @@ def test_small_files_go_whole_and_the_big_ones_share_the_rest():
 
 def test_more_files_than_there_is_room_for_are_named_without_a_diff():
     text = "@@ -0,0 +1 @@\n+" + "x" * 1_000
-    given = fit(tuple(change(f"f{i}.py", text) for i in range(100)), 1_000)
-    assert sum(len(g.patch) for g in given) <= 1_000
+    given = fit(tuple(change(f"f{i}.py", text) for i in range(100)), 12_000)
+    assert sum(len(g.patch) for g in given) <= 12_000
     assert {g.why for g in given if not g.patch} == {"room"}
     asked = messages(detail(*(g.file for g in given)), given, "en")[-1]["content"]
-    assert "f99.py" in asked and len(asked) < 8_000
+    assert "f99.py" in asked and len(asked) < 16_000
 
 
 def test_what_the_user_already_sees_is_not_given_to_be_copied():
@@ -191,6 +191,47 @@ def test_no_answer_is_said_and_not_kept(tmp_path: Path, reply: object, code: str
 def test_an_answer_cut_at_the_length_limit_says_so(tmp_path: Path):
     found = run(explainer(tmp_path, Model(said("It adds", finish="length"))), detail())
     assert (found.status, found.cut) == ("done", "length")
+
+
+@pytest.mark.parametrize(
+    "tail", [b"", b'data: {"error": {"message": "the GPU is gone"}}\n\n'], ids=["the stream just ends", "an error in it"]
+)
+def test_an_answer_the_server_broke_off_is_not_kept_as_whole(tmp_path: Path, tail: bytes):
+    half = said("It adds").split(b"data: ")[1]
+    found = run(explainer(tmp_path, Model(b"data: " + half + tail)), detail())
+    assert (found.status, found.error_code, found.text) == ("error", "explain.failed", "It adds")
+    assert explainer(tmp_path, Model()).get("p", "a" * 40, "en") is None
+
+
+def test_many_long_names_still_fit_a_small_context(tmp_path: Path):
+    files = tuple(change(f"src/a/rather/long/folder/name/number_{i:03}/module.py") for i in range(200))
+    model = Model(said("Fine."))
+    run(explainer(tmp_path, model, context=4096), detail(*files, message="why " * 2_000))
+    asked = model.requests[0]["messages"][-1]["content"]
+    assert len(asked) < 4096 // 2 * 3 + 500 and "more files" in asked and "number_000" in asked
+
+
+def test_changes_that_moved_on_while_it_was_written_are_said_to_have(tmp_path: Path):
+    before, after = Detail(hash="", files=(change("app.py"),)), Detail(hash="", files=(change("other.py"),))
+    events: list = []
+    svc = explainer(tmp_path, Model(said("A change.")), events=events)
+
+    async def scenario():
+        svc.start("p", "working", before, "en", now=lambda: after)
+        await svc.settled("p", "working")
+
+    asyncio.run(scenario())
+    assert events[-1][1]["explanation"]["stale"] is True  # what the window shows last
+
+
+def test_it_is_named_after_the_model_that_wrote_it(tmp_path: Path):
+    """It waits its turn, and the user changes models meanwhile."""
+    running = iter([("the-old-one", 8192), ("the-new-one", 8192), ("the-new-one", 8192)])
+    svc = Explainer(
+        EventBus(), lambda: "http://model", lambda: next(running), root=tmp_path,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(Model(said("Fine.")))),
+    )  # fmt: skip
+    assert run(svc, detail()).model == "the-new-one"
 
 
 def test_stop_ends_it_and_one_is_written_at_a_time(tmp_path: Path):

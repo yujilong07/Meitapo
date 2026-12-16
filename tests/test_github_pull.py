@@ -245,6 +245,24 @@ def test_the_model_never_reads_a_secret_files_content(repo: Path):
     assert "+print('two')" in text and "hunter2" not in text and "API_KEY" not in text
 
 
+@pytest.mark.parametrize("branch", [False, True], ids=["not committed", "committed"])
+def test_a_diff_program_of_the_users_does_not_get_round_it(repo: Path, tmp_path: Path, branch: bool):
+    """With `diff.external` git prints what the program says, with no file headers to know a secret by."""
+    program = tmp_path / "show-new"
+    program.write_text('#!/bin/sh\ncat "$5"\n')
+    program.chmod(0o755)
+    sh(repo, "config", "diff.external", str(program))
+    (repo / ".env").write_text("API_KEY=hunter2\n")
+    sh(repo, "add", "-f", ".env")
+    (repo / "app.py").write_text("print('two')\n")
+    if branch:
+        sh(repo, "commit", "-qam", "two")
+        text = pull.branch_diff(repo, "main", cli.run)
+    else:
+        text = pull.diff_text(repo, [".env", "app.py"], cli.run)
+    assert "+print('two')" in text and "hunter2" not in text
+
+
 # -- changing it ----------------------------------------------------------------------------------
 
 

@@ -2702,7 +2702,8 @@ explanations are written one at a time. The answer is streamed Markdown, not a J
 nothing for the app to check in it, and the reader sees it grow. A commit's is kept (hash and language never go stale);
 uncommitted changes' is not, and says when they have moved on. Secret files' content is never given, nor binary or
 generated ones'; the diff takes at most about half the context, small files whole, big ones cut, and the answer says
-which. A repeat is cut as in the chat (by sentence and by characters).
+which. A repeat is cut as in the chat (by sentence and by characters). An answer the server broke off is shown as an
+error and not kept.
 
 What real runs changed. A file list with line counts came back as the answer, so the counts are not given and a file with
 a diff is named only over it. A three-line change asked for a list was padded by repeating, so a small change is asked
@@ -2713,7 +2714,8 @@ reply's language. Its Ukrainian stays weak and it still goes round on big commit
 
 The history and its explanations held `.env` and its like back from the model; the code review and the draft of a pull
 request's description did not. One rule now, by the file's name (secretfiles.py), for every diff the model reads; a
-renamed file is judged by its old name too. A review shows such a file as skipped and says why.
+renamed file is judged by its old name too. A review shows such a file as skipped and says why. A diff program or
+text converter of the user's is not used for these diffs: its output names no files, and what names none is dropped.
 
 The price: a source file named like one (`credentials.py`) is not reviewed either. Looking for secrets in the content
 was not taken: it misses what it does not know, and a miss here cannot be undone.

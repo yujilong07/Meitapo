@@ -90,8 +90,9 @@ class FileDiff:
 
 
 def without_secrets(text: str) -> str:
-    """A diff without the files that hold secrets: what is left may be given to the model."""
-    parts = re.split(r"(?m)^(?=diff --git )", text)
+    """A diff without the files that hold secrets: what is left may be given to the model. What does not say
+    which file it is of is not left."""
+    parts = (p for p in re.split(r"(?m)^(?=diff --git )", text) if p.startswith("diff --git "))
     return "".join(part for part in parts if not any(f.secret for f in parse_diff(part)))
 
 

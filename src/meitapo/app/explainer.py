@@ -20,9 +20,9 @@ from meitapo.agent.loops import SENTENCE_END, looping, repeating
 from meitapo.agent.structured import too_long, without_thoughts
 from meitapo.app.events import EventBus
 from meitapo.errors import Refusal
-from meitapo.explain import ASKED, fit, messages
+from meitapo.explain import ASKED, request
 from meitapo.files import write_whole
-from meitapo.history import Detail, is_hash
+from meitapo.history import Detail, HistoryError, is_hash
 from meitapo.paths import data_dir
 
 log = logging.getLogger(__name__)
@@ -86,12 +86,16 @@ class Explainer:
         found = self._known.get((project, what))
         if found is None or found.language != language:
             found = self._kept(project, what, language)
-        if found is None or now is None:
-            return found
-        return found.model_copy(update={"stale": found.digest != _digest(now)})
+        if found is not None and now is not None:
+            found.stale = found.digest != _digest(now)  # on the one being written too: its next event says it
+        return found
 
-    def start(self, project: str, what: str, found: Detail, language: str, again: bool = False) -> Explanation:
-        """Explain `found`, unless it is being explained, or was (and `again` is not asked). On the event loop."""
+    def start(
+        self, project: str, what: str, found: Detail, language: str, again: bool = False,
+        now: Callable[[], Detail] | None = None,
+    ) -> Explanation:  # fmt: skip
+        """Explain `found`, unless it is being explained, or was (and `again` is not asked). On the event loop.
+        `now` reads the changes not committed again, to say when they moved on while it was written."""
         key = (project, what)
         task = self._tasks.get(key)
         if task is not None and not task.done():
@@ -108,7 +112,7 @@ class Explainer:
         )  # fmt: skip
         self._known[key] = made
         self._publish(made)
-        task = asyncio.get_running_loop().create_task(self._run(made, found))
+        task = asyncio.get_running_loop().create_task(self._run(made, found, now))
         task.add_done_callback(lambda _: self._ended(made))
         self._tasks[key] = task
         return made
@@ -124,10 +128,15 @@ class Explainer:
 
     # -- writing ---------------------------------------------------------------------------------
 
-    async def _run(self, made: Explanation, found: Detail) -> None:
+    async def _run(self, made: Explanation, found: Detail, now: Callable[[], Detail] | None) -> None:
         try:
             async with self._turn:
                 await self._write(made, found)
+            if now is not None:
+                try:
+                    made.stale = _digest(await asyncio.to_thread(now)) != made.digest
+                except (HistoryError, OSError):
+                    pass  # they cannot be read: the window says so where it reads them
             made.status = "done"
             self._keep(made, found)
         except asyncio.CancelledError:
@@ -148,16 +157,16 @@ class Explainer:
         base_url = self._base_url()
         if base_url is None:
             raise ExplainError("the model is not ready yet", "model.not_ready")
-        context = self._model()[1]
+        made.model, context = self._model()  # the one that writes it: it may have waited its turn
         room = context // 2 * 3  # half the context for the diff, at about three characters a token
         async with self._client_factory() as client:
             for attempt in range(2):
-                given = fit(found.files, room)
+                asked, given = request(found, made.language, room)
                 made.read = sum(1 for g in given if g.patch and not g.cut)
                 made.partly = [g.file.path for g in given if g.patch and g.cut]
                 made.left_out = [LeftOut(path=g.file.path, why=g.why) for g in given if g.why]
                 payload = {
-                    "messages": messages(found, given, made.language),
+                    "messages": asked,
                     "stream": True,
                     "max_tokens": max(512, min(2048, context // 4)),
                     "cache_prompt": True,
@@ -176,7 +185,7 @@ class Explainer:
             raise ExplainError("the model answered with nothing", "explain.empty")
 
     async def _read(self, response: httpx.Response, made: Explanation) -> None:
-        raw, shown = "", 0.0
+        raw, shown, ended = "", 0.0, False
 
         def looped() -> bool:
             cut = repeating(made.text)
@@ -190,15 +199,21 @@ class Explainer:
                 continue
             data = line[6:].strip()
             if data == "[DONE]":
+                ended = True
                 break
-            for choice in json.loads(data).get("choices") or []:
+            chunk = json.loads(data)
+            if failed := chunk.get("error"):
+                raise ExplainError(f"the model server broke off: {str(failed)[:300]}", "explain.failed")
+            for choice in chunk.get("choices") or []:
                 delta = choice.get("delta") or {}
                 if delta.get("content") or delta.get("reasoning_content"):
                     made.status = "writing"
                 piece = delta.get("content") or ""
                 raw += piece
-                if choice.get("finish_reason") == "length":
-                    made.cut = "length"
+                if reason := choice.get("finish_reason"):
+                    ended = True
+                    if reason == "length":
+                        made.cut = "length"
                 text = without_thoughts(raw)
                 made.text = text.strip()
                 # Each sentence as it ends, as in the chat: a list's point said again is one too short
@@ -211,7 +226,8 @@ class Explainer:
                     return
                 shown = time.monotonic()
                 self._publish(made)
-        looped()
+        if not looped() and not ended:  # half an answer is not the commit's explanation
+            raise ExplainError("the model server broke off in the middle of the answer", "explain.failed")
 
     # -- kept ------------------------------------------------------------------------------------
 

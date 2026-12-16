@@ -14,7 +14,7 @@ from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy
 from meitapo.app.events import EventBus
 from meitapo.review.checks import run_checks
-from meitapo.review.diff import parse_diff
+from meitapo.review.diff import parse_diff, without_secrets
 from meitapo.review.service import ReviewService
 from meitapo.review.source import SourceError, Target, diff_text, repo_root
 
@@ -276,6 +276,11 @@ def test_an_answer_of_the_wrong_shape_never_leaves_a_review_running(repo: Path, 
     assert all(f.state in ("done", "error") for f in review.files)
     # A file that failed says why as a code the interface has words for, the detail kept.
     assert all(f.error_code == "review.bad_answer" and f.error for f in review.files if f.state == "error")
+
+def test_a_diff_it_cannot_tell_the_files_of_is_not_given_at_all():
+    assert without_secrets("API_KEY=hunter2\n") == ""
+    assert without_secrets(DIFF) == DIFF
+
 
 @pytest.mark.parametrize("renamed", [False, True], ids=["changed", "renamed away"])
 def test_a_secret_files_content_never_reaches_the_model(repo: Path, tmp_path: Path, renamed: bool):

@@ -80,8 +80,10 @@ def router(ctx: AppContext) -> APIRouter:
     async def explain(project_id: str, what: str, req: ExplainRequest) -> dict:
         look = history.working if what == WORKING else lambda folder: history.commit(folder, what)
         found = await read(project_id, look)
+        folder = folder_of(project_id)
+        now = (lambda: history.working(folder)) if what == WORKING else None
         try:
-            made = explainer().start(project_id, what, found, req.language, req.again)
+            made = explainer().start(project_id, what, found, req.language, req.again, now)
         except ExplainError as exc:
             raise refuse(409, str(exc), exc.code) from exc
         return made.model_dump(mode="json")

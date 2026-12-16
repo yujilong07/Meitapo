@@ -25,6 +25,7 @@ from webkit_driver import Report, Window, settle, start_core
 
 from meitapo import history
 from meitapo.app.chat import Message
+from meitapo.app.events import EventBus
 from meitapo.app.explainer import Explainer
 
 
@@ -133,7 +134,29 @@ class Model:
         yield b"data: [DONE]\n\n"
 
 
-def explained(report: Report, window: Window, folder: Path, model: Model) -> None:
+def end_lost(report: Report, window: Window, bus: EventBus) -> None:
+    """The event that ends an explanation is dropped, as a full queue drops it."""
+    real = bus._fanout
+
+    def fanout(event: dict) -> None:
+        if event["type"] == "explanation" and event["explanation"]["status"] == "done":
+            bus._sequence += 1
+            return
+        real(event)
+
+    bus._fanout = fanout  # type: ignore[method-assign]
+    try:
+        window.ev(f"{BLOCK}.querySelector('.ask').click()")
+        window.until(f"{BLOCK_TEXT}.includes('regular buyers')")
+        settle(1.0)
+        stuck = window.ev(f"!!{BLOCK}.querySelector('.stop')")
+    finally:
+        bus._fanout = real  # type: ignore[method-assign]
+    bus.publish("mcp", servers=[])  # the next event: the window sees one is missing
+    report.check("an explanation whose end was lost is read again", stuck and window.until(f"!{BLOCK}.querySelector('.stop')"))
+
+
+def explained(report: Report, window: Window, folder: Path, model: Model, bus: EventBus) -> None:
     row(window, "Merge discounts")
     window.until(f"{TITLE} === 'Merge discounts' && !!{BLOCK}?.querySelector('.ask')")
     window.ev(f"{BLOCK}.querySelector('.ask').click()")
@@ -144,8 +167,9 @@ def explained(report: Report, window: Window, folder: Path, model: Model) -> Non
     report.check("as a list, with the model and what it read", window.ev(f"{BLOCK}.querySelectorAll('.words li').length") == 1 and "qwen3-1.7b · 1 file read whole" in window.ev(BLOCK_TEXT), window.ev(BLOCK_TEXT))
     row(window, "Start the shop")
     window.until(f"{TITLE} === 'Start the shop' && {BLOCK_TEXT}.includes('Explain with the model')")
+    end_lost(report, window, bus)
     row(window, "Merge discounts")
-    report.check("and it is there on the way back", window.until(f"{BLOCK_TEXT}.includes('regular buyers')") and len(model.asked) == 1)
+    report.check("and it is there on the way back", window.until(f"{BLOCK_TEXT}.includes('regular buyers')") and len(model.asked) == 2)
 
     (folder / ".env").write_text("API_KEY=hunter2\n")
     window.ev(AGAIN)
@@ -387,7 +411,7 @@ def main(out: Path) -> int:
         window.until("!document.querySelector('.reader')")
         (folder / "big.txt").unlink()
 
-        explained(report, window, folder, model)
+        explained(report, window, folder, model, core.chats.bus)
         large_and_odd_changes(report, window, folder)
 
         window.ev(ESCAPE)

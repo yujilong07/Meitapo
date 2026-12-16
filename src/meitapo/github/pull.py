@@ -37,6 +37,8 @@ BRANCH_PREFIX = "meitapo/"
 BRANCH_LENGTH = 100
 DIFF_LENGTH = 6000  # characters of the diff the model reads to describe the change
 _BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$")
+# No diff program or text converter of the user's: its output would not say which file is which.
+_AS_GIT_WRITES_IT = ("--no-color", "--no-ext-diff", "--no-textconv")
 State = Literal["new", "modified", "deleted"]
 
 
@@ -168,7 +170,7 @@ def diff_text(folder: Path, files: Sequence[str], runner: Runner, limit: int = D
     if not files:
         return ""
     top = top_of(folder, runner)  # the paths are the repository's: git reads them from its top, not from the project's folder
-    done = _git(top, ["diff", "HEAD", "--no-color", "--unified=2", "--", *files], runner)
+    done = _git(top, ["diff", "HEAD", *_AS_GIT_WRITES_IT, "--unified=2", "--", *files], runner)
     text = without_secrets(done.stdout) if done.returncode == 0 else ""
     tracked = _git(top, ["ls-files", "--", *files], runner)
     listed = set(tracked.stdout.splitlines()) if tracked.returncode == 0 else set()
@@ -181,7 +183,7 @@ def diff_text(folder: Path, files: Sequence[str], runner: Runner, limit: int = D
 def branch_diff(folder: Path, base: str, runner: Runner, limit: int = DIFF_LENGTH) -> str:
     """What the commits on this branch add to `origin/<base>` (for a pull request whose commit is made),
     without a secret file's content."""
-    done = _git(folder, ["diff", "--no-color", "--unified=2", f"refs/remotes/origin/{base}...HEAD"], runner)
+    done = _git(folder, ["diff", *_AS_GIT_WRITES_IT, "--unified=2", f"refs/remotes/origin/{base}...HEAD"], runner)
     text = without_secrets(done.stdout) if done.returncode == 0 else ""
     return text if len(text) <= limit else text[:limit] + "\n[...cut]"
 

@@ -176,6 +176,10 @@ async function refresh(): Promise<void> {
   app.settings = state.settings;
   noticeTasks(state.tasks, state.tasks_revision, app.loaded); // back after a lost connection: what happened meanwhile
   app.loaded = true;
+  // An explanation being written may have ended while events were lost: read it again.
+  for (const made of Object.values(app.explanations)) {
+    if (made.status === "waiting" || made.status === "writing") loadExplanation(made.project, made.what).catch(notify);
+  }
   if (app.current) {
     try {
       app.current = await api<Chat>(`/chats/${app.current.id}`);

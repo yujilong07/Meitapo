@@ -12,6 +12,9 @@ from meitapo.review.diff import is_generated
 LEAST = 200  # characters: less of a file's diff than this shows nothing
 MOST_NAMED = 200  # files listed by name
 MESSAGE_LENGTH = 2000  # characters of the commit's message
+MESSAGE_SHARE = 8  # ... and at most this part of the room
+NAMES_SHARE = 4  # the files' names take at most this part of it: the rest of many files are only counted
+NAME_EXTRA = 10  # characters around a name: a dash, a header's marks
 SMALL = 30  # changed lines: one file changed by no more than this is explained in a few sentences
 # Why the model gets nothing of a file's diff, as it is told.
 WHY = {
@@ -93,6 +96,7 @@ class Given:
     patch: str = ""  # what the model gets of its diff
     why: str = ""  # why none of it: a key of WHY
     cut: bool = False  # only its beginning
+    named: bool = True  # False: there was no room even for its name
 
 
 def _kept_back(file: FileChange) -> str:
@@ -109,9 +113,19 @@ def _kept_back(file: FileChange) -> str:
 
 
 def fit(files: Sequence[FileChange], room: int) -> tuple[Given, ...]:
-    """Each file's diff for the model, `room` characters in all: the small ones whole, and what they leave is
-    shared by the bigger ones, each cut at a line's end."""
-    given = {i: Given(file, why=why) for i, file in enumerate(files) if (why := _kept_back(file))}
+    """What the model gets of each file, `room` characters in all, the files' names included: the small diffs
+    whole, and what they leave is shared by the bigger ones, each cut at a line's end."""
+    given: dict[int, Given] = {}
+    names = room // NAMES_SHARE
+    for i, file in enumerate(files):
+        cost = len(_named(file)) + NAME_EXTRA
+        named = i < MOST_NAMED and cost <= names
+        if named:
+            names -= cost
+            room -= cost
+        why = _kept_back(file)
+        if why or not named:
+            given[i] = Given(file, why=why or "room", named=named)
     waiting = sorted((i for i in range(len(files)) if i not in given), key=lambda i: len(files[i].patch))
     for n, i in enumerate(waiting):
         file = files[i]
@@ -127,6 +141,14 @@ def fit(files: Sequence[FileChange], room: int) -> tuple[Given, ...]:
     return tuple(given[i] for i in range(len(files)))
 
 
+def request(detail: Detail, language: str, room: int) -> tuple[list[dict], tuple[Given, ...]]:
+    """The messages, with `room` characters for the commit's message, the files' names and their diffs; and
+    what they hold of each file."""
+    detail = detail.model_copy(update={"message": detail.message[: min(MESSAGE_LENGTH, room // MESSAGE_SHARE)]})
+    given = fit(detail.files, room - len(detail.message))
+    return messages(detail, given, language), given
+
+
 def messages(detail: Detail, given: Sequence[Given], language: str) -> list[dict]:
     """The request: what is asked (system), and the change (user)."""
     asked = ASKED[language]
@@ -137,9 +159,8 @@ def messages(detail: Detail, given: Sequence[Given], language: str) -> list[dict
     else:
         parts = ["These are changes not committed yet: there is no commit message."]
     # A file whose diff is given is named over it, once: from a list of files a small model copies its answer.
-    unshown = [g for g in given if not g.patch]
-    listed = [f"- {_named(g.file)}: {WHY[g.why]}" for g in unshown[:MOST_NAMED]]
-    if more := max(len(unshown) - MOST_NAMED, 0) + detail.more_files:
+    listed = [f"- {_named(g.file)}: {WHY[g.why]}" for g in given if g.named and not g.patch]
+    if more := sum(not g.named for g in given) + detail.more_files:
         listed.append(f"- and {more} more files")
     for g in given:
         if g.patch:
