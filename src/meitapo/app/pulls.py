@@ -14,8 +14,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 import threading
 import time
 import uuid
@@ -27,6 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meitapo.app.events import EventBus
 from meitapo.errors import Refusal
+from meitapo.files import write_whole
 from meitapo.github import cli, merge
 from meitapo.github.merge import Method, State, Waiting
 
@@ -304,16 +303,9 @@ class PullWatcher:
             return []
 
     def _save(self) -> None:
-        """Written whole through a temporary file, so a crash cannot leave half of it."""
+        """Written whole, so a crash cannot leave half of it."""
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".pulls-", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump({"version": 1, "pulls": [w.model_dump(mode="json") for w in self._watches]}, handle, indent=2)
-                os.replace(tmp, self._path)
-            except OSError:
-                Path(tmp).unlink(missing_ok=True)
-                raise
+            data = {"version": 1, "pulls": [w.model_dump(mode="json") for w in self._watches]}
+            write_whole(self._path, json.dumps(data, indent=2))
         except OSError:
             log.exception("the list of watched pull requests could not be saved")

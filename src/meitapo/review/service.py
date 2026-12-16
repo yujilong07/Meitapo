@@ -27,6 +27,7 @@ from meitapo.agent import issue_draft, structured
 from meitapo.agent.changes import ChangeError, ChangeLog, ChangeView, view
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.events import EventBus
+from meitapo.files import write_whole
 from meitapo.paths import data_dir
 from meitapo.review import reviewer
 from meitapo.review.checks import run_checks
@@ -176,10 +177,7 @@ class ReviewService:
     def _save(self, review: Review) -> None:
         if review.id in self._deleted:
             return
-        self.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.root / f"{review.id}.tmp"
-        tmp.write_text(review.model_dump_json())
-        tmp.replace(self.root / f"{review.id}.json")
+        write_whole(self.root / f"{review.id}.json", review.model_dump_json())
         self.bus.publish("review", review=review.model_dump(mode="json"))
 
     def list(self) -> list[dict]:

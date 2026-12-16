@@ -13,14 +13,13 @@ what the user never saw.
 
 from __future__ import annotations
 
-import os
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from meitapo.agent import instructions, skills
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app.projects import ProjectError
+from meitapo.files import write_whole
 
 MEMORY_LIMIT = 64 * 1024  # bytes: what a memory file may hold, when the user reads or saves it
 
@@ -67,20 +66,11 @@ def read_memory(folder: Path, policy: Policy) -> Memory:
 
 
 def write_memory(folder: Path, policy: Policy, text: str) -> Memory:
-    """Replace the memory with `text` (the user's save). The file is written whole, through a
-    temporary file, so a crash cannot leave half of it."""
+    """Replace the memory with `text` (the user's save), written whole."""
     if len(text.encode("utf-8")) > MEMORY_LIMIT:
         raise ProjectError("the memory is too big to save here", "project.memory_too_big", limit=MEMORY_LIMIT)
     path = _target(folder, policy, instructions.MEMORY[0])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".memory-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.replace(tmp, path)
-    except OSError:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    write_whole(path, text)
     return Memory(policy.show(path), text, True)
 
 

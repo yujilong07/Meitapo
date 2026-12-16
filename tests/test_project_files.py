@@ -4,6 +4,8 @@ file manager: only inside the project, never through a link to secrets or outsid
 from __future__ import annotations
 
 import shutil
+import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -56,6 +58,22 @@ def test_the_memory_is_read_and_saved_whole_inside_the_project(tmp_path: Path, h
     assert (home / "shop" / ".meitapo" / "memory.md").read_text() == "Run the tests with pytest\n"
     assert chats.project_memory(pid).text == "Run the tests with pytest\n"
     assert [p.name for p in (home / "shop" / ".meitapo").iterdir()] == ["memory.md"]  # no temporary file left
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no permission bits")
+def test_saving_the_memory_keeps_its_permissions_and_a_new_one_gets_the_usual_ones(tmp_path: Path, home: Path):
+    """The memory is a file of the project, shared like the others: saved through a temporary file it became
+    readable by its owner only."""
+    chats = service(tmp_path, home)
+    pid = project_of(chats, home)
+    memory = home / "shop" / ".meitapo" / "memory.md"
+    usual = home / "shop" / "usual.txt"
+    usual.write_text("x")  # what a new file gets here (the user's umask)
+    chats.save_project_memory(pid, "one\n")
+    assert stat.S_IMODE(memory.stat().st_mode) == stat.S_IMODE(usual.stat().st_mode)
+    memory.chmod(0o664)
+    chats.save_project_memory(pid, "two\n")
+    assert stat.S_IMODE(memory.stat().st_mode) == 0o664
 
 
 def test_a_memory_bigger_than_the_limit_is_refused_not_cut(tmp_path: Path, home: Path):

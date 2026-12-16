@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
+import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -315,6 +317,22 @@ def test_a_change_keeps_the_files_line_endings(home: Path, tmp_path: Path):
     unix.write_bytes(b"a\nb\n")
     log.apply(log.propose("c", unix, "~/project/unix.txt", "a\nB\n").id)
     assert unix.read_bytes() == b"a\nB\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no permission bits")
+@pytest.mark.parametrize("mode", [0o755, 0o600, 0o640])
+def test_a_change_and_its_undo_keep_the_files_permissions(home: Path, tmp_path: Path, mode: int):
+    """A script stays a script, and a file only its owner reads is not opened to everyone: the file is
+    replaced by a new one, which got the default permissions."""
+    log = ChangeLog(tmp_path / "changes")
+    target = home / "project" / "run.sh"
+    target.write_text("echo one\n")
+    target.chmod(mode)
+    change = log.apply(log.propose("c", target, "~/project/run.sh", "echo two\n").id)
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+    log.undo(change.id)
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+    assert [p.name for p in target.parent.glob("*.tmp")] == []
 
 
 def test_an_edit_across_lines_of_a_windows_file(home: Path, tmp_path: Path):

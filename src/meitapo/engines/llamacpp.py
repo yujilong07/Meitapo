@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meitapo.download import ProgressFn, RemoteFile, download_file
 from meitapo.engines.devices import EngineDevice, list_devices, missing_libraries, no_gpu_note
+from meitapo.files import write_whole
 from meitapo.hardware.types import Backend, HardwareProfile, Note
 from meitapo.paths import data_dir
 
@@ -319,9 +320,9 @@ def install(
         shutil.rmtree(target, ignore_errors=True)
         staging.rename(target)
         fresh = EngineInstall(tag=build.tag, variant=variant, root=target, server=target / server_name)
-        (target / "manifest.json").write_text(fresh.model_dump_json(indent=2))
+        write_whole(target / "manifest.json", fresh.model_dump_json(indent=2))
     installed = _with_devices(EngineInstall.model_validate_json((target / "manifest.json").read_text()))
-    (target / "manifest.json").write_text(installed.model_dump_json(indent=2))
+    write_whole(target / "manifest.json", installed.model_dump_json(indent=2))
     if make_current:
         set_current(installed, root)
     return installed
@@ -329,7 +330,7 @@ def install(
 
 def set_current(engine: EngineInstall, root: Path | None = None) -> None:
     """Make this installed build the one that runs."""
-    ((root or engines_dir()) / "current.json").write_text(engine.model_dump_json(indent=2))
+    write_whole((root or engines_dir()) / "current.json", engine.model_dump_json(indent=2))
 
 
 def remove(engine: EngineInstall, root: Path | None = None) -> None:
@@ -380,7 +381,7 @@ def install_best(
             continue
         if engine.sees_its_gpu or variant is chain[-1]:
             final = engine.model_copy(update={"notes": tuple(notes)})
-            ((root or engines_dir()) / "current.json").write_text(final.model_dump_json(indent=2))
+            write_whole((root or engines_dir()) / "current.json", final.model_dump_json(indent=2))
             return final
         assert engine.backend is not None
         notes.append(no_gpu_note(variant, engine.backend, missing_libraries(engine.root, engine.backend)))
@@ -402,7 +403,7 @@ def installed_engine(root: Path | None = None) -> EngineInstall | None:
             if engine.devices is None:  # installed before Meitapo asked builds
                 engine = _with_devices(engine)
                 if engine.devices is not None:
-                    current.write_text(engine.model_dump_json(indent=2))
+                    write_whole(current, engine.model_dump_json(indent=2))
             return engine
     on_path = shutil.which("llama-server")
     if on_path:

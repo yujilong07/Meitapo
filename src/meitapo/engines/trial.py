@@ -19,6 +19,7 @@ from meitapo.calibration import Calibration
 from meitapo.engines.bench import Speeds
 from meitapo.engines.llamacpp import EngineInstall, Variant, cuda_runtimes, engines_dir
 from meitapo.engines.tuning import step_seconds
+from meitapo.files import write_whole
 from meitapo.hardware.types import Backend, HardwareProfile
 
 
@@ -97,5 +98,4 @@ class TrialStore:
             return None
 
     def save(self, trial: BuildTrial) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(trial.model_dump_json(indent=2))
+        write_whole(self.path, trial.model_dump_json(indent=2))

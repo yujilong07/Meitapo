@@ -47,6 +47,7 @@ from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, serving, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, guard, mcp, permissions, sandbox
 from meitapo.agent import issue_draft, launch
+from meitapo.files import write_whole
 from meitapo.github import pull as pull_git
 from meitapo.agent import split as feature_split
 from meitapo.agent import hooks as userhooks
@@ -948,10 +949,7 @@ class ChatService:
     def _save(self, chat: Chat) -> None:
         if chat.id in self._deleted:
             return
-        self.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.root / f"{chat.id}.tmp"
-        tmp.write_text(chat.model_dump_json())
-        tmp.replace(self.root / f"{chat.id}.json")
+        write_whole(self.root / f"{chat.id}.json", chat.model_dump_json())
 
     # -- queries --------------------------------------------------------------
 

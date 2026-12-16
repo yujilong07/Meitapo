@@ -21,6 +21,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from meitapo.errors import Refusal
+from meitapo.files import write_whole
 
 NAME_LENGTH = 80
 TITLE_LENGTH = 120
@@ -76,10 +77,7 @@ class ProjectStore:
             pass  # none yet, or a damaged file: it must not stop the app
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(ProjectList(projects=self.projects).model_dump_json())
-        tmp.replace(self.path)
+        write_whole(self.path, ProjectList(projects=self.projects).model_dump_json())
 
     def get(self, project_id: str) -> Project:
         project = next((p for p in self.projects if p.id == project_id), None)

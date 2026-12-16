@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +13,7 @@ from meitapo.agent.hooks import Hook
 from meitapo.agent.mcp import McpServer
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Workspace
+from meitapo.files import write_whole
 from meitapo.paths import data_dir
 from meitapo.planner import SHARES, SpeedPreference
 
@@ -222,16 +222,8 @@ _LOCK = threading.RLock()
 
 def save_settings(settings: Settings, path: Path | None = None) -> None:
     path = path or settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
     with _LOCK:
-        # Created readable by the user only: it may hold an API key (a chmod after the
-        # write left it readable by others for a moment).
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(settings.model_dump_json(indent=2))
-        os.chmod(tmp, 0o600)  # a tmp file left by an older version keeps its mode on open
-        tmp.replace(path)
+        write_whole(path, settings.model_dump_json(indent=2), private=True)  # it may hold an API key
 
 
 def update_settings(change: Callable[[Settings], Settings], path: Path | None = None) -> Settings:

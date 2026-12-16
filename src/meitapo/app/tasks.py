@@ -27,6 +27,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from meitapo.app.titles import title_of
+from meitapo.files import write_whole
 
 Stage = Literal["queued", "running", "checking", "reviewing", "waiting", "done", "stopped"]
 Outcome = Literal["", "answered", "asked", "reported", "rejected", "stopped", "error", "interrupted"]
@@ -133,10 +134,7 @@ class TaskStore:
         if len(finished) > MAX_KEPT:
             drop = {t.id for t in finished[: len(finished) - MAX_KEPT]}
             self.tasks = [t for t in self.tasks if t.id not in drop]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(TaskList(tasks=self.tasks).model_dump_json())
-        tmp.replace(self.path)
+        write_whole(self.path, TaskList(tasks=self.tasks).model_dump_json())
 
     def add(
         self, chat_id: str, request: str, thinking: bool, check: str = "", ran: bool = False, faults: Sequence[str] = ()

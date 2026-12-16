@@ -17,6 +17,7 @@ from typing import Literal, TypeVar
 from pydantic import BaseModel, Field
 
 from meitapo.errors import Refusal
+from meitapo.files import write_whole
 from meitapo.paths import data_dir
 
 Status = Literal["pending", "applied", "rejected", "undone"]
@@ -74,10 +75,7 @@ def _write(path: Path, text: str) -> None:
     file has: a Windows file stays CRLF and a Unix file LF on every system. Otherwise one
     edit turned every line of a CRLF file into a change, and on Windows every line of an
     LF one. A new file gets "\n"."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.meitapo-tmp")
-    tmp.write_text(text, encoding="utf-8", newline=_newline(path))
-    tmp.replace(path)
+    write_whole(path, text, newline=_newline(path))
 
 
 def _newline(path: Path) -> str:
@@ -113,8 +111,7 @@ class ChangeLog:
         return self.root / f"{change_id}.json"
 
     def save(self, change: Change) -> Change:
-        self.root.mkdir(parents=True, exist_ok=True)
-        self._file(change.id).write_text(change.model_dump_json())
+        write_whole(self._file(change.id), change.model_dump_json())  # undo needs it whole
         return change
 
     def get(self, change_id: str) -> Change:

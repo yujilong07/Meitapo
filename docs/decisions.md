@@ -2598,3 +2598,15 @@ A generic tool that starts a server and leaves it running was not added here: it
 which is the next step of the roadmap (the server panel).
 
 Each is pinned by a scripted test; how often a real model now gets the owner's project fixed is not measured.
+
+## 107. Every file is written whole by one function, which keeps its permissions (2026-12-16)
+
+Replacing a file through a temporary one was written out in ten places, each a little differently, and the one that writes
+the user's files made a new file with the default permissions: an edit took the executable bit off a script (0755 became
+0644) and opened a private file to everyone (0600 became 0644). Saving a project's memory did the opposite and left it
+readable by its owner only.
+
+`meitapo/files.py` `write_whole` is now the only way: a temporary file with a name of its own beside the target, the target's
+permissions put on it, then one rename. Writing into the file itself would keep permissions, owner and links too, but a
+crash or a full disk would leave half of the user's source; copying the permissions after writing would leave a private
+file readable for a moment. Owner and extended attributes of the replaced file are not carried over.

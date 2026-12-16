@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from meitapo.catalog import Catalog
 from meitapo.catalog.spec import ModelSpec, Role, family_of
 from meitapo.download import DownloadError, ProgressFn, RemoteFile, download_file
+from meitapo.files import write_whole
 from meitapo.models.derive import (
     SPLIT_RE,
     merge_parts,
@@ -122,10 +123,7 @@ class ModelStore:
         return None
 
     def _save(self, models: builtins.list[InstalledModel]) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.registry_path.with_suffix(".tmp")
-        tmp.write_text(_Registry(models=models).model_dump_json(indent=2))
-        tmp.replace(self.registry_path)
+        write_whole(self.registry_path, _Registry(models=models).model_dump_json(indent=2))
 
     def _add(self, installed: InstalledModel) -> InstalledModel:
         with _REGISTRY:

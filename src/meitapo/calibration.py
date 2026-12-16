@@ -32,6 +32,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meitapo.files import write_whole
 from meitapo.hardware.types import GiB, HardwareProfile
 from meitapo.paths import data_dir
 
@@ -288,8 +289,5 @@ class CalibrationStore:
         data = self._read()
         updated = change(data.machines.get(key, Calibration(fingerprint=key)).refit())
         data.machines[key] = updated
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(data.model_dump_json(indent=2))
-        tmp.replace(self.path)
+        write_whole(self.path, data.model_dump_json(indent=2))
         return updated
