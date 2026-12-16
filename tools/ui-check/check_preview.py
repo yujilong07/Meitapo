@@ -7,7 +7,8 @@ what will happen; "Start" serves it and opens a window; the page in that window 
 origin, no token: its reads are blocked and its blind POST is refused); stopping closes the window and the
 server; a start command is typed, run in the sandbox when there is one, found by its port, and its output
 shown; closing the window by hand ends the preview; a command that fails says why and shows its output; a
-project with a Procfile offers its command.
+project with a Procfile or a Dockerfile offers its command; one that declares none has the model (a stub)
+read it, without overwriting what the user typed; a command that served is offered again (decision 103).
 
 Usage (from the repository root, after `npm --prefix frontend run build`):
     .venv/bin/python tools/ui-check/check_preview.py [OUT_DIR]
@@ -24,8 +25,10 @@ import shlex
 import socket
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from webkit_driver import Report, Window, settle, start_core
@@ -72,6 +75,34 @@ async function probe() {
 }
 probe();
 </script></body></html>"""
+
+
+TOOL_SERVER = """
+import http.server, os
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+"""
+
+
+class StubModel(BaseHTTPRequestHandler):
+    """A model server that says how a project starts, by the files it is shown; slow enough to be watched."""
+
+    def do_POST(self) -> None:
+        told = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))["messages"][-1]["content"]
+        time.sleep(1.5)
+        command = f"{PYTHON} serve.py" if "serve.py" in told else "rm -rf out && make site" if "clean.sh" in told else ""
+        body = json.dumps({"choices": [{"message": {"content": json.dumps({"command": command})}, "finish_reason": "stop"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        return
 
 
 class Windows:
@@ -122,10 +153,93 @@ def open_sheet(window: Window, core, chat_id: str) -> None:
     window.until("!!document.querySelector('.sheet')")
 
 
+def determined(window: Window, core, report: Report, shots: Path) -> None:
+    """The command the user does not have to type: declared in a Dockerfile, read by the model, remembered."""
+
+    def project(name: str, files: dict[str, str]) -> str:
+        folder = core.home / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for path, content in files.items():
+            (folder / path).write_text(content)
+        made = core.chats.new_project(str(folder), name)
+        feature = core.chats.new_feature(made.id, name, name)
+        core.chats.tasks.add(feature.chat_id, "Serve it", False)
+        return feature.chat_id
+
+    def field() -> str:
+        return window.ev("document.querySelector('#preview-command').value")
+
+    def open_form(chat_id: str) -> None:
+        open_sheet(window, core, chat_id)
+        window.until("!!document.querySelector('#preview-command')")
+
+    def close() -> None:
+        window.ev("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        window.until("!document.querySelector('.sheet')")
+
+    docker = project("docker", {"Dockerfile": 'FROM python\nEXPOSE 8000\nCMD ["python3", "a.py", "--host", "0.0.0.0", "--port", "8000"]\n'})
+    open_form(docker)
+    report.check("a Dockerfile's command is offered, for this computer and a free port", field() == "python3 a.py --host 127.0.0.1 --port {port}", field())
+    report.check("the sheet says it was taken from the Dockerfile", "taken from Dockerfile" in text(window, ".sheet"), text(window, ".sheet"))
+    report.check("the field's placeholder is not somebody's command", "npm" not in window.ev("document.querySelector('#preview-command').placeholder"), "")
+    close()
+
+    tool = project("tool", {"serve.py": TOOL_SERVER})
+    open_form(tool)
+    window.until("document.querySelector('.sheet')?.textContent.includes('The model is reading')", 5)
+    report.check("with nothing declared the model is asked by itself, and the sheet says so", field() == "", field())
+    window.snap(shots / "preview-guessing.png")
+    window.until("document.querySelector('#preview-command').value !== ''", 15)
+    report.check("its command is put in the field", field() == f"{PYTHON} serve.py", field())
+    report.check("and said to be the model's, to be checked", "The model read this command" in text(window, ".sheet"), text(window, ".sheet"))
+    report.check("nothing was started by that", core.previews.of_project(core.chats.get(tool).project) is None, "")
+    window.snap(shots / "preview-guessed.png")
+    window.click_text(".sheet .footer .btn", "Start")
+    window.until("document.querySelector('.sheet .status')?.dataset.state === 'running'", 40)
+    report.check("it starts the server", "Running" in text(window, ".sheet .status"), text(window, ".sheet"))
+    window.click_text(".sheet .footer .btn", "Stop")
+    window.until("document.querySelector('.sheet .status')?.dataset.state === 'stopped'", 10)
+    close()
+    open_sheet(window, core, tool)
+    window.until("!!document.querySelector('.sheet .status')")  # the preview that is over is shown first
+    window.click_text(".sheet .footer .btn", "Start again")
+    window.until("!!document.querySelector('#preview-command')")
+    report.check("next time the command that served is offered at once", field() == f"{PYTHON} serve.py", field())
+    report.check("and said to have started it before", "has been started with this command before" in text(window, ".sheet"), text(window, ".sheet"))
+    window.set_field("#preview-command", "something else")
+    report.check("a changed command is no longer said to be that one", "with this command before" not in text(window, ".sheet"), text(window, ".sheet"))
+    close()
+
+    typed = project("typed", {"notes.txt": "x", "clean.sh": "x"})
+    open_form(typed)
+    window.until("document.querySelector('.sheet')?.textContent.includes('The model is reading')", 5)
+    window.set_field("#preview-command", "python3 mine.py")
+    window.until("!document.querySelector('.sheet')?.textContent.includes('The model is reading')", 15)
+    report.check("what the user typed meanwhile stays", field() == "python3 mine.py", field())
+    window.set_field("#preview-command", "")
+    window.click_text(".sheet .btn", "Ask the model")
+    window.until("document.querySelector('#preview-command').value !== ''", 15)
+    report.check("asked again, a command that deletes says so", "Note that this command: deletes or overwrites files." in text(window, ".sheet"), text(window, ".sheet"))
+    window.snap(shots / "preview-guess-risk.png")
+    close()
+
+    nothing = project("nothing", {"notes.txt": "x"})
+    open_form(nothing)
+    window.until("document.querySelector('.sheet')?.textContent.includes('found no way to start')", 15)
+    report.check("when the model finds no way, the sheet says to write one", field() == "", field())
+    report.check("and nothing can be started", window.ev("document.querySelector('.sheet .footer .btn.primary').disabled") is True, "")
+    close()
+
+
 def main(out: Path) -> int:
     report = Report()
     windows = Windows()
-    core = start_core(out, previews=lambda bus: PreviewService(bus=bus, windows=windows, wait=25.0))
+    stub = ThreadingHTTPServer(("127.0.0.1", 0), StubModel)
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    core = start_core(
+        out, model_url=f"http://127.0.0.1:{stub.server_address[1]}",
+        previews=lambda bus: PreviewService(bus=bus, windows=windows, wait=25.0),
+    )  # fmt: skip
     assert core.previews is not None
     previews = core.previews
     os.environ["HOME_OF_THE_CHECK"] = str(core.home)
@@ -254,6 +368,8 @@ def main(out: Path) -> int:
         window.ev("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
         window.until("!document.querySelector('.sheet')")
 
+        determined(window, core, report, shots)
+
         problems = window.problems()
         report.check("no content-policy or script errors in the app's window", problems == [], str(problems))
     finally:
@@ -261,6 +377,7 @@ def main(out: Path) -> int:
         preview_window.close()
         previews.close()
         core.stop()
+        stub.shutdown()
         settle(0.2)
     print(f"files and screenshots: {out}", flush=True)
     return report.finish()

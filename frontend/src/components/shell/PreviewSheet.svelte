@@ -1,13 +1,23 @@
-<!-- The preview of what the model built in a project, in a sheet (decision 101). It offers what the project says
-     it starts with (a start command from its Procfile or package.json) or its static site (an index.html), and
-     the user can write the command. The press of "Start" is the approval: a static site is served by Meitapo
+<!-- The preview of what the model built in a project, in a sheet (decision 101). The user does not have to type
+     the command: the sheet offers the one that served the project before, or the one its files declare, or its
+     static site (an index.html); when there is none, the model reads the project and offers one (decision 103).
+     The user can change it. The press of "Start" is the approval: a static site is served by Meitapo
      itself and nothing of the project runs; a command runs in the project's folder, in the sandbox when there is
      one. The page opens in a window of its own, apart from the app; closing that window stops the preview.
      After the start the sheet shows the state, the address and the output, and can stop it. -->
 <script lang="ts">
   import { ApiError } from "../../lib/api";
   import { noteText, refusalText, t, tf, tx } from "../../lib/i18n";
-  import { app, notify, openPreview, previewLog, previewOffer, startPreview, stopPreview } from "../../lib/store.svelte";
+  import {
+    app,
+    guessPreviewCommand,
+    notify,
+    openPreview,
+    previewLog,
+    previewOffer,
+    startPreview,
+    stopPreview,
+  } from "../../lib/store.svelte";
   import type { PreviewOffer } from "../../lib/types";
   import Segmented from "../ui/Segmented.svelte";
   import Sheet from "../ui/Sheet.svelte";
@@ -23,6 +33,9 @@
   let busy = $state(false);
   let again = $state(false); // the form is shown again after a preview that is over
   let log = $state("");
+  let guessing = $state(false); // the model is reading the project's files
+  let guessed = $state<{ command: string; risks: string[] } | null>(null); // what it answered
+  let guessError = $state("");
 
   const current = $derived(app.previews.find((p) => p.project_id === project) ?? null);
   const live = $derived(current !== null && (current.state === "starting" || current.state === "running"));
@@ -47,6 +60,7 @@
         const says = found.suggestion;
         kind = says.kind === "static" ? "static" : "command";
         command = says.kind === "command" ? says.command : "";
+        if (says.kind === "none" && !current) void guess(); // nothing declares a command: the model looks
       })
       .catch(failed);
   });
@@ -73,6 +87,39 @@
       alive = false;
       clearInterval(timer);
     };
+  });
+
+  // What the model reads out of the files takes its place only in an empty field: what the user typed stays.
+  async function guess() {
+    if (guessing) return;
+    const id = project;
+    guessing = true;
+    guessError = "";
+    guessed = null;
+    const before = command;
+    try {
+      const found = await guessPreviewCommand(id);
+      if (id !== project) return;
+      guessed = found;
+      if (found.command && command === before) command = found.command;
+    } catch (e) {
+      if (e instanceof ApiError) guessError = refusalText(e.code, e.params, e.message);
+      else notify(e);
+    } finally {
+      guessing = false;
+    }
+  }
+
+  // Where the command in the field came from, while it is as offered.
+  const origin = $derived.by(() => {
+    const says = offer?.suggestion;
+    if (says?.kind === "command" && command === says.command)
+      return {
+        words: says.source === "worked" ? t("preview.command.worked") : tf("preview.command.source", { source: says.source }),
+        risks: says.risks,
+      };
+    if (guessed?.command && command === guessed.command) return { words: t("preview.command.model"), risks: guessed.risks };
+    return null;
   });
 
   async function start() {
@@ -145,21 +192,33 @@
     {#if kind === "static"}
       <p class="hint">{tf("preview.static.note", { folder: offer.folder })}</p>
     {:else}
-      {#if offer.suggestion.kind === "none"}<p class="hint">{t("preview.none")}</p>{/if}
-      <label class="lbl" for="preview-command">{t("preview.command.label")}</label>
+      <div class="row">
+        <label class="lbl" for="preview-command">{t("preview.command.label")}</label>
+        <button class="btn small" disabled={guessing} onclick={guess}>{t("preview.guess")}</button>
+      </div>
       <input
         id="preview-command"
         class="inp mono"
         bind:value={command}
         autocomplete="off"
         spellcheck="false"
-        placeholder="npm run dev"
+        placeholder={t("preview.command.placeholder")}
         onkeydown={keydown}
       />
-      <p class="hint">{t("preview.command.hint")}</p>
-      {#if offer.suggestion.kind === "command" && command === offer.suggestion.command}
-        <p class="hint">{tf("preview.command.source", { source: offer.suggestion.source })}</p>
+      {#if guessing}
+        <p class="hint guessing" role="status">{t("preview.guessing")}</p>
+      {:else if guessError}
+        <p class="hint warn">{guessError}</p>
+      {:else if guessed && !guessed.command}
+        <p class="hint warn">{t("preview.guess.none")}</p>
       {/if}
+      {#if origin}
+        <p class="hint origin">{origin.words}</p>
+        {#if origin.risks.length}
+          <p class="hint warn">{tf("preview.command.risks", { risks: origin.risks.map((risk) => tx(`guard.${risk}`)).join(", ") })}</p>
+        {/if}
+      {/if}
+      <p class="hint">{t("preview.command.hint")}</p>
       <p class="hint" class:warn={offer.sandbox !== "on"}>{sandboxWords}</p>
     {/if}
     <p class="plan">
@@ -194,6 +253,24 @@
     color: var(--secondary);
     font-size: 12.5px;
     font-family: var(--mono);
+  }
+
+  .row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .guessing {
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes pulse {
+    50% {
+      opacity: 0.45;
+    }
   }
 
   .folder {

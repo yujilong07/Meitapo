@@ -42,6 +42,7 @@ from meitapo.app.chat import ChatError, ChatService
 from meitapo.app.events import EventBus
 from meitapo.app.github import GithubService
 from meitapo.app.jira import JiraService
+from meitapo.agent.guard import assess as command_risks
 from meitapo.app.preview import Kind as PreviewKind
 from meitapo.app.preview import PreviewService, has_page, suggest as suggest_preview
 from meitapo.app.pulls import PullWatcher
@@ -1032,7 +1033,7 @@ def create_app(ctx: AppContext) -> FastAPI:
             target = await asyncio.to_thread(ctx.chats.preview_target, project_id)
         except ProjectError as exc:
             raise _project_refusal(exc) from exc
-        offered = await asyncio.to_thread(suggest_preview, target.folder)
+        offered = await asyncio.to_thread(suggest_preview, target.folder, target.worked)
         current = previews.of_project(project_id)
         return {
             "folder": target.shown,
@@ -1058,6 +1059,18 @@ def create_app(ctx: AppContext) -> FastAPI:
             ),
         )  # fmt: skip
         return started.model_dump(mode="json")
+
+    @app.post("/api/projects/{project_id}/preview/guess")
+    async def guess_preview_command(project_id: str) -> dict:
+        """The command the model reads out of the project's files, for the sheet to offer: nothing runs."""
+        _previews()
+        try:
+            command = await ctx.chats.guess_start(project_id)
+        except ProjectError as exc:
+            raise _project_refusal(exc) from exc
+        except ChatError as exc:
+            raise _refuse(409, str(exc), exc.code, **exc.params) from exc
+        return {"command": command, "risks": list(command_risks(command))}
 
     @app.get("/api/previews")
     def list_previews() -> dict:

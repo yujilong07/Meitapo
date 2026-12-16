@@ -16,12 +16,15 @@ The page is untrusted code: its address is its own port on 127.0.0.1, so it is a
 from the app's own origin. The window is the preview: closing it stops the preview. One preview at a time per
 project, a few in all.
 
+The user does not have to type the command: it is the one that served the project before (a task's passing
+trial run or a preview), one the project declares, or one the model reads out of its files (agent/launch.py,
+decision 103).
+
 Errors the user sees are Refusals with codes the interface translates.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import mimetypes
 import os
@@ -36,7 +39,8 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict
 
-from meitapo.agent import sandbox, serving, toolchains
+from meitapo.agent import guard, launch, sandbox, serving, toolchains
+from meitapo.agent.launch import COMMAND_LENGTH
 from meitapo.app.events import EventBus
 from meitapo.errors import Refusal
 from meitapo.github.pull import is_secret
@@ -50,20 +54,21 @@ Reason = Literal["", "exited", "no_port", "spawn_failed"]
 START_WAIT = 60.0  # seconds a server gets to open its port: a slow laptop imports a framework slowly
 MAX_PREVIEWS = 4
 LOG_TAIL = 4000  # characters of a preview's output the sheet shows
-COMMAND_LENGTH = 1000
 INDEX_NAMES = ("index.html", "index.htm")
 _LISTING_LIMIT = 2000  # names looked at when a folder's toolchain is guessed
 
 
 class Suggestion(BaseModel):
-    """What the sheet offers to start: a start command the project declares, else its static site, else nothing."""
+    """What the sheet offers to start: the command that served the project before, else one the project declares
+    (agent/launch.py), else its static site, else nothing (the sheet then asks the model)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["static", "command", "none"]
     command: str = ""  # for `command`
     entry: str = ""  # for `static`: the page that opens
-    source: str = ""  # where the command was read from: Procfile, package.json
+    source: str = ""  # where the command is from: "worked", or the file that declares it
+    risks: tuple[str, ...] = ()  # what the command does that the user should know of (agent/guard.py)
 
 
 class PreviewView(BaseModel):
@@ -98,22 +103,12 @@ class Windows(Protocol):
 # -- what to offer -----------------------------------------------------------------------------
 
 
-def suggest(folder: Path) -> Suggestion:
-    """The preview a project offers, read from what it declares (no framework is known here): a `Procfile`'s
-    web process, or `package.json`'s `start` or `dev` script; else a static site (an `index.html`)."""
-    procfile = _read(folder / "Procfile")
-    for line in procfile.splitlines():
-        name, _, command = line.partition(":")
-        if name.strip() == "web" and command.strip():
-            return Suggestion(kind="command", command=command.strip(), source="Procfile")  # start refuses one too long
-    try:
-        scripts = json.loads(_read(folder / "package.json") or "{}").get("scripts")
-    except (ValueError, AttributeError):
-        scripts = None
-    if isinstance(scripts, dict):
-        for script, command in (("start", "npm start"), ("dev", "npm run dev")):
-            if isinstance(scripts.get(script), str) and scripts[script].strip():
-                return Suggestion(kind="command", command=command, source="package.json")
+def suggest(folder: Path, worked: str = "") -> Suggestion:
+    """The preview offered for a project: `worked` (the command that served it before), else the start command
+    it declares, else its static site (an `index.html`)."""
+    found = launch.Found(worked, "worked") if worked else launch.declared(folder)
+    if found is not None:
+        return Suggestion(kind="command", command=found.command, source=found.source, risks=guard.assess(found.command))
     for name in INDEX_NAMES:
         if (folder / name).is_file():
             return Suggestion(kind="static", entry=name)
@@ -123,14 +118,6 @@ def suggest(folder: Path) -> Suggestion:
 def has_page(folder: Path) -> bool:
     """The folder has a page a static preview can show."""
     return any((folder / name).is_file() for name in INDEX_NAMES)
-
-
-def _read(path: Path, limit: int = 200_000) -> str:
-    try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            return handle.read(limit)
-    except OSError:
-        return ""
 
 
 def _tool_bin(folder: Path) -> Path | None:

@@ -54,6 +54,7 @@ class Project(BaseModel):
     path: str  # the folder, absolute
     features: list[Feature] = []
     created: float = Field(default_factory=_now)
+    start: str = ""  # the command that served the project (a task's passing trial run or a preview)
 
     def feature(self, feature_id: str) -> Feature | None:
         return next((f for f in self.features if f.id == feature_id), None)
@@ -108,6 +109,13 @@ class ProjectStore:
         project.name = _line(name, NAME_LENGTH) or project.name
         self.save()
         return project
+
+    def set_start(self, project_id: str, command: str) -> None:
+        """Remembers the command that served the project: the preview offers it again (decision 103)."""
+        project = next((p for p in self.projects if p.id == project_id), None)
+        if project is not None and project.start != command:
+            project.start = command
+            self.save()
 
     def remove(self, project_id: str) -> Project:
         project = self.get(project_id)

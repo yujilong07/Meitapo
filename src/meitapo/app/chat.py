@@ -28,6 +28,7 @@ import itertools
 import json
 import logging
 import re
+import shlex
 import threading
 import time
 import uuid
@@ -45,7 +46,7 @@ from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, guard, mcp, permissions, sandbox
-from meitapo.agent import issue_draft
+from meitapo.agent import issue_draft, launch
 from meitapo.github import pull as pull_git
 from meitapo.agent import split as feature_split
 from meitapo.agent import hooks as userhooks
@@ -720,6 +721,7 @@ class PreviewTarget:
     shown: str  # how the user knows the folder (~/shop)
     confinement: sandbox.Confinement | None
     sandbox_code: str  # why there is no sandbox, when there is none
+    worked: str = ""  # the start command that served the project before
 
 
 @dataclass
@@ -837,6 +839,8 @@ class ChatService:
         if resume_interrupted:
             self._restore()
         self.tasks.interrupted = []
+        self._previewed: set[tuple[str, str]] = set()  # preview states already taken into account
+        bus.listen("previews", self._on_previews)
         bus.listen("runtime", self._on_runtime)
         bus.listen("model_restart", lambda event: self.model_restarting())
         bus.listen("model_restarted", lambda event: self.model_restarted())
@@ -1319,7 +1323,36 @@ class ChatService:
             shown=policy.show(root),
             confinement=sandbox.confine(found, policy, root),
             sandbox_code="" if found.note is None else found.note.code,
+            worked=project.start,
         )
+
+    async def guess_start(self, project_id: str) -> str:
+        """The start command the model reads out of the project's files (agent/launch.py), or "" when it
+        finds none. Only for a project that declares none; nothing is run here."""
+        folder = self.project_folder(project_id)
+        base_url = self._base_url()
+        if base_url is None:
+            raise ChatError("the model is not ready yet", "model.not_ready")
+        limit = max(3000, min(12_000, supervisor.budget(self._context()) // 2))
+        told = await asyncio.to_thread(launch.facts, folder, limit)
+        async with self._client_factory() as client:
+            try:
+                return await launch.guess(client, base_url, told)
+            except (structured.StructuredError, httpx.HTTPError) as exc:
+                raise ChatError(f"the model could not say how the project starts: {exc}", "preview.guess_failed", detail=exc) from exc
+
+    def _on_previews(self, event: dict) -> None:
+        """A command that served in a preview is remembered for its project; a remembered one that
+        fails is forgotten. Each state of a preview counts once: the list keeps old previews."""
+        for view in reversed(event.get("previews", [])):  # oldest first: the newest has the last word
+            key = (view["id"], view["state"])
+            if view["kind"] != "command" or view["state"] not in ("running", "failed") or key in self._previewed:
+                continue
+            self._previewed.add(key)
+            if view["state"] == "running":
+                self.projects.set_start(view["project_id"], view["command"])
+            elif any(p.id == view["project_id"] and p.start == view["command"] for p in self.projects.projects):
+                self.projects.set_start(view["project_id"], "")
 
     def new_feature(self, project_id: str, title: str, details: str = "") -> _projects.Feature:
         """A feature and its chat, named after it. Nothing runs until it is started."""
@@ -2994,6 +3027,8 @@ class ChatService:
                     self._add_note(chat, answer, Message(role="note", kind="unchecked", content=TRIAL_SKIPPED))
                     return CheckResult(answer)
                 if outcome.ok:
+                    if outcome.url:
+                        self._remember_start(chat, root, chain, start)
                     self._run_hint(chat, answer, folder, root, chain, start, outcome)
                     return CheckResult(answer)
             if failed is None and outcome is None:
@@ -3145,6 +3180,24 @@ class ChatService:
         call.command = call.command.model_copy(update=update)
         self._finish(chat, answer, call, "done" if outcome.ok else "error", report)
         return outcome
+
+    def _remember_start(
+        self, chat: Chat, root: Path, chain: toolchains.Toolchain | None, start: str
+    ) -> None:  # fmt: skip
+        """A server's trial run passed with this command: the project's preview offers it (decision 103).
+        Not for a folder of pages (the preview serves those itself)."""
+        project = self._project_of(chat)
+        policy = self._policy_for(chat.id)
+        if project is None or policy is None or (chain is not None and chain.id == "web"):
+            return
+        try:
+            inside = root.relative_to(project_files.root_of(Path(project[0].path), policy)).as_posix()
+        except (PathError, ValueError):
+            return  # the program is outside the project's folder
+        command = toolchains.local_command(start, root, chain)
+        if inside != ".":
+            command = f"cd {shlex.quote(inside)} && {command}"
+        self.projects.set_start(project[0].id, command)
 
     def _run_hint(
         self, chat: Chat, answer: Message, folder: str, root: Path, chain: toolchains.Toolchain | None,

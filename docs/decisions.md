@@ -2484,3 +2484,33 @@ not been tried for real; a queue that ejects the pull request leaves it "merging
 Each fix has a test that fails when the fix is removed (thirteen mutations, all caught; two survived at first, and a test was added or
 a redundant guard removed). Not changed: a real Debian machine was not available, so the PATH reset was reproduced with a
 `~/.bash_profile` that sets PATH.
+
+## 103. The user does not type the preview's start command (2026-12-16)
+
+The owner opened the preview of a FastAPI project that had no Procfile or package.json, typed the field's grey placeholder
+(`npm run dev`) as if it were the suggestion, and got `ENOENT`. They asked that the app work out how a project starts.
+
+The sheet now offers, in this order:
+
+1. **The command that served the project before**: a task's trial run that passed (the check already starts the server and uses
+   it), or a preview that reached "running". It is kept on the project (`Project.start`). A preview of that command that fails
+   forgets it, so a command that stopped being right is not offered for ever.
+2. **What the project declares**: Procfile `web:`, package.json `start`/`dev`, a Dockerfile's ENTRYPOINT and CMD, a Makefile's
+   `run`/`start`/`serve`/`dev` target. These are ways to declare a start command, not frameworks. A Dockerfile's command is made
+   to run here: 127.0.0.1 instead of 0.0.0.0, the exposed port replaced by a free one, paths under WORKDIR taken in the folder,
+   the image's own wrappers left out, nothing offered when it runs a program that exists only in the image.
+3. **A static page** (`index.html`).
+4. **The model**, when there is none of these: asked by the sheet itself, in one narrow JSON question, from the file list, the
+   commands in the notes, the manifests and the heads of entry files (`main`, `app`, `server` ...), within the model's context.
+   This is the general path for any language; a per-framework table was rejected.
+
+Nothing changes about who approves: a command found any of these ways is only put in the field, the user can change it, and
+"Start" is the press that runs it, in the sandbox. A command the user did not type shows what `agent/guard.py` sees in it
+("deletes or overwrites files"), and the model's answer is said to be the model's. The facts the model gets never include a file
+that starts with a dot, looks like a secret or is a link leading out; the same holds now for the files the declarations are read
+from. The placeholder is no longer a command.
+
+Trying candidate commands until one opens a port was rejected: it would run code the user had not approved.
+
+Tried on a copy of the project that failed: the Dockerfile's command, rewritten, started it in the sandbox. Not tried with a real
+model: how often a small one gets the command right is unmeasured.

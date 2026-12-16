@@ -409,7 +409,8 @@ export interface PreviewView {
 /** What the preview sheet shows: what the project offers to start, and its preview as it is. */
 export interface PreviewOffer {
   folder: string;
-  suggestion: { kind: "static" | "command" | "none"; command: string; entry: string; source: string };
+  // source: "worked" (it served the project before), or the file that declares the command
+  suggestion: { kind: "static" | "command" | "none"; command: string; entry: string; source: string; risks: string[] };
   has_page: boolean; // the folder has an index.html a static preview could show
   sandbox: "on" | "off";
   sandbox_code: string;

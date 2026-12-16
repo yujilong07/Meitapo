@@ -4,6 +4,8 @@ fakes that record what they are asked; the servers are real, on 127.0.0.1."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import shlex
 import sys
 import threading
@@ -17,7 +19,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from meitapo.agent import sandbox, serving
+from meitapo.agent import sandbox, serving, toolchains
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy
 from meitapo.app import desktop, preview
@@ -30,6 +32,18 @@ from meitapo.hardware.types import Note
 PORT = 8765
 ORIGIN = f"http://127.0.0.1:{PORT}"
 HEADERS = {TOKEN_HEADER: "secret"}
+
+# A small web server on the port it is given, with a page a trial run can open.
+SERVER = (
+    "import http.server, os\n"
+    "class Handler(http.server.BaseHTTPRequestHandler):\n"
+    "    def do_GET(self):\n"
+    "        body = b'<!doctype html><title>shop</title><h1>ok</h1>'\n"
+    "        self.send_response(200); self.send_header('Content-Type', 'text/html')\n"
+    "        self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n"
+    "    def log_message(self, *args): pass\n"
+    "http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()\n"
+)
 
 
 class Windows:
@@ -63,8 +77,9 @@ def api(tmp_path: Path) -> Iterator[tuple[AppContext, str, Path, Windows]]:
     (shop / "index.html").write_text("<h1>shop</h1>")
     (shop / ".env").write_text("TOKEN=1")
     policy = Policy(home=home, private=(home / ".local" / "share" / "meitapo",))
+    bus = EventBus()  # one for the chats, the previews and the server, as the app wires them
     chats = ChatService(
-        EventBus(), lambda: "http://model", root=tmp_path / "chats", policy=lambda: policy,
+        bus, lambda: "http://model", root=tmp_path / "chats", policy=lambda: policy,
         changes=ChangeLog(tmp_path / "changes"), language="Ukrainian",
     )  # fmt: skip
     project = chats.new_project(str(shop), "Shop")
@@ -72,9 +87,9 @@ def api(tmp_path: Path) -> Iterator[tuple[AppContext, str, Path, Windows]]:
     static.mkdir()
     (static / "index.html").write_text("<!doctype html><html><head><title>Meitapo</title></head></html>")
     windows = Windows()
-    previews = preview.PreviewService(bus=EventBus(), windows=windows, wait=8.0)
+    previews = preview.PreviewService(bus=bus, windows=windows, wait=8.0)
     ctx = AppContext(
-        bus=EventBus(), runtime=ModelRuntime(EventBus()), chats=chats, token="secret", port=PORT, static_dir=static,
+        bus=bus, runtime=ModelRuntime(EventBus()), chats=chats, token="secret", port=PORT, static_dir=static,
         settings_path=tmp_path / "settings.json", previews=previews,
     )  # fmt: skip
     yield ctx, project.id, shop, windows
@@ -99,12 +114,14 @@ def test_the_sheet_is_offered_what_the_project_declares_and_how_a_command_would_
         offer = client.get(f"/api/projects/{pid}/preview", headers=HEADERS)
         assert offer.status_code == 200
         assert offer.json() == {
-            "folder": "~/shop", "suggestion": {"kind": "static", "command": "", "entry": "index.html", "source": ""},
+            "folder": "~/shop", "suggestion": {"kind": "static", "command": "", "entry": "index.html", "source": "", "risks": []},
             "has_page": True, "sandbox": "off", "sandbox_code": "sandbox.missing", "preview": None,
         }  # fmt: skip
         (shop / "Procfile").write_text("web: python3 app.py\n")
         offer = client.get(f"/api/projects/{pid}/preview", headers=HEADERS).json()
-        assert offer["suggestion"] == {"kind": "command", "command": "python3 app.py", "entry": "", "source": "Procfile"}
+        assert offer["suggestion"] == {
+            "kind": "command", "command": "python3 app.py", "entry": "", "source": "Procfile", "risks": [],
+        }
         assert offer["has_page"] is True  # the page is still there to choose
 
 
@@ -393,3 +410,133 @@ def test_a_window_that_cannot_be_made_is_an_error_the_service_survives(webview: 
         assert svc.of_project("p").window is False  # type: ignore[union-attr]
     finally:
         svc.close()
+
+
+# -- the command the user does not have to type (decision 103) ---------------------------------------
+
+
+def model_answers(ctx: AppContext, content: str, asked: list[dict], status: int = 200) -> None:
+    def model(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content))
+        return httpx.Response(status, json={"choices": [{"message": {"content": content}}]})
+
+    ctx.chats._client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(model))
+
+
+def test_when_no_file_declares_a_command_the_model_reads_the_project(api):
+    ctx, project, shop, _ = api
+    (shop / "index.html").unlink()
+    (shop / "app.py").write_text("app = Flask(__name__)\n")
+    asked: list[dict] = []
+    model_answers(ctx, json.dumps({"command": "flask run --host 0.0.0.0 --port 5000"}), asked)
+    with client_of(ctx) as client:
+        assert client.get(f"/api/projects/{project}/preview", headers=HEADERS).json()["suggestion"]["kind"] == "none"
+        found = client.post(f"/api/projects/{project}/preview/guess", headers=HEADERS).json()
+        assert found == {"command": "flask run --host 127.0.0.1 --port {port}", "risks": []}
+        assert client.get("/api/previews", headers=HEADERS).json() == {"previews": []}  # offered, never run
+    told = asked[0]["messages"][-1]["content"]
+    assert "Flask(__name__)" in told and "TOKEN=1" not in told
+
+
+def test_a_command_from_the_model_that_would_delete_files_says_so(api):
+    ctx, project, _, _ = api
+    model_answers(ctx, json.dumps({"command": "rm -rf build && python3 app.py"}), [])
+    with client_of(ctx) as client:
+        assert client.post(f"/api/projects/{project}/preview/guess", headers=HEADERS).json()["risks"] == ["deletes"]
+
+
+def test_a_model_that_cannot_answer_is_said_so_with_a_code(api):
+    ctx, project, _, _ = api
+    model_answers(ctx, "", [], status=500)
+    with client_of(ctx) as client:
+        response = client.post(f"/api/projects/{project}/preview/guess", headers=HEADERS)
+        assert (response.status_code, response.json()["code"]) == (409, "preview.guess_failed")
+        ctx.chats._base_url = lambda: None
+        response = client.post(f"/api/projects/{project}/preview/guess", headers=HEADERS)
+        assert (response.status_code, response.json()["code"]) == (409, "model.not_ready")
+        assert client.post("/api/projects/nope/preview/guess", headers=HEADERS).status_code == 404
+        assert client.post(f"/api/projects/{project}/preview/guess").status_code == 403  # no token
+
+
+def test_a_command_that_served_is_offered_again_and_one_that_stops_working_is_forgotten(api):
+    ctx, project, shop, _ = api
+    (shop / "serve.py").write_text(SERVER)
+    python = shlex.quote(sys.executable)
+    with client_of(ctx) as client:
+
+        def offered() -> dict:
+            return client.get(f"/api/projects/{project}/preview", headers=HEADERS).json()["suggestion"]
+
+        def start(command: str) -> None:
+            body = {"kind": "command", "command": command}
+            assert client.post(f"/api/projects/{project}/preview", headers=HEADERS, json=body).status_code == 200
+
+        start(f"{python} serve.py")
+        until(lambda: offered()["source"] == "worked")
+        assert offered() == {
+            "kind": "command", "command": f"{python} serve.py", "entry": "", "source": "worked", "risks": [],
+        }
+        start("false")  # another command that fails changes nothing
+        until(lambda: current(client, project)["state"] == "failed")
+        assert offered()["command"] == f"{python} serve.py"
+        (shop / "serve.py").unlink()
+        start(f"{python} serve.py")
+        until(lambda: offered()["source"] != "worked")
+        assert offered()["kind"] == "static"  # the page the folder has
+
+
+def test_an_old_failed_preview_in_the_list_does_not_erase_a_newer_command(api):
+    ctx, project, _, _ = api
+    failed = {"id": "a", "project_id": project, "kind": "command", "command": "make run", "state": "failed"}
+    ran = {"id": "b", "project_id": project, "kind": "command", "command": "make run", "state": "running"}
+    ctx.chats._on_previews({"previews": [ran, failed]})  # newest first, as the list is kept
+    assert ctx.chats.projects.get(project).start == "make run"
+    ctx.chats._on_previews({"previews": [ran, failed]})  # the same states again, with another preview's event
+    ctx.chats.projects.set_start(project, "npm start")
+    ctx.chats._on_previews({"previews": [ran, failed]})
+    assert ctx.chats.projects.get(project).start == "npm start"
+
+
+def test_the_command_a_trial_run_passed_with_is_offered_by_the_preview(api):
+    """The build's own check started the server and used it: the preview does not ask again."""
+    ctx, project, shop, _ = api
+    start = f"{shlex.quote(sys.executable)} server.py"
+    plan = {"folder": "~/shop", "files": [{"path": "server.py", "purpose": "a web server"}], "start": start, "kind": "server"}
+    replies = [json.dumps(plan), f"```python\n{SERVER}```"]
+
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if "done_when" in json.dumps(body.get("response_format", {})):
+            content = json.dumps({"changes": True, "done_when": ["~/shop/server.py serves a page"]})
+        else:
+            content = replies.pop(0) if replies else "done"
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    ctx.chats._client_factory = lambda: httpx.AsyncClient(transport=httpx.MockTransport(model))
+
+    async def build() -> None:
+        chat = ctx.chats.create(project)
+        ctx.chats.send(chat.id, "створи простий веб-сервер у ~/shop")
+        running = ctx.chats._tasks[chat.id]
+        while not running.done():
+            for waiting in list(ctx.chats._approvals):
+                ctx.chats.decide(chat.id, waiting, "approve")
+            await asyncio.sleep(0.01)
+
+    asyncio.run(asyncio.wait_for(build(), 40))
+    assert ctx.chats.projects.get(project).start == start
+    assert preview.suggest(shop, ctx.chats.preview_target(project).worked).source == "worked"
+
+
+def test_where_a_trials_command_is_remembered(api):
+    ctx, project, shop, _ = api
+    chats = ctx.chats
+    chat = chats.create(project)
+    (shop / "web").mkdir()
+    chats._remember_start(chat, shop / "web", None, "python3 app.py")
+    assert chats.projects.get(project).start == "cd web && python3 app.py"
+    for root, chain in ((shop.parent, None), (shop, next(c for c in toolchains.toolchains() if c.id == "web"))):
+        chats._remember_start(chat, root, chain, "python3 -m http.server")
+        assert chats.projects.get(project).start == "cd web && python3 app.py"  # outside it; a folder of pages
+    chats._remember_start(chats.create(), shop, None, "python3 other.py")  # a chat of no project
+    assert chats.projects.get(project).start == "cd web && python3 app.py"

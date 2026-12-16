@@ -93,7 +93,10 @@ when every check passes.
   tries to read the app's API (blocked) and to send it a blind POST (refused, nothing started) and finds its own secret
   not served, stop, a typed start command run in the sandbox when there is one (the project writable, the home folder not)
   and found by its port with its output shown, a close of the window ending the preview, a command that fails (its code and
-  its output), and a project's Procfile offered. The folder is under /var/tmp: a sandbox hides /tmp from the command.
+  its output), a project's Procfile and Dockerfile offered, a project that declares nothing read by a stub model (its
+  command put in the field but not started; what the user typed meanwhile kept; a command that deletes files marked;
+  no answer said so), and a command that served offered again. The folder is under /var/tmp: a sandbox hides /tmp from
+  the command.
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),

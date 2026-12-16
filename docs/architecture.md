@@ -23,7 +23,8 @@ the internet except model downloads and, when the user approves it, web search.
    │                   request sheet; a list on disk, a look about once a minute; github/merge.py judges; decision 99)
    ├──► app/preview.py (the preview of what the model built: a static site Meitapo serves itself, or a start
    │                     command the user approves, run in the sandbox; shown in a native window of its own, apart from
-   │                     the app; agent/serving.py holds the process pieces shared with trial runs; decision 101)
+   │                     the app; agent/serving.py holds the process pieces shared with trial runs; decision 101;
+   │                     agent/launch.py finds the command, so the user does not type it: decision 103)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or
@@ -50,6 +51,7 @@ the internet except model downloads and, when the user approves it, web search.
    │       ├── agent/split.py      a big request split into features (a form from the model)
    │       ├── agent/trial.py      start a program like its user would and use it
    │       ├── agent/serving.py    start a program in its own session, collect its output, find where it serves
+   │       ├── agent/launch.py     how a project is started: what its files declare, else what the model reads
    │       ├── agent/toolchains.py recipes from catalog/toolchains.toml
    │       ├── agent/facts.py      exact facts about a project (definitions, imports)
    │       └── agent/web.py        search and page text, with the SSRF guard
@@ -79,7 +81,7 @@ the internet except model downloads and, when the user approves it, web search.
 ## Where state lives
 
 `~/.local/share/meitapo` (or `$MEITAPO_HOME`): `settings.json` (main model, speed,
-reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.json` (every request and its stage), `projects.json` (projects, their folders and features), `changes/` (diffs with before/after for undo),
+reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.json` (every request and its stage), `projects.json` (projects, their folders and features, and the command that last served each), `changes/` (diffs with before/after for undo),
 `calibration.json` (measured speeds, tuned engine flags), `models/`, `engines/`,
 `logs/`, `eval/<model>-<quant>/<round>/` (results.jsonl and transcripts).
 The model can never reach this folder (see `agent/workspace.py`).
