@@ -60,7 +60,29 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-export function renderMarkdown(text: string): string {
-  const html = marked.parse(text, { async: false });
+function clean(html: string): string {
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, ADD_ATTR: ["data-copy"] });
+}
+
+export function renderMarkdown(text: string): string {
+  return clean(marked.parse(text, { async: false }));
+}
+
+// An answer still being written, as the html of its top-level blocks. A block that is written keeps its html,
+// and so its place in the page: only the last one is drawn again as text arrives. Drawing the whole answer each
+// time froze the window for up to 170 ms on a long one. A finished answer is drawn whole (renderMarkdown).
+export function blockRenderer(): (text: string) => string[] {
+  const written = new Map<string, string>(); // a block's source -> its html
+  return (text) => {
+    const blocks = marked.lexer(text);
+    return blocks.map((block, i) => {
+      let html = written.get(block.raw);
+      if (html === undefined) {
+        html = clean(marked.parser([block]));
+        // the last block still grows: its versions are not kept
+        if (i < blocks.length - 1) written.set(block.raw, html);
+      }
+      return html;
+    });
+  };
 }

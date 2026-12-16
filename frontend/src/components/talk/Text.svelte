@@ -4,14 +4,15 @@
 <script lang="ts">
   import MessageCircleQuestion from "@lucide/svelte/icons/message-circle-question-mark";
   import { t } from "../../lib/i18n";
-  import { renderMarkdown } from "../../lib/markdown";
+  import { blockRenderer, renderMarkdown } from "../../lib/markdown";
   import { app, send } from "../../lib/store.svelte";
   import type { Message } from "../../lib/types";
 
   let { message }: { message: Message } = $props();
 
   const streaming = $derived(message.status === "streaming");
-  const html = $derived(renderMarkdown(message.content));
+  const blocks = blockRenderer();
+  const html = $derived(streaming ? blocks(message.content) : [renderMarkdown(message.content)]);
   const question = $derived(message.kind === "question");
 
   let picked = $state(false); // one click sends one answer
@@ -51,7 +52,7 @@
   <div class="question">
     <b><MessageCircleQuestion size={14} />{t("talk.asks")}</b>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="markdown" onclick={onClick}>{@html html}</div>
+    <div class="markdown" onclick={onClick}>{#each html as block, i (i)}{@html block}{/each}</div>
     {#if message.options.length}
       <div class="opts">
         {#each message.options as option, i (i)}
@@ -63,7 +64,7 @@
   </div>
 {:else if message.content}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="ai markdown" class:streaming class:repeat={message.repeat} onclick={onClick}>{@html html}</div>
+  <div class="ai markdown" class:streaming class:repeat={message.repeat} onclick={onClick}>{#each html as block, i (i)}{@html block}{/each}</div>
 {:else if streaming}
   <div class="dots" aria-label="…"><i></i><i></i><i></i></div>
 {/if}

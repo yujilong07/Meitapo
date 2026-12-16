@@ -55,6 +55,10 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_preview.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_stream.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -117,3 +121,6 @@ when every check passes.
 - `webkit_driver.py`: starts the core, opens the window, and has the helpers the scripts share
   (evaluate, wait, click, type, snapshot, the report of checks).
 - `check_panes.py`, `check_projects.py`: the scenarios.
+- `check_stream.py`: a long answer as it streams: what is written stays in the page while more arrives (the
+  window froze for seconds when the whole answer was drawn again each time), the model's markup is cleaned,
+  and the finished answer is exactly what opening the chat again shows.

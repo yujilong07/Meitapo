@@ -2610,3 +2610,15 @@ readable by its owner only.
 permissions put on it, then one rename. Writing into the file itself would keep permissions, owner and links too, but a
 crash or a full disk would leave half of the user's source; copying the permissions after writing would leave a private
 file readable for a moment. Owner and extended attributes of the replaced file are not carried over.
+
+## 108. A streaming answer is drawn block by block (2026-12-16)
+
+The window drew the whole answer again for every few characters: markdown, highlighting, sanitising and a new page tree, up
+to 20 times a second. Measured in WebKitGTK with a model streaming 100 tokens a second: at 24,000 characters the window was
+frozen for 23 of 60 seconds (up to 170 ms at a time) and fell behind the model. Now only the last block is drawn as it grows;
+written blocks keep their place (0.9 s frozen in all, and it keeps up). A finished answer is drawn whole once, so it looks
+exactly as when the chat is opened again. `tools/ui-check/check_stream.py` pins both.
+
+Drawing long answers less often was simpler, but each draw would still freeze the window and the text would jump; a tree
+diffing library is a new dependency and still parses everything each time. The per-token checks for loops and copies in the
+core were measured too (1.3 s of processor over 8,000 tokens, under 2% of the answer's time) and left as they are.
