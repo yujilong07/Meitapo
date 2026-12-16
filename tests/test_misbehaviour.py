@@ -59,6 +59,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     (Qwen3.5 9B, a preview's fix)                 over without asking for it to be run
     starts a server, takes it for still running   the result says it was stopped with its command
     undoes its own fix, back to what failed       refused once, told why; the next fix is another
+    (a file named "~/…" too)
+    puts a file back after a command changed what  not refused: as the surroundings are now, the old
+    is around it                                   text may be right
     "fixes" a server into one that serves nothing it served before, so it has to serve: not passed
     writes a tool call as text in its last words   the words it meant are kept, the markup cut
     builds a project nobody described              sent back to ask what and where
@@ -2136,6 +2139,53 @@ def test_undoes_its_own_fix_back_to_what_failed(home: Path, tmp_path: Path):
     trials = [c.status for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
     # The check is run again after a refusal (as after any refused fix); the undone fix itself was never applied.
     assert trials == ["error", "error", "error", "done"]
+
+
+# the page says what is wrong: "broken" as found, "gone" after a wrong edit; "broken" is right once "ready" is there
+_NEEDS_FLAG = (
+    "said = STATUS + (' ready' if os.path.exists('ready') else '')\n"
+    "        self.send_response(200 if said == 'broken ready' else 500)\n"
+    "        self.send_header('Content-Length', str(len(said)))\n"
+    "        self.end_headers()\n        self.wfile.write(said.encode())"
+)
+
+
+def test_puts_a_file_back_after_the_surroundings_changed(home: Path, tmp_path: Path):
+    """The edit that undid an earlier one was refused, though a command in between had made it the right one."""
+    project = _served(home, _NEEDS_FLAG)
+    flag = f"{shlex.quote(sys.executable)} -c \"open('ready', 'w').close()\""
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/web сторінка падає. Виправ.", steps=[words("Готово.")] * 3,
+        guided=[
+            json.dumps({"command": f"{shlex.quote(sys.executable)} serve.py"}),
+            _edit("STATUS = 'broken'", "STATUS = 'gone'"),
+            json.dumps({"cause": "x", "action": "run_command", "path": "", "old": "", "new": "", "content": "", "command": flag}),
+            _edit("STATUS = 'gone'", "STATUS = 'broken'"),
+        ],
+    )  # fmt: skip
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == ["", "", ""]
+    assert "STATUS = 'broken'" in (project / "serve.py").read_text()
+    assert [c.status for m in chat.messages for c in m.tool_calls if c.name == "trial_run"][-1] == "done"
+
+
+def test_undoes_its_own_fix_of_a_file_named_from_home(home: Path, tmp_path: Path):
+    """Named "~/…", the file was read as nothing, and putting it back went through."""
+    _served(home, _ANSWERS)
+
+    def edit(old: str, new: str) -> str:
+        return json.dumps(json.loads(_edit(old, new)) | {"path": "~/project/web/serve.py"})
+
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/web сторінка падає. Виправ.", steps=[words("Готово.")] * 3,
+        guided=[
+            json.dumps({"command": f"{shlex.quote(sys.executable)} serve.py"}),
+            edit("STATUS = 'broken'", "STATUS = 'gone'"),
+            edit("STATUS = 'gone'", "STATUS = 'lost'"),
+            edit("STATUS = 'lost'", "STATUS = 'gone'"),  # back to where the second check failed
+            edit("STATUS = 'lost'", "STATUS = 'good'"),
+        ],
+    )  # fmt: skip
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == ["", "", "reverts", ""]
 
 
 def test_fixes_a_server_into_one_that_serves_nothing(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

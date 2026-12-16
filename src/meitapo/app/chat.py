@@ -35,7 +35,7 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal
 
 import httpx
@@ -1028,8 +1028,8 @@ class ChatService:
         chat = self.get(chat_id)
         earlier = self.tasks.of_chat(chat_id)
         if not check and earlier and earlier[-1].check and earlier[-1].outcome == "asked":
-            # The answer to a fix's question: the same fix goes on, checked the same way. Asked anew, the model
-            # named another command (`uvicorn --reload`, no port), and the check ran that.
+            # The answer to a fix's question: what the fix goes on to change is checked the same way. Asked anew,
+            # the model named another command (`uvicorn --reload`, no port), and the check ran that.
             check, ran, faults = earlier[-1].check, earlier[-1].ran, earlier[-1].faults
         task = self.tasks.add(chat_id, text, thinking, check, ran, faults)
         if not chat.title:
@@ -1717,6 +1717,12 @@ class ChatService:
             prior_work = self._earlier_work(chat, changed, touched)
             acted, worked, repro, checks = prior_work.acted, prior_work.worked, prior_work.repro, prior_work.checks
             handoffs, reviews, end_rounds = prior_work.handoffs, prior_work.reviews, prior_work.end_rounds
+        # A fix of a preview whose question the user answers: the model takes the answer (it may be "no"), and
+        # what it changes is checked the preview's way. The app does not go on with the fix by itself.
+        known = self._known_check(chat)
+        answering = known is not None and self._answers_a_question(chat, known)
+        if known and answering and repro is None and (folder := self._project_folder(chat)):
+            repro = (folder, known.check)
         try:
             self._mcp[chat.id] = await self._mcp_tools()
             if resumed:
@@ -1747,7 +1753,7 @@ class ChatService:
                     answer = self._next_answer(chat)
                 check = self._known_check(chat)  # a fix of a preview is a repair whatever was opened
                 folder = self._project_folder(chat) if check else self._named_folder(chat, request) if looked else None
-                if folder is not None and (check or guided.wants_repair(request)):
+                if folder is not None and not answering and (check or guided.wants_repair(request)):
                     repair = await self._repair(chat, answer, request, folder, check)
                     if repair is None and check:
                         repro = (folder, check.check)  # what the model changes next is checked the preview's way
@@ -2428,6 +2434,10 @@ class ChatService:
         task = self._running
         return task if task is not None and task.chat_id == chat.id and task.check else None
 
+    def _answers_a_question(self, chat: Chat, check: Task) -> bool:
+        """The running fix of a preview is the user's reply in it (send() carried the check), not its start."""
+        return sum(task.check == check.check for task in self.tasks.of_chat(chat.id)) > 1
+
     def _project_folder(self, chat: Chat) -> Path | None:
         project, policy = self._project_of(chat), self._policy_for(chat.id)
         if project is None or policy is None:
@@ -2455,8 +2465,6 @@ class ChatService:
             return None
         shown = policy.show(folder)
         command, ran = (check.check, check.ran) if check else ("", False)
-        if check and (reported := [t.request for t in self.tasks.of_chat(chat.id) if t.check == check.check][:-1]):
-            request = f"{reported[0]}\n\nThe user's answer: {request}"  # the diagnosis is told what is being fixed
         async with self._client_factory() as client:
             if not command:
                 try:
@@ -2683,10 +2691,12 @@ class ChatService:
             root, command = repro
             relative = [p.relative_to(root).as_posix() for p in code if p.is_relative_to(root)]
             files = [guided.PlannedFile(path, "") for path in relative]
-            plan = guided.Plan(folder=policy.show(root), files=files, start=command, kind="program")
+            known = self._known_check(chat)  # a preview's command starts a server
+            plan = guided.Plan(folder=policy.show(root), files=files, start=command, kind="server" if known else "program")
+            ran = known is not None and known.ran and not any(p.name in _manifests() for p in code)
             async with self._client_factory() as client:
                 written = {path: _read_text(root / path) or "" for path in relative}
-                return await self._guided_check(chat, answer, client, base_url, request, plan, written)
+                return await self._guided_check(chat, answer, client, base_url, request, plan, written, ran=ran)
         root = _project_root(code[0], policy.home)
         if root is None and policy.base is not None and code[0].is_relative_to(policy.base):
             root = policy.base  # a project's chat: its folder is the project, manifest or not
@@ -3077,8 +3087,10 @@ class ChatService:
         installs: set[str] = set()
         tried: list[str] = []  # the model's earlier attempts and how they ended, for the next diagnosis
         refused = 0  # fixes refused (no change, a changed check, an undone fix): the first gets another round
-        before: dict[str, str] = {}  # each file a fix of this check changed -> its content before
-        failed_states: list[dict[str, str]] = []  # their contents when the check failed
+        before: dict[Path, str] = {}  # each file a fix of this check changed (where it lies) -> its content before
+        # Their contents when the check failed, since the surroundings last changed: after an install, a command
+        # or another start command, the files as they were may be the right ones.
+        failed_states: list[dict[Path, str]] = []
         used = False  # a library's usage script was asked for (once)
         if ran and chain and chain.manifest:  # it has started here: its dependencies are installed
             setups.add(_read_text(root / chain.manifest) or "")
@@ -3092,6 +3104,7 @@ class ChatService:
                 if call.status == "rejected" or (call.command and call.command.status == "timeout"):
                     return CheckResult(answer)
                 failed = call if _failed(call) else None
+                failed_states.clear()
             if failed is None and chain and chain.check:
                 command = toolchains.local_command(toolchains.fill(chain.check, root, chain), root, chain)
                 call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
@@ -3149,7 +3162,7 @@ class ChatService:
                 assert outcome is not None
                 command, output, signature = start, outcome.report(), outcome.signature()
             server = outcome is not None and (kind == "server" or outcome.url is not None)
-            failed_states.append({path: _read_text(root / path) or "" for path in before})
+            failed_states.append({path: _read_text(path) or "" for path in before})
 
             # Exact fixes: no model needed.
             package = toolchains.missing_package(chain, output, root) if chain and chain.install else None
@@ -3159,6 +3172,7 @@ class ChatService:
                     chat, answer, "run_command", command=toolchains.install_command(chain, root, package), cwd=folder
                 )  # fmt: skip
                 if install.status == "done":
+                    failed_states.clear()
                     continue
                 if not _failed(install):
                     return CheckResult(answer)  # the user said no, or it timed out
@@ -3211,6 +3225,7 @@ class ChatService:
             attempt = f"{remedy.action} {target}".strip() + (f" ({remedy.cause})" if remedy.cause else "")
             if remedy.action == "change_start" and remedy.command.strip():
                 start = remedy.command.strip()  # the next trial shows it
+                failed_states.clear()
                 tried.append(f"{attempt}: then `{command}` was replaced")
                 answer = self._next_answer(chat)
                 continue
@@ -3229,8 +3244,9 @@ class ChatService:
                 checks = guided.failed_checks(output, root)
                 checks.pop(usage, None)  # the usage script is the model's code, not the user's check
                 line = _changed_check(located, root, content, checks)
-                before.setdefault(remedy.path, current or "")
-                after = {p: content if p == remedy.path else _read_text(root / p) or "" for p in before}
+                if located is not None:  # else the write is refused
+                    before.setdefault(located, current or "")
+                after = {p: content if p == located else _read_text(p) or "" for p in before}
                 undone = any(all(state.get(p, before[p]) == after[p] for p in before) for state in failed_states)
                 # Refused: a fix that "passes" by changing the check, a file written out unchanged, and one
                 # that puts the files back as they were when the check failed (small models do all three).
@@ -3261,6 +3277,8 @@ class ChatService:
                 call = await self._tool(
                     chat, answer, "run_command", command=toolchains.local_command(remedy.command, root, chain), cwd=folder
                 )  # fmt: skip
+                if call.status == "done":
+                    failed_states.clear()
             tried.append(f"{attempt}: {'applied' if call.status == 'done' else 'failed: ' + _tail(call.output, 3)}")
         return CheckResult(answer)
 
@@ -4108,13 +4126,15 @@ def _diagnosis_files(root: Path, written: dict[str, str], output: str, command: 
     return files
 
 
-def _named_at(text: str, relative: str, root: Path) -> int:
+def _named_at(text: str, relative: str, root: PurePath) -> int:
     """Where `text` last names the project's file, or -1: by its whole path, by its path in the project, or by
-    its bare name, never as the end of another file's path (a library's `middleware/base.py` is not the
-    project's `repositories/base.py`)."""
-    name = relative.rsplit("/", 1)[-1]
-    alone = r"(?<![\w./\\-])(?:\./)?"
-    patterns = (re.escape(f"{root}/{relative}"), alone + re.escape(relative), alone + re.escape(name))
+    the end of that path (from a folder of the project, or the bare name), never as the end of another file's
+    path (a library's `middleware/base.py` is not the project's `repositories/base.py`)."""
+    text = text.replace("\\", "/")  # a Windows traceback's
+    parts = relative.split("/")
+    alone = r"(?<![\w./-])(?:\./)?"
+    ends = (alone + re.escape("/".join(parts[n:])) for n in range(len(parts)))
+    patterns = (re.escape(f"{root.as_posix()}/{relative}"), *ends)
     return max((found.start() for p in patterns for found in re.finditer(p + r"(?![\w-])", text)), default=-1)
 
 

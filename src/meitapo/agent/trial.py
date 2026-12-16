@@ -58,13 +58,13 @@ _NEEDS_INPUT = re.compile(
     r"end of stream|readline\(\): EOF",
     re.I,
 )
-# What a program that failed says last, when it does not exit: a traceback, an exception's line, a panic, or
-# a server's own word that it did not come up.
-_ENDS_IN_ERROR = re.compile(
-    r"^Traceback \(most recent call last\)|^\s*(?:[\w.]+\.)?\w*(?:Error|Exception):|^panic:|"
-    r"(?:startup failed|failed to start|app crashed|[Ee]rror: listen)",
-    re.M,
-)
+# What a program that broke says when it does not exit: a server's own word that it did not come up, or an
+# exception with the trace that led to it.
+_DID_NOT_COME_UP = re.compile(r"(?i:startup failed|failed to start|app crashed)|[Ee]rror: listen|^Failed running")
+_EXCEPTION = re.compile(r"^(?:[\w.]+\.)?\w*(?:Error|Exception):")
+_TRACE = re.compile(r"^Traceback \(most recent call last\)|^\s+at ", re.M)
+# Lines that belong to the one before them: a stack, the rest of an error's fields, node's closing words.
+_GOES_WITH_THE_LAST = re.compile(r"^(?:\s|[{}\[\]()]|Node\.js v|exit status )|^$")
 _LAST_LINES = 30
 _ROUTE_LITERAL = re.compile(r"""["'`](/[A-Za-z0-9_\-./{}<>:]{0,60})["'`]""")
 _NOT_ROUTES = re.compile(r"^/(usr|home|tmp|etc|dev|bin|var|opt|proc|sys|static|assets)\b|//|\.\w{2,4}$")
@@ -168,7 +168,7 @@ def trial(
                     )
             elif kind == "server":
                 result.problems.append(f"`{command}` kept running but opened no port within {limit:.0f} s.")
-            elif _ENDS_IN_ERROR.search("\n".join(output.text().splitlines()[-_LAST_LINES:])):
+            elif _broke_down(output.text()):
                 # Running is not working: a server's reloader outlives the server it failed to start.
                 result.problems.append(f"`{command}` kept running but served nothing, and printed an error.")
             else:
@@ -179,6 +179,15 @@ def trial(
         result.output = _trim(output.text()).replace(str(copy), str(root))
         result.ok = not result.problems
         return result
+
+
+def _broke_down(output: str) -> bool:
+    """A program that stays running said last that it broke. An error it went on after is one it dealt with."""
+    lines = output.splitlines()[-_LAST_LINES:]
+    said = next((line for line in reversed(lines) if not _GOES_WITH_THE_LAST.match(line)), "")
+    if _DID_NOT_COME_UP.search(said) or any(line.startswith("panic:") for line in lines):
+        return True
+    return bool(_EXCEPTION.match(said) and _TRACE.search("\n".join(lines)))
 
 
 # -- using a site -----------------------------------------------------------------------------

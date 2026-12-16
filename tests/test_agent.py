@@ -7,7 +7,7 @@ import stat
 import sys
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import httpx
 import pytest
@@ -685,6 +685,22 @@ def test_how_a_failure_names_a_file_of_the_project(text: str, named: bool):
     assert (_named_at(text, "app/db.py", Path("/home/x/shop")) >= 0) is named
 
 
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ('File "C:\\x\\shop\\app\\repositories\\db.py", line 2', True),
+        ("app\\repositories\\db.py:2: error", True),
+        ("repositories/db.py:2: error", True),  # named from a folder of the project
+        ('File "C:\\Python\\Lib\\sqlite3\\db.py", line 2', False),
+        ("site-packages/other/repositories/db.py", False),
+    ],
+)  # fmt: skip
+def test_how_a_failure_names_a_file_on_windows_and_from_a_folder(text: str, named: bool):
+    from meitapo.app.chat import _named_at
+
+    assert (_named_at(text, "app/repositories/db.py", PureWindowsPath("C:/x/shop")) >= 0) is named
+
+
 def test_tools_include_the_control_actions():
     from meitapo.agent.tools import CONTROL_TOOLS, STEP_SPECS
 
@@ -1206,6 +1222,35 @@ def test_a_program_that_keeps_running_after_it_failed_is_not_passed(tmp_path: Pa
     assert not result.ok and "served nothing" in result.problems[0]
     (tmp_path / "wait.py").write_text("import time\nprint('waiting for work', flush=True)\ntime.sleep(60)\n")
     assert trial(f"{shlex.quote(sys.executable)} wait.py", tmp_path, "program", wait=2).ok  # still only waiting
+
+
+_TRACE = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>']
+
+
+@pytest.mark.parametrize(
+    ("said", "broke"),
+    [
+        # errors a working program printed and went on after
+        (["ConnectionError: broker not reachable, retrying in 5 s"], False),
+        (["Error: config not found, using defaults"], False),
+        ([*_TRACE, "ValueError: a bad job", "3 jobs done, waiting for more"], False),
+        (["worker failed to start, trying another", "worker 2 ready"], False),
+        # what it said last is that it broke
+        ([*_TRACE, "ModuleNotFoundError: No module named 'x'"], True),
+        (["Error: Cannot find module 'x'", "    at require (node:internal)", "", "Node.js v22.0.0"], True),
+        (["Error: listen EADDRINUSE: address already in use", "    at Server.setup", "[nodemon] app crashed - waiting"], True),
+        (["panic: runtime error: nil map", "", "goroutine 1 [running]:", "exit status 2"], True),
+        (["APPLICATION FAILED TO START"], True),
+    ],
+)  # fmt: skip
+def test_only_a_program_that_broke_fails_while_it_stays_running(tmp_path: Path, said: list[str], broke: bool):
+    import sys
+
+    from meitapo.agent.trial import trial
+
+    (tmp_path / "work.py").write_text(f"import time\nprint({chr(10).join(said)!r}, flush=True)\ntime.sleep(60)\n")
+    result = trial(f"{shlex.quote(sys.executable)} work.py", tmp_path, "program", wait=1)
+    assert result.ok is not broke, result.problems
 
 
 def test_facts_cover_any_language(tmp_path: Path):
