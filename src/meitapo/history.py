@@ -105,6 +105,10 @@ class Detail(_Value):
     more_files: int = 0  # changed, but not listed
 
 
+def is_hash(text: str) -> bool:
+    return bool(_HASH.fullmatch(text))
+
+
 def log(
     folder: Path, *, branch: str = "", search: str = "", author: str = "", path: str = "", limit: int = PAGE
 ) -> History:
@@ -200,7 +204,7 @@ def _free(waiting: list[str | None], but: int | None = None) -> int:
 def commit(folder: Path, full: str) -> Detail:
     """What a commit is and what it changed (a merge: against its first parent, what it brought in)."""
     repo = _repository(folder)
-    if not _HASH.fullmatch(full):
+    if not is_hash(full):
         raise HistoryError(f"no commit {full}", "history.no_commit", commit=full[:12])
     found = _git(
         repo, "show", "--no-patch", "--decorate=full",

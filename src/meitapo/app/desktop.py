@@ -28,6 +28,7 @@ from meitapo.app.preview import PreviewService
 from meitapo.app.pulls import PullWatcher
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
+from meitapo.app.explainer import Explainer
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import AppContext, create_app, new_token
 from meitapo.engines.server import DEFAULT_HOST, free_port
@@ -102,6 +103,9 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         reviewer=runtime.review_session,
     )
     reviews = ReviewService(bus, lambda: runtime.base_url, policy=_policy, changes=changes, language=language)
+    explainer = Explainer(
+        bus, lambda: runtime.base_url, lambda: (_model_name(runtime), runtime.context()),
+    )  # fmt: skip
     port = port or free_port()
     token = new_token()
     picker = FolderPicker()
@@ -115,7 +119,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
             mcp=hub, market=ModelMarket(runtime, bus), notify=notifier, open_folder=open_in_file_manager,
-            github=github, pulls=pulls, previews=previews,
+            github=github, pulls=pulls, previews=previews, explainer=explainer,
             jira=JiraService(account=lambda: account_of(load_settings().jira)),
         )  # fmt: skip
     )
@@ -152,6 +156,11 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         server.should_exit = True
         thread.join(timeout=5)
     return 0
+
+
+def _model_name(runtime: ModelRuntime) -> str:
+    model = runtime.state.model
+    return model.model_id if model is not None else ""
 
 
 def _policy() -> Policy:

@@ -2,13 +2,14 @@
 
 import { alertPulls, alertTasks } from "./alerts.svelte";
 import { ApiError, api, connectEvents, post } from "./api";
-import { refusalText } from "./i18n";
+import { lang, refusalText } from "./i18n";
 import type {
   AppEvent,
   Chat,
   ChatSummary,
   CommandRule,
   Download,
+  Explanation,
   Feature,
   GitDetail,
   GitHistory,
@@ -79,6 +80,7 @@ interface AppState {
   downloads: Download[]; // the model store's downloads, running and recent
   pulls: PullWatch[]; // the pull requests Meitapo merges when they are ready, the newest first
   previews: PreviewView[]; // the previews running or lately over, the newest first
+  explanations: Record<string, Explanation>; // by project and what is explained
 }
 
 export const app: AppState = $state({
@@ -102,6 +104,7 @@ export const app: AppState = $state({
   downloads: [],
   pulls: [],
   previews: [],
+  explanations: {},
 });
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -225,6 +228,9 @@ function handle(event: AppEvent): void {
       break;
     case "previews":
       app.previews = event.previews;
+      break;
+    case "explanation":
+      app.explanations[`${event.explanation.project}:${event.explanation.what}`] = event.explanation;
       break;
     case "reveal":
       if (event.chat_id.startsWith("pull:")) app.overlay = { kind: "settings", section: "integrations" }; // a pull request's notification
@@ -617,6 +623,27 @@ export async function gitHistory(
 /** What one commit changed; "" for what is not committed yet. */
 export async function gitDetail(projectId: string, hash: string): Promise<GitDetail> {
   return api<GitDetail>(hash ? `/projects/${projectId}/commits/${hash}` : `/projects/${projectId}/history/working`);
+}
+
+/** What the model said of a commit ("working": of what is not committed), if it was asked. */
+export async function loadExplanation(projectId: string, what: string): Promise<void> {
+  const { explanation } = await api<{ explanation: Explanation | null }>(
+    `/projects/${projectId}/explanations/${what}?language=${lang}`,
+  );
+  if (explanation) app.explanations[`${projectId}:${what}`] = explanation;
+  else delete app.explanations[`${projectId}:${what}`];
+}
+
+/** Has the model explain it; `again`: anew, though it did before. The words follow as events. */
+export async function explain(projectId: string, what: string, again = false): Promise<void> {
+  const made = await post<Explanation>(`/projects/${projectId}/explanations/${what}`, { language: lang, again });
+  const key = `${projectId}:${what}`;
+  // an event of this one may have come first, and says more than the answer to the request
+  if (app.explanations[key]?.created !== made.created) app.explanations[key] = made;
+}
+
+export async function stopExplaining(projectId: string, what: string): Promise<void> {
+  await post(`/projects/${projectId}/explanations/${what}/stop`);
 }
 
 /** What a project offers to preview (what it declares to start, or a static site) and its preview as it is. */

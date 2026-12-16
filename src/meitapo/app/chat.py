@@ -42,7 +42,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
-from meitapo.agent.loops import repeating
+from meitapo.agent.loops import SENTENCE_END, looping, newest_sentences, repeating
 from meitapo.agent.changes import view as _view
 from meitapo.agent import facts, guided, instructions, serving, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, guard, mcp, permissions, sandbox
@@ -132,11 +132,8 @@ SHORTENED = (
     "context. Files are as those steps left them: read a file again before you change it. Go on with the task."
 )
 REPEAT_PROBE = 80  # characters compared to spot an answer copied from earlier in the chat
-# A sentence this long, word for word from an earlier answer, is copied, not said again by
-# chance (Qwen3 1.7B ended three answers in a row with the same 115-character sentence).
-COPIED_SENTENCE = 60
 # The longest last words: a safety net for a model that never stops (loops are cut sooner,
-# `_looping`). ~3,000 words; past it the answer is marked cut, never left running.
+# `looping`). ~3,000 words; past it the answer is marked cut, never left running.
 WORDS_MAX_TOKENS = 4096
 # Calls one step may make. Qwen3 1.7B once wrote 725 calls in one step (read_file with
 # start_line 1, 2, 3, ...) until the context ran out: 15 minutes for nothing. The stream
@@ -2799,7 +2796,7 @@ class ChatService:
                     async with client.stream("POST", f"{base_url}/v1/chat/completions", json=payload) as response:
                         if response.status_code != 200:
                             body = (await response.aread()).decode(errors="replace")[:300]
-                            if not attempt and _too_long(response.status_code, body) and self._shorten_if_full(chat, True):
+                            if not attempt and structured.too_long(response.status_code, body) and self._shorten_if_full(chat, True):
                                 # The prompt outgrew the context (a big write since the last
                                 # step): shortened, sent again; never a task ended by it.
                                 payload["messages"] = history(
@@ -2823,10 +2820,10 @@ class ChatService:
                                     if watch_repeats and _probe(answer.content) in earlier:
                                         raise _Repeat
                                     # A sentence ended in this piece (its end may be the piece's first space).
-                                    ended = _SENTENCE_END.search(answer.content[-len(delta["content"]) - 1 :])
+                                    ended = SENTENCE_END.search(answer.content[-len(delta["content"]) - 1 :])
                                     if ended and copies and _copied(answer.content, said_flat):
                                         raise _Repeat("copied")
-                                    cut = _looping(answer.content) if ended else None
+                                    cut = looping(answer.content) if ended else None
                                     if cut is None and _grew_past(answer.content, delta["content"]):
                                         cut = repeating(answer.content)
                                     if cut is not None:
@@ -3888,7 +3885,6 @@ def _known_tool(name: str) -> bool:
     """One of Meitapo's tools, or an MCP server's (whether the task has it is said when run)."""
     return name in _KNOWN_TOOLS or name.startswith(mcp.PREFIX)
 
-_THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
 # A tool call written as text, in the formats models use. Hermes/Qwen: <tool_call>{json}
 # </tool_call>; Gemma 4: <|tool_call>call:NAME{key:<|"|>text<|"|>}<tool_call|>; and bare
 # JSON {"name": ..., "arguments": ...} (Qwen3 1.7B, when the server did not take it as a call).
@@ -3934,7 +3930,7 @@ def _clean(text: str) -> str:
     <answer> tag's text, which is the answer; a tool result the model imagines (from the
     app's turn marker on); a control tool's name alone on a line; the app's language
     reminder, said back."""
-    text = _THINK_TAG.sub("", text)
+    text = structured.without_thoughts(text)
     invented = _INVENTED_TURN.search(text)
     if invented:
         text = text[: invented.start()]
@@ -4105,7 +4101,7 @@ def _spoken(arguments: dict) -> str:
 def _leaked_call(text: str) -> tuple[str, dict] | None:
     """A step that is only a tool call written as text (the server did not parse it): the
     call it is, so it is made. Not `answer`: its text is the answer (`_clean`)."""
-    text = _THINK_TAG.sub("", text)
+    text = structured.without_thoughts(text)
     calls = _written_calls(text)
     if len(calls) != 1:
         return None
@@ -4191,12 +4187,6 @@ def _parses(arguments: str) -> bool:
     except ValueError:
         return False
     return True
-
-
-def _too_long(status: int, body: str) -> bool:
-    """The model's server refused the prompt as longer than its context (llama.cpp's
-    `exceed_context_size_error`)."""
-    return status == 400 and ("exceed_context_size" in body or "exceeds the available context size" in body)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -4326,49 +4316,20 @@ def _narrating(text: str, times: int = NARRATED_NAMES) -> int | None:
     return None
 
 
-def _looping(text: str) -> int | None:
-    """Where an answer starts saying the same again: its newest finished sentences
-    (`_newest`) were already said in it; None if they were not. Checked as each
-    sentence ends, so a loop is cut on its first repeat."""
-    newest = _newest(text)
-    if newest is None:
-        return None
-    start, window = newest
-    return start if text.find(window) < start else None
-
-
 def _grew_past(text: str, piece: str) -> bool:
     """Whether the piece just added took `text` past a multiple of LOOP_EVERY characters
     (so a long stream is checked now and then, not at every piece)."""
     return len(text) // LOOP_EVERY != (len(text) - len(piece)) // LOOP_EVERY
 
 
-_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
-
-
 def _copied(text: str, earlier: list[str]) -> bool:
-    """Whether the newest finished sentences (`_newest`) are word for word in an earlier
+    """Whether the newest finished sentences (`newest_sentences`) are word for word in an earlier
     answer (`earlier`: whitespace-flattened)."""
-    newest = _newest(text)
+    newest = newest_sentences(text)
     if newest is None:
         return False
     flat = " ".join(newest[1].split())
     return any(flat in e for e in earlier)
-
-
-def _newest(text: str) -> tuple[int, str] | None:
-    """The newest finished sentences of a growing text, as few as make COPIED_SENTENCE
-    characters (short sentences loop too), and where they start; None if not enough
-    is finished yet. The last piece is left out: it may still be growing."""
-    ends = [m.start() for m in _SENTENCE_END.finditer(text)]
-    if not ends:
-        return None
-    end = ends[-1]
-    for start in [0, *[m.end() for m in _SENTENCE_END.finditer(text)]][len(ends) - 1 :: -1]:
-        window = text[start:end].strip()
-        if len(window) >= COPIED_SENTENCE:
-            return start + (len(text[start:end]) - len(text[start:end].lstrip())), window
-    return None
 
 
 def _probe(text: str) -> str:

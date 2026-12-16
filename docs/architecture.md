@@ -31,6 +31,9 @@ the internet except model downloads and, when the user approves it, web search.
    ├──► history.py (a project's git history for the window: commits laid out in lanes, one commit's files and
    │                diffs; gitread.py runs git with nothing the repository names, review/source.py uses it too;
    │                decision 111)
+   ├──► app/explainer.py (a commit explained by the local model: streamed, one at a time, kept by hash and
+   │                      language; explain.py chooses what of the diff it is given and words the question;
+   │                      decision 115)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or
@@ -87,7 +90,7 @@ the internet except model downloads and, when the user approves it, web search.
 ## Where state lives
 
 `~/.local/share/meitapo` (or `$MEITAPO_HOME`): `settings.json` (main model, speed,
-reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.json` (every request and its stage), `projects.json` (projects, their folders and features, and the command that last served each), `changes/` (diffs with before/after for undo),
+reasoning, trusted folders, search key, appearance), `chats/<id>.json`, `tasks.json` (every request and its stage), `projects.json` (projects, their folders and features, and the command that last served each), `changes/` (diffs with before/after for undo), `explanations/` (commits the model explained),
 `calibration.json` (measured speeds, tuned engine flags), `models/`, `engines/`,
 `logs/`, `eval/<model>-<quant>/<round>/` (results.jsonl and transcripts).
 The model can never reach this folder (see `agent/workspace.py`).

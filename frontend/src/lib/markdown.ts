@@ -24,6 +24,16 @@ const marked = new Marked({
   },
 });
 
+/** A code block's Copy button, as the renderer above draws it, copies its code. */
+export function copyCode(event: MouseEvent): void {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-copy]");
+  const code = button?.closest(".code-block")?.querySelector("code");
+  if (!button || !code) return;
+  navigator.clipboard.writeText(code.textContent ?? "");
+  button.textContent = t("message.copied");
+  setTimeout(() => (button.textContent = t("message.copy")), 1500);
+}
+
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A") {
     node.setAttribute("target", "_blank");

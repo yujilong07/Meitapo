@@ -138,8 +138,8 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    a panel of the servers the model started (logs, stop); exact errors from a language
    server, as the model reads them; a terminal (xterm.js, bundled); ✅ a git panel
    (commits, branches, history: the base for GitHub and Jira; a project's menu, "Git
-   history…", decision 111; next: the model explains a commit, pull requests on the
-   graph); undo by the task's steps;
+   history…", decision 111; ✅ the model explains a commit on request, decision 115; next:
+   pull requests on the graph); undo by the task's steps;
    an "explore" helper with a fresh context that sums up a large project for a small
    model; a plan mode (the plan approved before the work); ✅ a notice when a task
    ends or waits for the user; a test panel; viewers for markdown, images, CSV and PDF; a screenshot checked by

@@ -11,6 +11,7 @@ check passes.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -19,10 +20,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+import httpx
 from webkit_driver import Report, Window, settle, start_core
 
 from meitapo import history
 from meitapo.app.chat import Message
+from meitapo.app.explainer import Explainer
 
 
 def git(repo: Path, *args: str, when: int = 0) -> None:
@@ -105,6 +108,70 @@ def refusing(subject: str, repo: Path) -> None:
     history.commit = commit
 
 
+SAID = ("The commit ", "brings in discounts.\n\n", "- `discounts.py`: a discount ", "for regular buyers.")
+BLOCK = "document.querySelector('.history article section')"
+BLOCK_TEXT = f"({BLOCK}?.textContent || '')"
+
+
+class Model:
+    """A model server that streams its answer slowly enough to be watched; `hold`: it never finishes."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.hold = False
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append(request.content.decode())
+        return httpx.Response(200, content=self.stream(self.hold))
+
+    async def stream(self, hold: bool):
+        for piece in SAID:
+            yield f"data: {json.dumps({'choices': [{'delta': {'content': piece}}]})}\n\n".encode()
+            await asyncio.sleep(0.3)
+        if hold:
+            await asyncio.sleep(60)
+        yield b"data: [DONE]\n\n"
+
+
+def explained(report: Report, window: Window, folder: Path, model: Model) -> None:
+    row(window, "Merge discounts")
+    window.until(f"{TITLE} === 'Merge discounts' && !!{BLOCK}?.querySelector('.ask')")
+    window.ev(f"{BLOCK}.querySelector('.ask').click()")
+    report.check("an explanation says the model is writing, with a stop", window.until(f"!!{BLOCK}.querySelector('.stop') && {BLOCK_TEXT}.includes('The model is writing')"))
+    window.until(f"{BLOCK_TEXT}.includes('The commit')")
+    report.check("its words come as they are written", not window.ev(f"{BLOCK_TEXT}.includes('regular buyers')"))
+    window.until(f"!{BLOCK}.querySelector('.stop')")
+    report.check("as a list, with the model and what it read", window.ev(f"{BLOCK}.querySelectorAll('.words li').length") == 1 and "qwen3-1.7b · 1 file read whole" in window.ev(BLOCK_TEXT), window.ev(BLOCK_TEXT))
+    row(window, "Start the shop")
+    window.until(f"{TITLE} === 'Start the shop' && {BLOCK_TEXT}.includes('Explain with the model')")
+    row(window, "Merge discounts")
+    report.check("and it is there on the way back", window.until(f"{BLOCK_TEXT}.includes('regular buyers')") and len(model.asked) == 1)
+
+    (folder / ".env").write_text("API_KEY=hunter2\n")
+    window.ev(AGAIN)
+    row(window, "Not committed yet")
+    window.until(f"{TITLE} === 'Not committed yet' && document.querySelector('.history article').textContent.includes('.env')")
+    model.hold = True
+    window.ev(f"{BLOCK}.querySelector('.ask').click()")
+    window.until(f"{BLOCK_TEXT}.includes('regular buyers')")
+    window.ev(f"{BLOCK}.querySelector('.stop').click()")
+    report.check("stop ends it, keeping what was said", window.until(f"{BLOCK_TEXT}.includes('Stopped.') && {BLOCK_TEXT}.includes('Explain again')"))
+    model.hold = False
+    window.ev(f"{BLOCK}.querySelector('.ask').click()")
+    window.until(f"{BLOCK_TEXT}.includes('file read whole')")
+    report.check("a secret file's content is not sent", "hunter2" not in "".join(model.asked))
+    report.check("and it is listed as left out", ".env · it may hold secrets" in window.ev(BLOCK_TEXT), window.ev(BLOCK_TEXT))
+    window.ev(f"{BLOCK}.querySelector('details').open = true")
+    window.ev(f"{BLOCK}.scrollIntoView()")
+    (folder / "app.py").write_text("PRICE = 4\n")
+    window.ev(AGAIN)
+    report.check("uncommitted changes that moved on are said to have", window.until(f"{BLOCK_TEXT}.includes('The folder has changed since')"))
+    (folder / "app.py").write_text("PRICE = 3\n")
+    (folder / ".env").unlink()
+    window.ev(AGAIN)
+    settle(0.8)
+
+
 def large_and_odd_changes(report: Report, window: Window, folder: Path) -> None:
     """Many lines, a lone carriage return, a repository inside the folder."""
     for name in ("one.txt", "two.txt"):
@@ -172,7 +239,11 @@ def main(out: Path) -> int:
     report = Report()
     reads: list[str] = []
     counted(reads)
-    core = start_core(out / "history")
+    model = Model()
+    core = start_core(out / "history", explainer=lambda bus: Explainer(
+        bus, lambda: "http://model", lambda: ("qwen3-1.7b", 8192), root=out / "history" / "explanations",
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+    ))  # fmt: skip
     window = Window(1400, 820)
     try:
         folder = core.home / "shop"
@@ -316,6 +387,7 @@ def main(out: Path) -> int:
         window.until("!document.querySelector('.reader')")
         (folder / "big.txt").unlink()
 
+        explained(report, window, folder, model)
         large_and_odd_changes(report, window, folder)
 
         window.ev(ESCAPE)
@@ -345,6 +417,10 @@ def main(out: Path) -> int:
             " return h.scrollWidth <= h.clientWidth + 1 && s.right <= innerWidth + 1 && s.width > 300; })()"
         )
         report.check("at size 15 the header and the details fit the window", inside)
+        window.ev(f"{BLOCK}.querySelector('.ask').click()")
+        window.until(f"{BLOCK_TEXT}.includes('regular buyers') && !{BLOCK}.querySelector('.stop')")
+        fits = window.ev(f"(() => {{ const s = {BLOCK}; return s.scrollWidth <= s.clientWidth + 1; }})()")
+        report.check("and the explanation, in the interface's language", fits and "Пояснити знову" in window.ev(BLOCK_TEXT), window.ev(BLOCK_TEXT))
         window.snap(out / "shots" / "history-uk-dark-15.png")
         window.ev("document.querySelector('.history .read').click()")
         window.until("!!document.querySelector('.reader pre')")

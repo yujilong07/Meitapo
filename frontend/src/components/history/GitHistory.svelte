@@ -221,7 +221,7 @@
         {#if unread}
           <p class="empty">{unread}</p>
         {:else if detail}
-          {#key detail.hash}<CommitView {detail} onopen={follow} onread={(file) => (reading = file)} />{/key}
+          {#key detail.hash}<CommitView project={project.id} {detail} onopen={follow} onread={(file) => (reading = file)} />{/key}
         {/if}
       </div>
     </div>

@@ -197,10 +197,13 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     check_stats.py" (Gemma 4 12B reviewing Qwen3   runs is where the fix belongs
     1.7B's py-average; sent back, it asked the
     user which file to change)
+    goes round while explaining a commit (as      the explanation is cut where the repeat starts
+    Qwen3 1.7B went round in an answer)           and says that it was
 """
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import shlex
@@ -214,6 +217,9 @@ from scripted import call, cut, run_task, sse, words
 from meitapo.agent import trial
 from meitapo.app import chat as chat_module
 from meitapo.app.chat import Message, ToolCall
+from meitapo.app.events import EventBus
+from meitapo.app.explainer import Explainer
+from meitapo.history import Detail, FileChange
 
 
 @pytest.fixture
@@ -2201,3 +2207,31 @@ def test_fixes_a_server_into_one_that_serves_nothing(home: Path, tmp_path: Path,
     )  # fmt: skip
     trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
     assert [c.status for c in trials][:2] == ["error", "error"] and "opened no port" in trials[1].output
+
+
+_ROUND = "it adds the price, then it adds the price, " * 60  # no sentence ever ends
+_POINT = '- The git panel includes the project\'s menu, "Git history…", and decision 111.\n'
+
+
+@pytest.mark.parametrize(
+    "pieces, longest",
+    [([_ROUND], 600), (["The history is shown now.\n", *[_POINT] * 6], 120)],
+    ids=["no sentence ends", "one point over and over"],
+)
+def test_an_explanation_that_goes_round_is_cut(tmp_path: Path, pieces: list[str], longest: int):
+    """A whole sentence said twice is cut at once, as in the chat; with none ending, the text itself shows it."""
+    reply = sse(*({"content": piece} for piece in pieces))
+    svc = Explainer(
+        EventBus(), lambda: "http://model", lambda: ("qwen3-1.7b", 4096), root=tmp_path,
+        client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=reply))),
+    )  # fmt: skip
+    found = Detail(hash="a" * 40, message="Raise", files=(FileChange(path="app.py", patch="@@ -1 +1 @@\n-1\n+2"),))
+
+    async def scenario():
+        svc.start("p", found.hash, found, "en")
+        await svc.settled("p", found.hash)
+        return svc.get("p", found.hash, "en")
+
+    made = asyncio.run(scenario())
+    assert (made.status, made.cut) == ("done", "loop")
+    assert len(made.text) < longest

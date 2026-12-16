@@ -664,7 +664,25 @@ export interface Download {
   model_id: string | null;
 }
 
+/** A commit (or what is not committed) explained by the model (app/explainer.py). */
+export interface Explanation {
+  project: string;
+  what: string; // a commit's hash, or "working"
+  model: string;
+  status: "waiting" | "writing" | "done" | "stopped" | "error";
+  text: string;
+  cut: "" | "length" | "loop"; // why the answer is not whole
+  read: number; // files the model got whole
+  partly: string[]; // got only the beginning of
+  left_out: { path: string; why: string }[];
+  error_code: string | null;
+  error: string | null;
+  stale: boolean; // the changes not committed moved on since
+  created: number;
+}
+
 export type AppEvent = (
+  | { type: "explanation"; explanation: Explanation }
   | { type: "review"; review: Review }
   | { type: "reveal"; chat_id: string }
   | { type: "reviews"; reviews: ReviewSummary[] }

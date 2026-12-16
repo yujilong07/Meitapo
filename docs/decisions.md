@@ -2694,3 +2694,17 @@ submodule). A repository made with `git init --separate-git-dir` is therefore no
 The reader of a commit's changes draws files up to 3000 diff lines; the rest open on a click. Drawing all of up to
 20,000 lines holds up a weak machine's window. Drawing each file as it scrolls into view was not taken: WebKit keeps no
 scroll position when content above grows, so the page would jump.
+
+## 115. The local model explains a commit: prose, on request, kept by hash and language (2026-12-16)
+
+The history shows what changed; the model says what it means. On a button, never by itself: the model has one slot, and
+explanations are written one at a time. The answer is streamed Markdown, not a JSON form as a review's is: there is
+nothing for the app to check in it, and the reader sees it grow. A commit's is kept (hash and language never go stale);
+uncommitted changes' is not, and says when they have moved on. Secret files' content is never given, nor binary or
+generated ones'; the diff takes at most about half the context, small files whole, big ones cut, and the answer says
+which. A repeat is cut as in the chat (by sentence and by characters).
+
+What real runs changed. A file list with line counts came back as the answer, so the counts are not given and a file with
+a diff is named only over it. A three-line change asked for a list was padded by repeating, so a small change is asked
+for a few sentences. Instructed in English, Qwen3 1.7B answered big commits in English, so the instruction is in the
+reply's language. Its Ukrainian stays weak and it still goes round on big commits; Qwen3.5 9B explains them well.

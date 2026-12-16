@@ -19,6 +19,12 @@ SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock",
 SKIP_DIRS = {"node_modules", "dist", "build", "vendor", "__pycache__", ".venv"}
 
 
+def is_generated(path: str) -> bool:
+    """A file nobody writes by hand, by where it is and what it is called."""
+    name = path.rsplit("/", 1)[-1]
+    return name in SKIP_NAMES or name.endswith(SKIP_SUFFIXES) or bool(SKIP_DIRS & set(path.split("/")[:-1]))
+
+
 @dataclass
 class Hunk:
     header: str
@@ -43,12 +49,11 @@ class FileDiff:
         return sum(1 for h in self.hunks for line in h.lines if line.startswith("-"))
 
     def skip_reason(self) -> str | None:
-        name = self.path.rsplit("/", 1)[-1]
         if self.binary:
             return "binary"
         if self.status == "deleted":
             return "deleted"
-        if name in SKIP_NAMES or name.endswith(SKIP_SUFFIXES) or SKIP_DIRS & set(self.path.split("/")[:-1]):
+        if is_generated(self.path):
             return "generated"
         if not self.hunks:
             return "no text changes"

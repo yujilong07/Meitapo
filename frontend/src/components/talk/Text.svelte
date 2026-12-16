@@ -4,7 +4,7 @@
 <script lang="ts">
   import MessageCircleQuestion from "@lucide/svelte/icons/message-circle-question-mark";
   import { t } from "../../lib/i18n";
-  import { blockRenderer, renderMarkdown } from "../../lib/markdown";
+  import { blockRenderer, copyCode, renderMarkdown } from "../../lib/markdown";
   import { app, send } from "../../lib/store.svelte";
   import type { Message } from "../../lib/types";
 
@@ -37,22 +37,13 @@
     picked = true;
     send(option).catch(() => (picked = false));
   }
-
-  function onClick(event: MouseEvent) {
-    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-copy]");
-    const code = button?.closest(".code-block")?.querySelector("code");
-    if (!button || !code) return;
-    navigator.clipboard.writeText(code.textContent ?? "");
-    button.textContent = t("message.copied");
-    setTimeout(() => (button.textContent = t("message.copy")), 1500);
-  }
 </script>
 
 {#if question}
   <div class="question">
     <b><MessageCircleQuestion size={14} />{t("talk.asks")}</b>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="markdown" onclick={onClick}>{#each html as block, i (i)}{@html block}{/each}</div>
+    <div class="markdown" onclick={copyCode}>{#each html as block, i (i)}{@html block}{/each}</div>
     {#if message.options.length}
       <div class="opts">
         {#each message.options as option, i (i)}
@@ -64,7 +55,7 @@
   </div>
 {:else if message.content}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="ai markdown" class:streaming class:repeat={message.repeat} onclick={onClick}>{#each html as block, i (i)}{@html block}{/each}</div>
+  <div class="ai markdown" class:streaming class:repeat={message.repeat} onclick={copyCode}>{#each html as block, i (i)}{@html block}{/each}</div>
 {:else if streaming}
   <div class="dots" aria-label="…"><i></i><i></i><i></i></div>
 {/if}

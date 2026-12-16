@@ -21,6 +21,7 @@ full, or when the text goes round in a loop (agent/loops.py).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 import httpx
@@ -33,6 +34,20 @@ _room: dict[str, int] = {}  # model server URL -> room its model needed so far
 
 class StructuredError(RuntimeError):
     pass
+
+
+_THINK_TAG = re.compile(r"<think>.*?</think>|</?think>", re.DOTALL)
+
+
+def without_thoughts(text: str) -> str:
+    """An answer without the thinking models leak into it (`<think>` tags, even with thinking off)."""
+    return _THINK_TAG.sub("", text)
+
+
+def too_long(status: int, body: str) -> bool:
+    """The model's server refused the prompt as longer than its context (llama.cpp's
+    `exceed_context_size_error`)."""
+    return status == 400 and ("exceed_context_size" in body or "exceeds the available context size" in body)
 
 
 async def ask_json(

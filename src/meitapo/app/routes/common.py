@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from meitapo.agent.mcp import McpHub
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
+from meitapo.app.explainer import Explainer
 from meitapo.app.github import GithubService
 from meitapo.app.jira import JiraService
 from meitapo.app.market import ModelMarket
@@ -45,6 +46,7 @@ class AppContext:
     jira: JiraService | None = None  # Jira Cloud issues through its REST API (app/jira.py)
     pulls: PullWatcher | None = None  # the pull requests Meitapo merges when they are ready (app/pulls.py)
     previews: PreviewService | None = None  # the previews of what the model built, running (app/preview.py)
+    explainer: Explainer | None = None  # commits explained by the model (app/explainer.py)
     # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
     notify: Callable[[str, str, str, Kind, bool], bool] | None = None
     # Shows a project's folder in the file manager (app/folders.py); None where there is no desktop (tests).

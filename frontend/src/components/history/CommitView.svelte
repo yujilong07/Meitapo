@@ -9,10 +9,15 @@
   import { lang, t, tf, tn } from "../../lib/i18n";
   import type { GitDetail } from "../../lib/types";
   import DiffBlock from "../DiffBlock.svelte";
+  import Explanation from "./Explanation.svelte";
   import Refs from "./Refs.svelte";
 
-  let { detail, onopen, onread }: { detail: GitDetail; onopen: (hash: string) => void; onread: (path: string) => void } =
-    $props();
+  let {
+    project,
+    detail,
+    onopen,
+    onread,
+  }: { project: string; detail: GitDetail; onopen: (hash: string) => void; onread: (path: string) => void } = $props();
 
   const full = new Intl.DateTimeFormat(lang, { dateStyle: "long", timeStyle: "short" });
   const subject = $derived(detail.message.split("\n")[0]);
@@ -66,6 +71,8 @@
     <h3>{t("history.uncommitted")}</h3>
     <p class="body">{t("history.uncommitted.text")}</p>
   {/if}
+
+  {#if detail.files.length}<Explanation {project} {detail} />{/if}
 
   <div class="total">
     <span class="cap">{tn("history.files", detail.files.length + detail.more_files)}</span>
