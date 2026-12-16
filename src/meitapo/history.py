@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict
 
 from meitapo import gitread
 from meitapo.errors import Refusal
-from meitapo.github.pull import is_secret
 from meitapo.review.diff import FileDiff, Hunk, parse_diff
 from meitapo.review.source import MAX_NEW_FILE_BYTES
 
@@ -302,7 +301,7 @@ def _files(diffs: Iterable[tuple[FileDiff, bool]]) -> tuple[FileChange, ...]:
             path=found.path, old_path=found.old_path, status=found.status, additions=found.additions,
             deletions=found.deletions, binary=found.binary, patch="\n".join(kept),
             truncated=0 < len(kept) < len(lines), omitted=too_big or bool(lines and not kept),
-            secret=is_secret(found.path) or bool(found.old_path and is_secret(found.old_path)),
+            secret=found.secret,
         ))  # fmt: skip
     return tuple(out)
 

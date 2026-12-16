@@ -231,6 +231,20 @@ def test_the_diff_the_model_reads_has_the_change_the_new_files_and_a_limit(repo:
     assert pull.diff_text(repo, [], cli.run) == ""
 
 
+def test_the_model_never_reads_a_secret_files_content(repo: Path):
+    (repo / ".env").write_text("API_KEY=old\n")
+    sh(repo, "add", "-f", ".env")
+    sh(repo, "commit", "-qm", "settings")
+    (repo / ".env").write_text("API_KEY=hunter2\n")
+    (repo / "app.py").write_text("print('two')\n")
+    text = pull.diff_text(repo, [".env", "app.py"], cli.run)
+    assert "+print('two')" in text and "hunter2" not in text
+    assert "print" not in pull.diff_text(repo, [".env"], cli.run)  # nothing else in its place
+    sh(repo, "commit", "-qam", "two")  # committed by hand, on a branch the draft is then written from
+    text = pull.branch_diff(repo, "main", cli.run)
+    assert "+print('two')" in text and "hunter2" not in text and "API_KEY" not in text
+
+
 # -- changing it ----------------------------------------------------------------------------------
 
 

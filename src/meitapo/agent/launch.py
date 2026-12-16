@@ -24,7 +24,7 @@ from pathlib import Path
 import httpx
 
 from meitapo.agent import structured
-from meitapo.github.pull import is_secret
+from meitapo.secretfiles import is_secret
 
 COMMAND_LENGTH = 1000
 MAKE_TARGETS = ("run", "start", "serve", "dev")

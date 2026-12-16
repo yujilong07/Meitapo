@@ -34,6 +34,8 @@ the internet except model downloads and, when the user approves it, web search.
    ├──► app/explainer.py (a commit explained by the local model: streamed, one at a time, kept by hash and
    │                      language; explain.py chooses what of the diff it is given and words the question;
    │                      decision 115)
+   ├──► secretfiles.py (which files hold secrets, by name: never committed by the app, their diffs never
+   │                    given to the model; decision 116)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or

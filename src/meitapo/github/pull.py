@@ -19,16 +19,17 @@ Errors the user sees are Refusals with codes the interface translates.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Literal
 
 from meitapo.errors import Refusal
 from meitapo.github.cli import DETAIL_LENGTH, Runner
+from meitapo.review.diff import without_secrets
+from meitapo.secretfiles import is_secret  # such a file is never committed by the app, and listed with why
 
 GIT_TIMEOUT = 30.0
 PUSH_TIMEOUT = 120.0
@@ -36,15 +37,6 @@ BRANCH_PREFIX = "meitapo/"
 BRANCH_LENGTH = 100
 DIFF_LENGTH = 6000  # characters of the diff the model reads to describe the change
 _BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$")
-# Files that hold a secret: never committed by the app, listed with the reason. (`.env.example` and its
-# like are the shape of a secret file, not a secret.)
-_SECRET_NAMES = (
-    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_dsa*", "id_ecdsa*",
-    "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials", "credentials.*",
-    "secrets.*", "*.secret", "*.secrets",
-)  # fmt: skip
-_NOT_SECRET = (".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub", "*.pem.pub")
-
 State = Literal["new", "modified", "deleted"]
 
 
@@ -60,14 +52,6 @@ class Committed:
     branch: str
     commit: str  # the new commit's id
     previous: str  # the branch the user was on ("" when detached): where they can return
-
-
-def is_secret(path: str) -> bool:
-    """The file's name is one that holds a secret (a key, a token, a login)."""
-    name = PurePosixPath(path).name
-    if any(fnmatch.fnmatchcase(name, pattern) for pattern in _NOT_SECRET):
-        return False
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in _SECRET_NAMES)
 
 
 def check_branch(name: str) -> str:
@@ -180,12 +164,12 @@ def changed_files(folder: Path, runner: Runner) -> list[Changed]:
 
 def diff_text(folder: Path, files: Sequence[str], runner: Runner, limit: int = DIFF_LENGTH) -> str:
     """The change as the model reads it to describe it: the diff of the tracked files against HEAD,
-    and the names of the new ones, cut to `limit` characters."""
+    and the names of the new ones, cut to `limit` characters. No secret file's content."""
     if not files:
         return ""
     top = top_of(folder, runner)  # the paths are the repository's: git reads them from its top, not from the project's folder
     done = _git(top, ["diff", "HEAD", "--no-color", "--unified=2", "--", *files], runner)
-    text = done.stdout if done.returncode == 0 else ""
+    text = without_secrets(done.stdout) if done.returncode == 0 else ""
     tracked = _git(top, ["ls-files", "--", *files], runner)
     listed = set(tracked.stdout.splitlines()) if tracked.returncode == 0 else set()
     new = [name for name in files if name not in listed]
@@ -195,9 +179,10 @@ def diff_text(folder: Path, files: Sequence[str], runner: Runner, limit: int = D
 
 
 def branch_diff(folder: Path, base: str, runner: Runner, limit: int = DIFF_LENGTH) -> str:
-    """What the commits on this branch add to `origin/<base>` (for a pull request whose commit is made)."""
+    """What the commits on this branch add to `origin/<base>` (for a pull request whose commit is made),
+    without a secret file's content."""
     done = _git(folder, ["diff", "--no-color", "--unified=2", f"refs/remotes/origin/{base}...HEAD"], runner)
-    text = done.stdout if done.returncode == 0 else ""
+    text = without_secrets(done.stdout) if done.returncode == 0 else ""
     return text if len(text) <= limit else text[:limit] + "\n[...cut]"
 
 

@@ -2708,3 +2708,12 @@ What real runs changed. A file list with line counts came back as the answer, so
 a diff is named only over it. A three-line change asked for a list was padded by repeating, so a small change is asked
 for a few sentences. Instructed in English, Qwen3 1.7B answered big commits in English, so the instruction is in the
 reply's language. Its Ukrainian stays weak and it still goes round on big commits; Qwen3.5 9B explains them well.
+
+## 116. No diff gives the model a secret file's content (2026-12-16)
+
+The history and its explanations held `.env` and its like back from the model; the code review and the draft of a pull
+request's description did not. One rule now, by the file's name (secretfiles.py), for every diff the model reads; a
+renamed file is judged by its old name too. A review shows such a file as skipped and says why.
+
+The price: a source file named like one (`credentials.py`) is not reviewed either. Looking for secrets in the content
+was not taken: it misses what it does not know, and a miss here cannot be undone.

@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal
 
+from meitapo.secretfiles import is_secret
+
 FileStatus = Literal["added", "modified", "deleted", "renamed"]
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
@@ -48,7 +50,14 @@ class FileDiff:
     def deletions(self) -> int:
         return sum(1 for h in self.hunks for line in h.lines if line.startswith("-"))
 
+    @property
+    def secret(self) -> bool:
+        """By its name, the one it has or the one it had: its content is not the model's to read."""
+        return is_secret(self.path) or bool(self.old_path and is_secret(self.old_path))
+
     def skip_reason(self) -> str | None:
+        if self.secret:
+            return "secret"
         if self.binary:
             return "binary"
         if self.status == "deleted":
@@ -78,6 +87,12 @@ class FileDiff:
                     number += 1
         text = "\n".join(out)
         return text if len(text) <= limit else text[:limit] + "\n[… the rest of this file's diff was cut]"
+
+
+def without_secrets(text: str) -> str:
+    """A diff without the files that hold secrets: what is left may be given to the model."""
+    parts = re.split(r"(?m)^(?=diff --git )", text)
+    return "".join(part for part in parts if not any(f.secret for f in parse_diff(part)))
 
 
 def parse_diff(text: str) -> list[FileDiff]:

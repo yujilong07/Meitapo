@@ -47,7 +47,7 @@ from meitapo.agent.launch import COMMAND_LENGTH
 from meitapo.app import faults
 from meitapo.app.events import EventBus
 from meitapo.errors import Refusal
-from meitapo.github.pull import is_secret
+from meitapo.secretfiles import is_secret
 
 log = logging.getLogger(__name__)
 

@@ -277,6 +277,22 @@ def test_an_answer_of_the_wrong_shape_never_leaves_a_review_running(repo: Path, 
     # A file that failed says why as a code the interface has words for, the detail kept.
     assert all(f.error_code == "review.bad_answer" and f.error for f in review.files if f.state == "error")
 
+@pytest.mark.parametrize("renamed", [False, True], ids=["changed", "renamed away"])
+def test_a_secret_files_content_never_reaches_the_model(repo: Path, tmp_path: Path, renamed: bool):
+    (repo / ".env").write_text("API_KEY=hunter2\nA=1\nB=2\n")
+    git(repo, "add", "-f", ".env")
+    git(repo, "commit", "-qm", "settings")
+    if renamed:  # the old name says what it holds
+        git(repo, "mv", ".env", "settings.txt")
+    (repo / ("settings.txt" if renamed else ".env")).write_text("API_KEY=hunter2\nA=1\nB=3\n")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    requests: list = []
+    review = run_review(service(repo, tmp_path, requests), "~/proj")
+    assert review.status == "done" and "hunter2" not in json.dumps(requests)
+    held_back = "settings.txt" if renamed else ".env"
+    assert {f.path: f.skipped for f in review.files} == {"calc.py": None, held_back: "secret"}
+
+
 def test_a_stale_fix_is_refused(repo: Path, tmp_path: Path):
     (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
     svc = service(repo, tmp_path, [])
