@@ -44,5 +44,6 @@ Short sentences, no recap of the whole session.
 Offer one (do not start it unasked) when the change touches a security boundary
 (`app/server.py`, `agent/workspace.py`, `agent/web.py`, approvals in `app/chat.py`,
 `agent/tools.py`), or is large (roughly 300+ changed lines). When the owner agrees,
-run `/code-review` on the branch: a reviewer with no memory of how the code was written.
+run `/code-review medium` (another level only if the owner names it) on the branch: a reviewer with no
+memory of how the code was written. Without a level it may run at the session's, which costs many times more.
 At most two review passes per change; fix what they confirm, then hand off again.
