@@ -226,7 +226,7 @@
               {/if}
 
               {#if finding.change}
-                <div class="fix"><DiffBlock diff={finding.change.diff} maxHeight={240} /></div>
+                <div class="fix"><DiffBlock diff={finding.change.diff} path={file.path} maxHeight={240} /></div>
                 <div class="fix-actions">
                   {#if finding.change.status === "pending"}
                     <span class="approval-hint">{t("review.fix.approval")}</span>
@@ -250,6 +250,7 @@
                   <span>{t("review.fix")}</span>
                   <DiffBlock
                     diff={[...finding.old_code.split("\n").map((line) => "-" + line), ...finding.new_code.split("\n").map((line) => "+" + line)].join("\n")}
+                    path={file.path}
                     maxHeight={180}
                   />
                   <button class="btn ghost small" disabled={busy === finding.id} onclick={() => act(finding.id, () => proposeFix(finding.id))}>
@@ -265,7 +266,7 @@
               <span class="chevron" class:open={openDiffs[file.path]}><ChevronRight size={14} /></span>
               {t(openDiffs[file.path] ? "review.file.hideDiff" : "review.file.diff")}
             </button>
-            {#if openDiffs[file.path]}<div class="diff" id={fileId(file.path) + "-diff"}><DiffBlock diff={file.patch} maxHeight={560} focusLine={focusLines[file.path] ?? null} /></div>{/if}
+            {#if openDiffs[file.path]}<div class="diff" id={fileId(file.path) + "-diff"}><DiffBlock diff={file.patch} path={file.path} maxHeight={560} focusLine={focusLines[file.path] ?? null} /></div>{/if}
           {/if}
         </section>
       {/each}

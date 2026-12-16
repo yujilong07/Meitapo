@@ -183,10 +183,10 @@
   });
 
   // what the row shows under it
-  const output = $derived.by((): { text: string; end?: boolean; kind?: "diff" } | null => {
+  const output = $derived.by((): { text: string; end?: boolean; kind?: "diff"; path?: string } | null => {
     if (asksAccess) return null;
     if (call.change) {
-      return { text: hunks(call.change.diff), kind: "diff" };
+      return { text: hunks(call.change.diff), kind: "diff", path: call.change.path };
     }
     if (call.command) return { text: call.command.output, end: true };
     if (call.status === "rejected") return null;
@@ -291,7 +291,7 @@
     {/if}
   {/if}
   {#if mcpArgs}<Out text={mcpArgs} open={awaiting} />{/if}
-  {#if output}<Out text={output.text} kind={output.kind} end={output.end} open={awaiting} />{/if}
+  {#if output}<Out text={output.text} kind={output.kind} path={output.path} end={output.end} open={awaiting} />{/if}
 
   {#if awaiting && !asksAccess && suggest.length}
     <div class="always">

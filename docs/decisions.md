@@ -2671,3 +2671,15 @@ never looks into a submodule's files, forbids fetching, and tells git the work t
 bare repository is not read). The overrides are `-c` options: they work on every git, unlike the environment variables
 decision 109 chose (git 2.31 and later); a filter whose name holds `=` cannot be named that way, and such a repository is
 not read. New files of the uncommitted changes are read by Meitapo itself, not by a git process each.
+
+## 113. Diffs are numbered and coloured, and read side by side on the whole window (2026-12-16)
+
+The owner found the changes hard to read: coloured lines without numbers, in a narrow pane. Every diff (history, review,
+a chat's approval card) now has line numbers on both sides, the file's syntax colours and the changed words marked. A
+commit's changes also open over the whole window, its files on the left, in one column or the old beside the new; the
+choice is kept in the appearance settings, since the window keeps nothing itself.
+
+The numbers are not part of the text, so a copy of a diff is clean. Words are marked only when two lines share half of the
+shorter and a quarter of the longer: on rewritten lines the marks were noise. highlight.js was already bundled. A diff
+library (diff2html, Monaco) was not taken: a new dependency to keep in step with the page's CSP and the app's look, for
+what is a few hundred lines.

@@ -123,9 +123,11 @@ when every check passes.
 ## Files
 
 - `check_history.py`: a project's git history: a real repository with a branch, a merge, a tag and uncommitted
-  changes, opened from the project's menu: the graph and its lanes, a commit's details and diffs, its parents, the
-  arrow keys (not from the commit's pane), search, one file, one branch, a folder without git, and the header and the
-  panes at size 15 in Ukrainian, dark, teal.
+  changes, opened from the project's menu: the graph and its lanes, a commit's details and diffs (numbers, colours,
+  the changed words marked, and read on the whole window in one column or side by side), its parents, the
+  arrow keys (not from the commit's pane), search, one file, one branch, that an open history reads nothing by
+  itself, a commit that cannot be read, a folder without git, and the header and the panes at size 15 in Ukrainian,
+  dark, teal.
 - `webkit_driver.py`: starts the core, opens the window, and has the helpers the scripts share
   (evaluate, wait, click, type, snapshot, the report of checks).
 - `check_panes.py`, `check_projects.py`: the scenarios.

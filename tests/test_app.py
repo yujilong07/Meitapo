@@ -695,14 +695,14 @@ def test_the_appearance_is_kept_by_the_core_and_served_with_the_page(tmp_path: P
     with TestClient(app, base_url=ORIGIN) as client:
         assert served(client.get("/").text)["theme"] == "system"
         look = {"theme": "dark", "accent": "teal", "density": "compact", "size": 16, "language": "en",
-                "reduce_motion": True, "detail": "brief", "sidebar_width": 236, "list_width": 336}
+                "reduce_motion": True, "detail": "brief", "sidebar_width": 236, "list_width": 336, "diff_view": "split"}
         shown = client.patch("/api/settings", headers=headers, json={"appearance": look}).json()
         assert shown["appearance"] == look
         page = client.get("/")
         assert page.headers["Cache-Control"] == "no-store" and "script-src 'self'" in page.headers["Content-Security-Policy"]
         assert served(page.text) == look
         assert client.get("/index.html").text == page.text
-        for bad in ({"size": 40}, {"theme": "neon"}, {"accent": "neon"}, {"detail": "tiny"}):
+        for bad in ({"size": 40}, {"theme": "neon"}, {"accent": "neon"}, {"detail": "tiny"}, {"diff_view": "wide"}):
             assert client.patch("/api/settings", headers=headers, json={"appearance": look | bad}).status_code == 422
     assert load_settings(tmp_path / "settings.json").appearance.accent == "teal"
     (tmp_path / "settings.json").write_text('{"speed": "fast"}')  # saved by a version without it

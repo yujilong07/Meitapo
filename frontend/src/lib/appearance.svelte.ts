@@ -10,6 +10,7 @@ export type Accent = "blue" | "teal" | "purple" | "pink" | "graphite";
 export type Density = "normal" | "compact";
 export type Language = "system" | "uk" | "en";
 export type Detail = "full" | "brief";
+export type DiffView = "unified" | "split";
 
 export interface Appearance {
   theme: Theme;
@@ -21,6 +22,7 @@ export interface Appearance {
   detail: Detail; // the timeline: each action with its details, or one row each (opened by a click)
   sidebar_width: number; // px: the edge between the sidebar and the task list (PANES)
   list_width: number; // px: the edge between the task list and the work pane (PANES)
+  diff_view: DiffView; // a diff read on the whole window: one column, or the old beside the new
 }
 
 /** The widths the edges between the panes can take, and where they start. */
@@ -43,6 +45,7 @@ export const DEFAULT_LOOK: Appearance = {
   detail: "full",
   sidebar_width: PANES.sidebar.fallback,
   list_width: PANES.list.fallback,
+  diff_view: "unified",
 };
 
 /** A width kept as a whole number in its range; anything else is the default. */
@@ -72,6 +75,7 @@ function loadAppearance(): Appearance {
     detail: pick(saved.detail, ["full", "brief"] as const, DEFAULT_LOOK.detail),
     sidebar_width: inRange(saved.sidebar_width, PANES.sidebar),
     list_width: inRange(saved.list_width, PANES.list),
+    diff_view: pick(saved.diff_view, ["unified", "split"] as const, DEFAULT_LOOK.diff_view),
   };
 }
 

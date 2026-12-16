@@ -130,6 +130,10 @@ def main(out: Path) -> int:
         report.check("its changed file is listed", "app.py" in window.ev("document.querySelector('.history article').textContent"))
         window.until("!!document.querySelector('.history article pre')")
         report.check("with its diff", "+PRICE = 3" in window.ev("document.querySelector('.history article pre').textContent"))
+        marks = window.ev("[...document.querySelectorAll('.history article pre mark')].map((m) => m.textContent)")
+        report.check("the words that changed are marked", marks == ["2", "3"], str(marks))
+        numbers = window.ev("[...document.querySelectorAll('.history article pre [data-nums]')].map((l) => l.dataset.nums.trim())")
+        report.check("lines are numbered on both sides", numbers == ["1", "1"], str(numbers))
         window.snap(out / "shots" / "history.png")
 
         settle(0.5)
@@ -159,6 +163,26 @@ def main(out: Path) -> int:
         report.check("a merge shows what it brought in and both parents", "discounts.py" in text and window.ev("document.querySelectorAll('.history .parent').length") == 2)
         window.until("!!document.querySelector('.history article pre')")
         report.check("its diff", "+def discount(orders):" in window.ev("document.querySelector('.history article pre').textContent"))
+        report.check("code is highlighted", window.ev("document.querySelector('.history article pre .hljs-keyword')?.textContent") == "def")
+
+        window.ev("document.querySelector('.history .read').click()")
+        report.check("the changes open over the whole window", window.until("!!document.querySelector('.reader pre')"))
+        report.check(
+            "with the files beside them",
+            window.ev("document.querySelectorAll('.reader nav button').length") == 1
+            and window.ev("document.querySelector('.reader .diffs').getBoundingClientRect().width") > 900,
+        )
+        window.click_text(".reader .mode button", "Side by side")
+        window.until("!!document.querySelector('.reader pre .pair')")
+        report.check("side by side, the old on the left and the new on the right", window.ev("document.querySelectorAll('.reader pre .pair').length") == 2)
+        settle(0.5)
+        saved = json.loads((out / "history" / "settings.json").read_text())["appearance"]["diff_view"]
+        report.check("and the choice is kept", saved == "split", saved)
+        window.snap(out / "shots" / "reader.png")
+        window.click_text(".reader .mode button", "One column")
+        report.check("one column again", window.until("!document.querySelector('.reader pre .pair')"))
+        window.ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        report.check("Escape goes back to the commit, not out", window.until(f"!document.querySelector('.reader') && {TITLE} === 'Merge discounts'"))
         window.ev("document.querySelectorAll('.history .parent')[1].click()")
         window.until(f"{TITLE} === 'Add discounts for regular buyers'")
         report.check("a parent opens that commit, with its message body", "Ten percent" in window.ev("document.querySelector('.history article').textContent"))
@@ -236,6 +260,14 @@ def main(out: Path) -> int:
         )
         report.check("at size 15 the header and the details fit the window", inside)
         window.snap(out / "shots" / "history-uk-dark-15.png")
+        window.ev("document.querySelector('.history .read').click()")
+        window.until("!!document.querySelector('.reader pre')")
+        window.click_text(".reader .mode button", "Поруч")
+        window.until("!!document.querySelector('.reader pre .pair')")
+        settle(0.5)
+        fits = window.ev("(() => { const d = document.querySelector('.reader .diffs'); return d.scrollWidth <= d.clientWidth + 1 && d.getBoundingClientRect().right <= innerWidth + 1; })()")
+        report.check("side by side fits there too", fits)
+        window.snap(out / "shots" / "reader-uk-dark-15.png")
         problems = window.problems()
         report.check("no errors there either", problems == [], str(problems))
     finally:

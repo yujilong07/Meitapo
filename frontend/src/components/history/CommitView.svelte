@@ -3,20 +3,22 @@
 <script lang="ts">
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Copy from "@lucide/svelte/icons/copy";
+  import Maximize from "@lucide/svelte/icons/maximize-2";
   import { untrack } from "svelte";
+  import { FILE_MARK } from "../../lib/diff";
   import { lang, t, tf, tn } from "../../lib/i18n";
-  import type { GitDetail, GitFile } from "../../lib/types";
+  import type { GitDetail } from "../../lib/types";
   import DiffBlock from "../DiffBlock.svelte";
   import Refs from "./Refs.svelte";
 
-  let { detail, onopen }: { detail: GitDetail; onopen: (hash: string) => void } = $props();
+  let { detail, onopen, onread }: { detail: GitDetail; onopen: (hash: string) => void; onread: (path: string) => void } =
+    $props();
 
   const full = new Intl.DateTimeFormat(lang, { dateStyle: "long", timeStyle: "short" });
   const subject = $derived(detail.message.split("\n")[0]);
   const body = $derived(detail.message.slice(subject.length).trim());
   const additions = $derived(detail.files.reduce((sum, f) => sum + f.additions, 0));
   const deletions = $derived(detail.files.reduce((sum, f) => sum + f.deletions, 0));
-  const MARK: Record<GitFile["status"], string> = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 
   // A commit of a few files opens them all; what the user opened or closed stays when it is read again.
   const few = untrack(() => detail.files.length <= 3);
@@ -69,19 +71,26 @@
     <span class="cap">{tn("history.files", detail.files.length + detail.more_files)}</span>
     <span class="add">+{additions}</span><span class="del">−{deletions}</span>
     {#if detail.parents.length > 1}<span class="faint">{t("history.merge.note")}</span>{/if}
+    <span class="sp"></span>
+    {#if detail.files.length}
+      <button class="btn ghost small read" onclick={() => onread(detail.files[0].path)}><Maximize size={13} />{t("history.read")}</button>
+    {/if}
   </div>
   <ul>
     {#each detail.files as file (file.path)}
       <li>
+        <div class="line">
         <button class="file" aria-expanded={open(file.path)} onclick={() => (toggled[file.path] = !open(file.path))}>
           <span class="chevron" class:open={open(file.path)}><ChevronRight size={13} /></span>
-          <span class="mark {file.status}" title={t(`history.status.${file.status}`)}>{MARK[file.status]}</span>
+          <span class="mark {file.status}" title={t(`history.status.${file.status}`)}>{FILE_MARK[file.status]}</span>
           <span class="path">{#if file.old_path}<span class="faint">{file.old_path} → </span>{/if}{file.path}</span>
           {#if !file.binary && !(file.omitted && !file.additions && !file.deletions)}<span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span>{/if}
         </button>
+        <button class="open" title={t("history.read_file")} aria-label={t("history.read_file")} onclick={() => onread(file.path)}><Maximize size={12} /></button>
+        </div>
         {#if open(file.path)}
           {#if file.patch}
-            <DiffBlock diff={file.patch} maxHeight={420} />
+            <DiffBlock diff={file.patch} path={file.path} maxHeight={420} />
           {:else}
             <p class="none">{file.binary ? t("history.binary") : file.omitted ? t("history.omitted") : t("history.no_text")}</p>
           {/if}
@@ -167,11 +176,37 @@
     margin-bottom: 4px;
   }
 
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .sp {
+    flex: 1;
+  }
+
+  .open {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--r-s);
+    color: var(--tertiary);
+  }
+
+  .open:hover {
+    background: var(--hover);
+    color: var(--label);
+  }
+
   .file {
     display: flex;
     align-items: center;
     gap: 7px;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     min-height: 28px;
     padding: 2px 6px;
     border-radius: var(--r-s);

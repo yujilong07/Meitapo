@@ -3,15 +3,18 @@
      start. -->
 <script lang="ts">
   import { t, tn } from "../../lib/i18n";
+  import DiffBlock from "../DiffBlock.svelte";
 
   let {
     text,
     kind = "text",
     end = false,
     open = false,
+    path = "",
   }: {
     text: string;
     kind?: "text" | "diff";
+    path?: string; // the file a diff is of, for its colours
     end?: boolean; // show the last lines when folded
     open?: boolean; // shown whole from the start (a request the user decides on)
   } = $props();
@@ -30,13 +33,15 @@
     if (joined.length <= CHARS) return lines;
     return (end ? "…" + joined.slice(-CHARS) : joined.slice(0, CHARS) + "…").split("\n");
   });
-  const tone = (line: string) =>
-    kind !== "diff" ? "" : line.startsWith("@@") ? "n" : line.startsWith("+") ? "a" : line.startsWith("-") ? "r" : "";
 </script>
 
 {#if text.trim()}
-  <pre class="ao" class:full>{#each shown as line, i (i)}<span class={tone(line)}>{line}
+  {#if kind === "diff"}
+    <div class="ad"><DiffBlock diff={text} {path} wrap maxHeight={full ? 480 : null} rows={full || !folds ? Infinity : LINES} /></div>
+  {:else}
+    <pre class="ao" class:full>{#each shown as line, i (i)}<span>{line}
 </span>{/each}</pre>
+  {/if}
   {#if folds}
     <button class="more" onclick={() => (full = !full)}>{full ? t("act.less") : all.length > 1 ? tn("act.more", all.length) : t("act.more.text")}</button>
   {/if}
@@ -60,16 +65,8 @@
     overflow: auto;
   }
 
-  .a {
-    color: var(--green);
-  }
-
-  .r {
-    color: var(--red);
-  }
-
-  .n {
-    color: var(--tertiary);
+  .ad {
+    margin: 6px 0 0;
   }
 
   .more {

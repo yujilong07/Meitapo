@@ -39,6 +39,7 @@ class Appearance(BaseModel):
     accent: Literal["blue", "teal", "purple", "pink", "graphite"] = "blue"
     density: Literal["normal", "compact"] = "normal"
     size: int = Field(default=13, ge=12, le=16)  # the interface text size in px; all scales with it
+    diff_view: Literal["unified", "split"] = "unified"  # a diff read on the whole window: one column or two
     language: Literal["system", "uk", "en"] = "system"
     reduce_motion: bool = False  # no animations; the system's own setting does the same
     # The timeline of a task: each action with its output, file text or diff ("full"), or

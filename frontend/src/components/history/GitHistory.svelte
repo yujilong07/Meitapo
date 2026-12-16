@@ -14,6 +14,7 @@
   import { gitDetail, gitHistory } from "../../lib/store.svelte";
   import type { GitDetail, GitHistory, Project } from "../../lib/types";
   import CommitView from "./CommitView.svelte";
+  import DiffReader from "./DiffReader.svelte";
   import Refs from "./Refs.svelte";
 
   const PAGE = 300;
@@ -29,6 +30,7 @@
   let chosen = $state<string | null>(null); // a commit's hash; "": what is not committed
   let detail = $state.raw<GitDetail | null>(null);
   let unread = $state<string | null>(null); // why the chosen one cannot be read; the list stays
+  let reading = $state<string | null>(null); // the file the chosen one's changes are read from, over the window
   let list: HTMLElement | undefined = $state();
 
   const filtered = $derived(!!(branch || search.trim() || path.trim()));
@@ -83,7 +85,7 @@
   let shown = 0;
   async function show(hash: string | null) {
     const mine = ++shown;
-    if (hash !== chosen) detail = null;
+    if (hash !== chosen) detail = reading = null;
     chosen = hash;
     unread = null;
     if (hash === null) return;
@@ -119,6 +121,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
+    if (reading !== null || event.defaultPrevented) return; // the reader takes the keys
     // in a field the arrows move the caret, in the commit's pane they scroll its diff
     const taken = !!(event.target as HTMLElement).closest("input, select, textarea, .side");
     if (event.key === "Escape") onclose();
@@ -132,6 +135,9 @@
 <svelte:window onkeydown={keydown} onfocus={load} />
 
 <div class="history">
+  {#if reading !== null && detail?.files.length}
+    <DiffReader {detail} start={reading} onclose={() => (reading = null)} />
+  {:else}
   <header>
     <button class="btn ghost small" onclick={onclose}><ArrowLeft size={14} />{t("settings.back")}</button>
     <h2>{t("history.title")} <span class="faint">· {project.name}</span></h2>
@@ -212,10 +218,11 @@
         {#if unread}
           <p class="empty">{unread}</p>
         {:else if detail}
-          {#key detail.hash}<CommitView {detail} onopen={follow} />{/key}
+          {#key detail.hash}<CommitView {detail} onopen={follow} onread={(file) => (reading = file)} />{/key}
         {/if}
       </div>
     </div>
+  {/if}
   {/if}
 </div>
 
