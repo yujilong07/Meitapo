@@ -7,17 +7,25 @@
   import { untrack } from "svelte";
   import { DRAW_LINES, FILE_MARK, counted, patchLines } from "../../lib/diff";
   import { lang, t, tf, tn } from "../../lib/i18n";
-  import type { GitDetail } from "../../lib/types";
+  import type { GitDetail, GitPull } from "../../lib/types";
   import DiffBlock from "../DiffBlock.svelte";
   import Explanation from "./Explanation.svelte";
+  import PullCard from "./PullCard.svelte";
   import Refs from "./Refs.svelte";
 
   let {
     project,
     detail,
+    pulls,
     onopen,
     onread,
-  }: { project: string; detail: GitDetail; onopen: (hash: string) => void; onread: (path: string) => void } = $props();
+  }: {
+    project: string;
+    detail: GitDetail;
+    pulls: GitPull[]; // the ones it ends or was merged by
+    onopen: (hash: string) => void;
+    onread: (path: string) => void;
+  } = $props();
 
   const full = new Intl.DateTimeFormat(lang, { dateStyle: "long", timeStyle: "short" });
   const subject = $derived(detail.message.split("\n")[0]);
@@ -71,6 +79,8 @@
     <h3>{t("history.uncommitted")}</h3>
     <p class="body">{t("history.uncommitted.text")}</p>
   {/if}
+
+  {#each pulls as pull (pull.number)}<PullCard {pull} />{/each}
 
   {#if detail.files.length}<Explanation {project} {detail} />{/if}
 

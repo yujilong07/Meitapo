@@ -26,7 +26,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from meitapo.errors import Refusal
-from meitapo.github import cli, install, pull
+from meitapo.github import cli, install, listing, pull
 
 Source = Literal["system", "meitapo", ""]
 
@@ -137,6 +137,15 @@ class GithubService:
         if repo is None:
             raise Refusal("the project has no GitHub remote named origin", "github.no_remote")
         return repo
+
+    def pulls(self, folder: Path) -> tuple[str, tuple[listing.Listed, ...]]:
+        """The repository (owner/name) and its pull requests, to draw on its history. Reads only, and with a
+        gh already here: looking never installs one."""
+        repo = self.repo_of(folder)
+        binary = self.program()
+        if binary is None:
+            raise Refusal("there is no GitHub CLI here", "github.no_gh")
+        return repo, listing.list_pulls(binary, repo, self._runner)
 
     def create_issue(self, folder: Path, title: str, body: str) -> IssueMade:
         """Creates the issue in the project's repository. Refuses an empty or too long title

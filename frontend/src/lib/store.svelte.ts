@@ -13,6 +13,7 @@ import type {
   Feature,
   GitDetail,
   GitHistory,
+  GitPulls,
   GithubStatus,
   Hook,
   IssueDraft,
@@ -627,6 +628,11 @@ export async function gitHistory(
 /** What one commit changed; "" for what is not committed yet. */
 export async function gitDetail(projectId: string, hash: string): Promise<GitDetail> {
   return api<GitDetail>(hash ? `/projects/${projectId}/commits/${hash}` : `/projects/${projectId}/history/working`);
+}
+
+/** The pull requests of the project's repository on GitHub, for its history. */
+export async function gitPulls(projectId: string): Promise<GitPulls> {
+  return api<GitPulls>(`/projects/${projectId}/pulls`);
 }
 
 /** What the model said of a commit ("working": of what is not committed), if it was asked. */

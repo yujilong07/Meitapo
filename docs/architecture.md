@@ -20,7 +20,8 @@ the internet except model downloads and, when the user approves it, web search.
    ├──► app/market.py (the model store: catalog and Hugging Face models judged by the
    │                   planner, downloads beside the running model; models/market.py)
    ├──► app/github.py (issues and pull requests in the project's repository through the gh program; installs
-   │                    the pinned gh when there is none; github/ holds the install and gh calls)
+   │                    the pinned gh when there is none; github/ holds the install and gh calls; github/listing.py
+   │                    lists the pull requests the history draws, decision 117)
    ├──► app/pulls.py (pull requests Meitapo merges when they are ready: the user's tick in the pull
    │                   request sheet; a list on disk, a look about once a minute; github/merge.py judges; decision 99)
    ├──► app/preview.py (the preview of what the model built: a static site Meitapo serves itself, or a start

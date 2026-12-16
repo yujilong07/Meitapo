@@ -162,6 +162,15 @@ def log(
     )
 
 
+def present(folder: Path, hashes: Iterable[str]) -> tuple[str, ...]:
+    """Which of these commits the repository holds (a pull request's may not be fetched yet)."""
+    wanted = [h for h in dict.fromkeys(hashes) if is_hash(h)]
+    if not wanted:
+        return ()
+    found = set(_git(_repository(folder), "rev-list", "--no-walk", "--ignore-missing", *wanted).split())
+    return tuple(h for h in wanted if h in found)
+
+
 def layout(commits: Sequence[tuple[str, Sequence[str]]]) -> tuple[list[int], tuple[Edge, ...]]:
     """Columns for commits listed children first: each commit's lane, and the lines to their parents. A
     commit's first parent goes on in its lane down to the parent's row, so a branch reads as one straight line

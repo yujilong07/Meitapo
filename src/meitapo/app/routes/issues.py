@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from meitapo import history
 from meitapo.agent import issue_draft
 from meitapo.app.chat import ChatError
 from meitapo.app.github import GithubService
@@ -89,6 +90,21 @@ def router(ctx: AppContext) -> APIRouter:
     @api.get("/api/github/status")
     async def github_status() -> dict:
         return (await asyncio.to_thread(_github().status)).model_dump(mode="json")
+
+    @api.get("/api/projects/{project_id}/pulls")
+    async def project_pulls(project_id: str) -> dict:
+        """The repository's pull requests, for the git history."""
+        try:
+            folder = ctx.chats.project_folder(project_id)
+        except ProjectError as exc:
+            raise project_refusal(exc) from exc
+        gh = _github()
+        repo, listed = await asyncio.to_thread(_github_call, lambda: gh.pulls(folder))
+        try:
+            here = await asyncio.to_thread(history.present, folder, [h for p in listed for h in (p.head, p.merge)])
+        except history.HistoryError:
+            here = ()  # the history says why where it reads it
+        return {"repo": repo, "pulls": [p.model_dump(mode="json") for p in listed], "here": here}
 
     # -- GitHub pull requests (decision 98): a draft the user edits, then a branch, a commit, a push --
 

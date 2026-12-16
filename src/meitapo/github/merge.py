@@ -42,7 +42,7 @@ WATCH_LIMIT = 24 * 3600.0  # seconds a pull request is waited for: after that th
 _GREEN = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 _PENDING_STATUS = {"QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED"}
 _PENDING_CONTEXT = {"PENDING", "EXPECTED"}
-_NOT_LOGGED_IN = re.compile(r"gh auth login|not logged in|authentication|HTTP 401|bad credentials", re.IGNORECASE)
+NOT_LOGGED_IN = re.compile(r"gh auth login|not logged in|authentication|HTTP 401|bad credentials", re.IGNORECASE)
 _FIELDS = "state,isDraft,mergeable,mergeStateStatus,reviewDecision,headRefOid,statusCheckRollup"
 
 
@@ -94,11 +94,12 @@ def parse_view(text: str) -> PullView | None:
         merge_state=str(data.get("mergeStateStatus") or "UNKNOWN").upper(),
         review=str(data.get("reviewDecision") or "").upper(),
         head=str(data.get("headRefOid") or ""),
-        checks=_checks(rollup if isinstance(rollup, list) else []),
+        checks=read_checks(rollup if isinstance(rollup, list) else []),
     )
 
 
-def _checks(rollup: list[object]) -> Checks:
+def read_checks(rollup: list[object]) -> Checks:
+    """A pull request's `statusCheckRollup` as gh gives it."""
     ok, pending, failed = 0, 0, []
     for item in rollup:
         if not isinstance(item, dict):
@@ -206,6 +207,6 @@ def _call(argv: list[str], timeout: float, runner: Runner) -> subprocess.Complet
 
 def _failed(done: subprocess.CompletedProcess[str]) -> Refusal:
     said = last_line(done.stderr) or last_line(done.stdout) or f"exit code {done.returncode}"
-    if _NOT_LOGGED_IN.search(done.stderr):
+    if NOT_LOGGED_IN.search(done.stderr):
         return Refusal("gh is not logged in to GitHub", "github.not_logged_in")
     return Refusal(f"gh failed: {said}", "github.failed", detail=said)

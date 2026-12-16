@@ -652,6 +652,29 @@ export interface GitDetail {
   more_files: number; // changed, but not listed
 }
 
+export interface GitPull {
+  number: number;
+  title: string;
+  state: "open" | "draft" | "merged" | "closed";
+  author: string;
+  base: string;
+  branch: string; // the one it brings
+  head: string; // that branch's last commit
+  merge: string; // the commit that brought it into the base, once merged
+  url: string; // "" when there is no page to open
+  review: "" | "approved" | "changes_requested" | "required";
+  ok: number; // checks that passed
+  pending: number;
+  failed: string[];
+  body: string;
+}
+
+export interface GitPulls {
+  repo: string; // owner/name
+  pulls: GitPull[];
+  here: string[]; // their commits that are in the local repository
+}
+
 export interface Download {
   id: string;
   repo: string;

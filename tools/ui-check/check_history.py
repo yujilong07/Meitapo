@@ -27,6 +27,8 @@ from meitapo import history
 from meitapo.app.chat import Message
 from meitapo.app.events import EventBus
 from meitapo.app.explainer import Explainer
+from meitapo.app.github import GithubService
+from meitapo.github import cli
 
 
 def git(repo: Path, *args: str, when: int = 0) -> None:
@@ -49,6 +51,7 @@ def commit_all(repo: Path, subject: str, when: int, files: dict[str, str]) -> No
 def make_repository(repo: Path) -> None:
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
+    git(repo, "remote", "add", "origin", "https://github.com/owner/shop.git")  # never reached
     commit_all(repo, "Start the shop", 1, {"app.py": "PRICE = 1\n", "README.md": "# Shop\n"})
     git(repo, "switch", "-q", "-c", "discounts")
     commit_all(repo, "Add discounts for regular buyers\n\nTen percent from the fifth order on.", 2,
@@ -110,7 +113,7 @@ def refusing(subject: str, repo: Path) -> None:
 
 
 SAID = ("The commit ", "brings in discounts.\n\n", "- `discounts.py`: a discount ", "for regular buyers.")
-BLOCK = "document.querySelector('.history article section')"
+BLOCK = "document.querySelector('.history article section.explanation')"
 BLOCK_TEXT = f"({BLOCK}?.textContent || '')"
 
 
@@ -132,6 +135,84 @@ class Model:
         if hold:
             await asyncio.sleep(60)
         yield b"data: [DONE]\n\n"
+
+
+class Github(GithubService):
+    """gh as the history asks it: three pull requests of the shop, naming its commits. No network."""
+
+    def __init__(self) -> None:
+        super().__init__(runner=self.answer)
+        self.folder = Path()  # the shop, once it is made
+
+    def program(self) -> str | None:
+        return "gh"
+
+    def answer(self, argv: list[str], stdin: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "git":
+            return cli.run(argv, stdin, timeout)
+        listed = subprocess.run(
+            ["git", "-C", str(self.folder), "log", "--all", "--format=%s%x00%H"], capture_output=True, text=True, check=True
+        ).stdout
+        at = dict(line.split("\0") for line in listed.splitlines())
+
+        def pull(number: int, title: str, state: str, head: str, merge: str = "", **more: object) -> dict:
+            return {
+                "number": number, "title": title, "state": state, "isDraft": False, "author": {"login": "ann"},
+                "baseRefName": "main", "headRefName": "discounts", "headRefOid": head,
+                "mergeCommit": {"oid": merge} if merge else None, "url": f"https://github.com/owner/shop/pull/{number}",
+                "reviewDecision": "", "statusCheckRollup": [], "body": "", **more,
+            }  # fmt: skip
+
+        passed = [{"name": name, "status": "COMPLETED", "conclusion": "SUCCESS"} for name in ("tests", "lint")]
+        pulls = [
+            pull(5, "A cheaper price for the first week", "OPEN", at["Start the shop"], isDraft=True,
+                 statusCheckRollup=[{"name": "tests", "status": "COMPLETED", "conclusion": "FAILURE"}]),
+            pull(4, "Gift cards", "OPEN", "d" * 40),
+            pull(3, "Discounts for regular buyers", "MERGED", at["Add discounts for regular buyers"], at["Merge discounts"],
+                 reviewDecision="APPROVED", statusCheckRollup=passed, body="Ten percent from the fifth order on."),
+        ]  # fmt: skip
+        return subprocess.CompletedProcess(argv, 0, json.dumps(pulls), "")
+
+
+CARD = "(document.querySelector('.history article > section:not(.explanation)')?.textContent || '')"
+CLICK_PULLS = "document.querySelector('.history .prs').click()"
+# the list's entry of a pull request, by its number
+ENTRY = "[...document.querySelectorAll('.pulls .item')].find((i) => i.textContent.includes('#%d'))"
+
+
+def pull_requests(report: Report, window: Window) -> None:
+    window.until("!!document.querySelector('.history .commit .chip')")
+    marked = window.ev(
+        "Object.fromEntries([...document.querySelectorAll('.history .commit')].filter((c) => c.querySelector('.chip'))"
+        ".map((c) => [c.querySelector('.text').textContent, c.querySelector('.chip').textContent.trim()]))"
+    )
+    wanted = {"Merge discounts": "#3", "Add discounts for regular buyers": "#3", "Start the shop": "#5"}
+    report.check("pull requests are marked on their last commit and their merge", marked == wanted, str(marked))
+    report.check("the header counts the open ones", window.ev("document.querySelector('.history .prs b').textContent") == "2")
+    window.ev(CLICK_PULLS)
+    window.until("!!document.querySelector('.pulls .item')")
+    report.check("all of them are listed", window.ev("document.querySelectorAll('.pulls .item').length") == 3)
+    report.check(
+        "one whose commits are not here says so, with its page",
+        window.ev(f"{ENTRY % 4}.querySelector('button').disabled && {ENTRY % 4}.textContent.includes('not fetched')")
+        and window.ev(f"{ENTRY % 4}.querySelector('a').href + ' ' + {ENTRY % 4}.querySelector('a').target")
+        == "https://github.com/owner/shop/pull/4 _blank",
+    )
+    window.ev(ESCAPE)
+    report.check("Escape closes the list, not the history", window.until("!document.querySelector('.pulls')") and window.ev("!!document.querySelector('.history')"))
+    window.ev(CLICK_PULLS)
+    window.until("!!document.querySelector('.pulls .item')")
+    window.ev(f"{ENTRY % 3}.querySelector('button').click()")
+    window.until(f"{TITLE} === 'Merge discounts' && !document.querySelector('.pulls')")
+    card = window.ev(CARD)
+    report.check(
+        "choosing one opens its commit, with the pull request on it",
+        all(part in card for part in ("merged", "#3", "discounts → main", "2 checks passed", "Review: approved", "Open on GitHub")),
+        card,
+    )
+    row(window, "Start the shop")
+    window.until(f"{TITLE} === 'Start the shop'")
+    report.check("a check that failed is named", "1 failed: tests" in window.ev(CARD) and "draft" in window.ev(CARD), window.ev(CARD))
 
 
 def end_lost(report: Report, window: Window, bus: EventBus) -> None:
@@ -264,13 +345,15 @@ def main(out: Path) -> int:
     reads: list[str] = []
     counted(reads)
     model = Model()
-    core = start_core(out / "history", explainer=lambda bus: Explainer(
+    github = Github()
+    core = start_core(out / "history", github=github, explainer=lambda bus: Explainer(
         bus, lambda: "http://model", lambda: ("qwen3-1.7b", 8192), root=out / "history" / "explanations",
         client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
     ))  # fmt: skip
     window = Window(1400, 820)
     try:
         folder = core.home / "shop"
+        github.folder = folder
         make_repository(folder)
         plain = core.home / "notes"
         plain.mkdir()
@@ -411,6 +494,7 @@ def main(out: Path) -> int:
         window.until("!document.querySelector('.reader')")
         (folder / "big.txt").unlink()
 
+        pull_requests(report, window)
         explained(report, window, folder, model, core.chats.bus)
         large_and_odd_changes(report, window, folder)
 
@@ -422,6 +506,8 @@ def main(out: Path) -> int:
         open_history(window)
         window.until("!!document.querySelector('.history .empty')")
         report.check("a folder without git says so", "not a git repository" in window.ev("document.querySelector('.history .empty').textContent"))
+        settle(0.5)
+        report.check("and offers no pull requests", not window.ev("!!document.querySelector('.history .prs')"))
         problems = window.problems()
         report.check("no content-policy or script errors", problems == [], str(problems))
 
@@ -446,6 +532,16 @@ def main(out: Path) -> int:
         fits = window.ev(f"(() => {{ const s = {BLOCK}; return s.scrollWidth <= s.clientWidth + 1; }})()")
         report.check("and the explanation, in the interface's language", fits and "Пояснити знову" in window.ev(BLOCK_TEXT), window.ev(BLOCK_TEXT))
         window.snap(out / "shots" / "history-uk-dark-15.png")
+        window.ev(CLICK_PULLS)
+        window.until("!!document.querySelector('.pulls .item')")
+        settle(0.5)
+        report.check(
+            "the list of pull requests stays inside the window",
+            window.ev("(() => { const r = document.querySelector('.pulls').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()"),
+        )
+        window.snap(out / "shots" / "pulls-uk-dark-15.png")
+        window.ev(ESCAPE)
+        window.until("!document.querySelector('.pulls')")
         window.ev("document.querySelector('.history .read').click()")
         window.until("!!document.querySelector('.reader pre')")
         window.click_text(".reader .mode button", "Поруч")

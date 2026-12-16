@@ -6,15 +6,18 @@
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import FileSearch from "@lucide/svelte/icons/file-search";
   import GitBranch from "@lucide/svelte/icons/git-branch";
+  import GitPullRequest from "@lucide/svelte/icons/git-pull-request";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Search from "@lucide/svelte/icons/search";
   import { ApiError } from "../../lib/api";
   import { ROW, graphWidth, laneColor, lines, x, y } from "../../lib/graph";
   import { lang, refusalText, t, tn } from "../../lib/i18n";
-  import { gitDetail, gitHistory } from "../../lib/store.svelte";
-  import type { GitDetail, GitHistory, Project } from "../../lib/types";
+  import { gitDetail, gitHistory, gitPulls } from "../../lib/store.svelte";
+  import type { GitDetail, GitHistory, GitPull, GitPulls, Project } from "../../lib/types";
   import CommitView from "./CommitView.svelte";
   import DiffReader from "./DiffReader.svelte";
+  import PullChip from "./PullChip.svelte";
+  import PullList from "./PullList.svelte";
   import Refs from "./Refs.svelte";
 
   const PAGE = 300;
@@ -32,6 +35,10 @@
   let unread = $state<string | null>(null); // why the chosen one cannot be read; the list stays
   let reading = $state<string | null>(null); // the file the chosen one's changes are read from, over the window
   let list: HTMLElement | undefined = $state();
+  let pulls = $state.raw<GitPulls | null>(null);
+  let pullsNote = $state<string | null>(null); // why there is no list of them
+  let listed = $state(false); // the list of pull requests is open
+  let pullsButton: HTMLElement | undefined = $state();
   // the reader is over the window only while there is something to read; then the keys are its own
   const reader = $derived(reading !== null && !!detail?.files.length);
 
@@ -108,6 +115,47 @@
     void show(hash);
   }
 
+  // Asked of GitHub when the history opens and on "Read again", not each time the window is come back to.
+  let askedPulls = 0;
+  async function loadPulls() {
+    const mine = ++askedPulls;
+    try {
+      const found = await gitPulls(project.id);
+      if (mine !== askedPulls) return;
+      pulls = found;
+      pullsNote = null;
+    } catch (error) {
+      if (mine !== askedPulls) return;
+      pulls = null;
+      // not a repository on GitHub: there is nothing to show, and nothing to say
+      const none = error instanceof ApiError && ["github.no_remote", "github.not_ready", "github.not_repo"].includes(error.code);
+      pullsNote = none ? null : said(error);
+    }
+  }
+  $effect(() => {
+    void project.id;
+    untrack(() => {
+      pulls = pullsNote = null;
+      listed = false;
+      void loadPulls();
+    });
+  });
+
+  // each commit's: those whose branch ends at it, and those it merged
+  const marks = $derived.by(() => {
+    const found = new Map<string, GitPull[]>();
+    for (const pull of pulls?.pulls ?? [])
+      for (const hash of new Set([pull.head, pull.merge])) if (hash) found.set(hash, [...(found.get(hash) ?? []), pull]);
+    return found;
+  });
+  const open = $derived(pulls?.pulls.filter((pull) => pull.state === "open" || pull.state === "draft").length ?? 0);
+
+  function pick(hash: string) {
+    listed = false;
+    follow(hash);
+    list?.querySelector(`[data-row="${hash}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
   // A filter is read a moment after the typing stops.
   $effect(() => {
     void [project.id, branch, search, path, limit];
@@ -128,7 +176,8 @@
     if (reader || event.defaultPrevented) return; // the reader takes the keys
     // in a field the arrows move the caret, in the commit's pane they scroll its diff
     const taken = !!(event.target as HTMLElement).closest("input, select, textarea, .side");
-    if (event.key === "Escape") onclose();
+    if (event.key === "Escape" && listed) listed = false;
+    else if (event.key === "Escape") onclose();
     else if (!taken && event.key === "ArrowDown") move(1);
     else if (!taken && event.key === "ArrowUp") move(-1);
     else return;
@@ -145,6 +194,11 @@
     <button class="btn ghost small" onclick={onclose}><ArrowLeft size={14} />{t("settings.back")}</button>
     <h2>{t("history.title")} <span class="faint">· {project.name}</span></h2>
     <span class="sp"></span>
+    {#if pulls || pullsNote}
+      <button class="btn ghost small prs" bind:this={pullsButton} aria-expanded={listed} onclick={() => (listed = !listed)}>
+        <GitPullRequest size={13} />{t("history.pulls")}{#if open}<b>{open}</b>{/if}
+      </button>
+    {/if}
     <label class="field">
       <GitBranch size={13} />
       <select bind:value={branch} aria-label={t("history.branch")}>
@@ -163,7 +217,7 @@
       <FileSearch size={13} />
       <input bind:value={path} placeholder={t("history.path")} spellcheck="false" />
     </label>
-    <button class="round" title={t("history.refresh")} aria-label={t("history.refresh")} onclick={load}>
+    <button class="round" title={t("history.refresh")} aria-label={t("history.refresh")} onclick={() => (load(), loadPulls())}>
       <span class="spin" class:on={loading}><RefreshCw size={15} /></span>
     </button>
   </header>
@@ -206,6 +260,7 @@
             <button class="commit" data-row={commit.hash} class:on={chosen === commit.hash} style:height="{ROW}px" onclick={() => show(commit.hash)}>
               <span class="subject">
                 <Refs refs={commit.refs} />
+                {#each marks.get(commit.hash) ?? [] as pull (pull.number)}<PullChip {pull} label="#{pull.number}" />{/each}
                 <span class="text" class:merge={commit.parents.length > 1} title={commit.subject}>{commit.subject}</span>
               </span>
               <span class="author">{commit.author}</span>
@@ -221,12 +276,15 @@
         {#if unread}
           <p class="empty">{unread}</p>
         {:else if detail}
-          {#key detail.hash}<CommitView project={project.id} {detail} onopen={follow} onread={(file) => (reading = file)} />{/key}
+          {#key detail.hash}<CommitView project={project.id} {detail} pulls={marks.get(detail.hash) ?? []} onopen={follow} onread={(file) => (reading = file)} />{/key}
         {/if}
       </div>
     </div>
   {/if}
   </div>
+  {#if listed && pullsButton}
+    <PullList anchor={pullsButton} found={pulls} note={pullsNote} onpick={pick} onclose={() => (listed = false)} />
+  {/if}
   {#if reader && detail}
     <div class="over">
       <DiffReader {detail} start={reading ?? ""} onclose={() => (reading = null)} />
@@ -273,6 +331,16 @@
 
   .sp {
     flex: 1;
+  }
+
+  .prs b {
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 11px;
+    line-height: 16px;
   }
 
   select {

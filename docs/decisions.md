@@ -2719,3 +2719,14 @@ text converter of the user's is not used for these diffs: its output names no fi
 
 The price: a source file named like one (`credentials.py`) is not reviewed either. Looking for secrets in the content
 was not taken: it misses what it does not know, and a miss here cannot be undone.
+
+## 117. Pull requests are drawn on the history's graph, read with gh when the history opens (2026-12-16)
+
+A pull request is marked where it shows on the graph: on its branch's last commit and on the commit that merged it. The
+commit's pane says where it is (state, checks, review, description, its page); a list in the header holds all of the
+newest 50, those whose commits are not fetched too. It only reads. Nothing is given to the model.
+
+The list is asked of GitHub when the history opens and on "Read again", as a git client does, not behind a button of its
+own: the repository is the user's and nothing is written. Not on each return to the window. A gh that is not there is
+not installed for a look. Not taken: every commit of a pull request (gh reads them one request a pull request, or
+too much at once).

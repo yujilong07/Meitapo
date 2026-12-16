@@ -25,7 +25,7 @@
   });
 </script>
 
-<section>
+<section class="explanation">
   <div class="head">
     <span class="cap">{t("history.explain.title")}</span>
     {#if busy}
