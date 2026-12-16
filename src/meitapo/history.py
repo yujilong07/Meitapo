@@ -3,9 +3,10 @@ and what is not committed yet. Read with gitread; nothing is changed."""
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -14,15 +15,20 @@ from pydantic import BaseModel, ConfigDict
 from meitapo import gitread
 from meitapo.errors import Refusal
 from meitapo.github.pull import is_secret
-from meitapo.review.diff import FileDiff, parse_diff
-from meitapo.review.source import Target, diff_text
+from meitapo.review.diff import FileDiff, Hunk, parse_diff
+from meitapo.review.source import MAX_NEW_FILE_BYTES
 
 PAGE = 300  # commits read at a time
 MOST = 5000
 FILE_LINES = 2000  # lines of one file's diff the window is given
 DIFF_LINES = 20_000  # and of all of them together
+MOST_FILES = 1000  # files of one commit, or of what is not committed, listed
+READ_BYTES = 4_000_000  # of new files' text read for one look
 SEARCH_LENGTH = 200
 _HASH = re.compile(r"[0-9a-f]{4,64}")
+_DIFF = ("diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--unified=3")
+
+Status = Literal["added", "modified", "deleted", "renamed"]
 
 
 class HistoryError(Refusal):
@@ -75,12 +81,13 @@ class History(_Value):
 class FileChange(_Value):
     path: str
     old_path: str | None = None
-    status: Literal["added", "modified", "deleted", "renamed"] = "modified"
+    status: Status = "modified"
     additions: int = 0
     deletions: int = 0
     binary: bool = False
     patch: str = ""
     truncated: bool = False  # the patch is not all of it
+    omitted: bool = False  # none of it is given: the file, or the whole change, is too big
     secret: bool = False  # by its name: shown to the user, never given to the model
 
 
@@ -95,6 +102,7 @@ class Detail(_Value):
     message: str = ""
     refs: tuple[Ref, ...] = ()
     files: tuple[FileChange, ...] = ()
+    more_files: int = 0  # changed, but not listed
 
 
 def log(
@@ -102,7 +110,7 @@ def log(
 ) -> History:
     """The newest `limit` commits of every branch (or of `branch`), children before parents. `search` is in
     the message, `author` in the name or address, `path` a file or folder of the repository."""
-    folder = _repository(folder)
+    repo = _repository(folder)
     limit = max(1, min(limit, MOST))
     search, author, path = search.strip()[:SEARCH_LENGTH], author.strip()[:SEARCH_LENGTH], path.strip()
     args = [
@@ -115,22 +123,22 @@ def log(
         args.append(f"--grep={search}")  # joined: never read as an option of git's
     if author:
         args.append(f"--author={author}")
-    branches = _branches(folder)
+    branches = _branches(repo)
     if branch:
         if branch not in {b.name for b in branches}:
             raise HistoryError(f"no branch {branch}", "history.no_branch", branch=branch)
         args.append(f"refs/heads/{branch}")
     else:
         args += ["--branches", "--tags", "--remotes"]
-        if _git(folder, "rev-parse", "--verify", "--quiet", "HEAD", ok_codes=(0, 1)).strip():
+        if _has_head(repo):
             args.append("HEAD")  # a detached HEAD is on no branch
         elif not branches:
-            return History(commits=(), uncommitted=len(_status(folder)))  # nothing committed yet
+            return History(commits=(), uncommitted=len(_status(repo)))  # nothing committed yet
     args.append("--")
     if path:
         args.append(path)
     listed = []
-    for line in _git(folder, *args).splitlines():
+    for line in _git(repo, *args).split("\n"):
         fields = line.split("\0")
         if len(fields) == 6:
             full, parents, name, when, refs, subject = fields
@@ -147,7 +155,7 @@ def log(
         lanes = max([*places, *(e.lane for e in edges)], default=-1) + 1
     return History(
         commits=tuple(commits), edges=edges, lanes=lanes, more=more, branches=branches,
-        uncommitted=len(_status(folder)),
+        uncommitted=len(_status(repo)),
     )
 
 
@@ -191,69 +199,133 @@ def _free(waiting: list[str | None], but: int | None = None) -> int:
 
 def commit(folder: Path, full: str) -> Detail:
     """What a commit is and what it changed (a merge: against its first parent, what it brought in)."""
-    folder = _repository(folder)
+    repo = _repository(folder)
     if not _HASH.fullmatch(full):
         raise HistoryError(f"no commit {full}", "history.no_commit", commit=full[:12])
     found = _git(
-        folder, "show", "--no-patch", "--decorate=full",
+        repo, "show", "--no-patch", "--decorate=full",
         "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ct%x00%D%x00%B", f"{full}^{{commit}}", "--",
         refused=("history.no_commit", {"commit": full[:12]}),
     )  # fmt: skip
     full, parents, name, email, when, committer, committed, refs, message = found.split("\0", 8)
-    base = parents.split()[0] if parents else _git(folder, "hash-object", "-t", "tree", "--stdin").strip()
-    text = _git(folder, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--unified=3", base, full, "--")
+    base = parents.split()[0] if parents else _git(repo, "hash-object", "-t", "tree", "--stdin").strip()
+    changed = _by_path(parse_diff(_git(repo, *_DIFF, base, full, "--")))
+    files = _files((_whole(found), False) for found in list(changed.values())[:MOST_FILES])
     other = committer != name or committed != when
     return Detail(
         hash=full, parents=tuple(parents.split()), author=name, email=email, when=int(when), refs=_refs(refs),
         committer=committer if other else "", committed=int(committed) if other else 0,
-        message=message.strip("\n"), files=_files(parse_diff(text)),
+        message=message.strip("\n"), files=files, more_files=max(0, len(changed) - MOST_FILES),
     )
 
 
 def working(folder: Path) -> Detail:
     """What is not committed yet: staged, unstaged and new files."""
-    folder = _repository(folder)
-    changed = _status(folder)
+    repo = _repository(folder)
+    listed: dict[str, tuple[Status, bool]] = {}  # a path git names twice (deleted and new) is one file
+    for path, status, untracked in _status(repo):
+        listed.setdefault(path, (status, untracked))
+    since = "HEAD" if _has_head(repo) else "--cached"
+    changed = _by_path(parse_diff(_git(repo, *_DIFF, since, "--")))
+
+    def diffs() -> Iterator[tuple[FileDiff, bool]]:
+        read = 0
+        for path, (status, untracked) in list(listed.items())[:MOST_FILES]:
+            if path in changed:
+                yield _whole(changed[path]), False
+            elif not untracked:
+                yield FileDiff(path=path, status=status), False  # only its mode, or a submodule
+            elif read > READ_BYTES:
+                yield FileDiff(path=path, status=status), True
+            else:
+                found, size = _new_file(repo.root or repo.folder, path)
+                read += size
+                yield found, size > MAX_NEW_FILE_BYTES
+
+    return Detail(hash="", files=_files(diffs()), more_files=max(0, len(listed) - MOST_FILES))
+
+
+def _by_path(diffs: Sequence[FileDiff]) -> dict[str, list[FileDiff]]:
+    found: dict[str, list[FileDiff]] = {}
+    for diff in diffs:
+        found.setdefault(diff.path, []).append(diff)
+    return found
+
+
+def _whole(parts: list[FileDiff]) -> FileDiff:
+    """One file's change. git writes a change of kind (a file become a link) as a deletion and an addition."""
+    if len(parts) == 1:
+        return parts[0]
+    hunks = [hunk for part in parts for hunk in part.hunks]
+    return FileDiff(path=parts[0].path, status="modified", binary=any(p.binary for p in parts), hunks=hunks)
+
+
+def _new_file(root: Path, path: str) -> tuple[FileDiff, int]:
+    """A file git does not know yet, as the diff that would add it, and its size. Read here, since a git
+    process for each would take seconds for a folder of them. One over MAX_NEW_FILE_BYTES is not read."""
+    found = FileDiff(path=path, status="added")
+    file = root / path
     try:
-        parsed = {f.path: f for f in parse_diff(diff_text(folder, Target()))}
-    except Refusal as exc:
-        raise HistoryError(str(exc), "history.failed", message=str(exc)) from exc
-    files = [parsed.get(path) or FileDiff(path=path, status=status) for path, status in changed]
-    return Detail(hash="", files=_files(files))
+        if file.is_symlink():
+            data = os.fsencode(os.readlink(file))  # git keeps where a link points, not what is there
+        elif not file.is_file():
+            return found, 0
+        elif (size := file.stat().st_size) > MAX_NEW_FILE_BYTES:
+            return found, size
+        else:
+            data = file.read_bytes()
+    except OSError:
+        return found, 0
+    if b"\0" in data[:8000]:  # git's own test for a binary file
+        found.binary = True
+    elif data:
+        lines = data.decode("utf-8", errors="replace").split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        added = ["+" + line.removesuffix("\r") for line in lines]
+        found.hunks.append(Hunk(header=f"@@ -0,0 +1,{len(added)} @@", new_start=1, lines=added))
+    return found, len(data)
 
 
-def _files(diffs: Sequence[FileDiff]) -> tuple[FileChange, ...]:
+def _files(diffs: Iterable[tuple[FileDiff, bool]]) -> tuple[FileChange, ...]:
+    """The changes with as much of their diffs as the window is given; True marks a file too big to read."""
     out, room = [], DIFF_LINES
-    for found in diffs:
+    for found, too_big in diffs:
         lines = found.patch().split("\n") if found.hunks else []
         kept = lines[: max(0, min(FILE_LINES, room))]
         room -= len(kept)
         out.append(FileChange(
             path=found.path, old_path=found.old_path, status=found.status, additions=found.additions,
-            deletions=found.deletions, binary=found.binary, patch="\n".join(kept), truncated=len(kept) < len(lines),
+            deletions=found.deletions, binary=found.binary, patch="\n".join(kept),
+            truncated=0 < len(kept) < len(lines), omitted=too_big or bool(lines and not kept),
             secret=is_secret(found.path) or bool(found.old_path and is_secret(found.old_path)),
         ))  # fmt: skip
     return tuple(out)
 
 
-def _status(folder: Path) -> list[tuple[str, Literal["added", "modified", "deleted", "renamed"]]]:
-    """The files changed and not committed, with the paths as the repository's top folder has them."""
-    fields = iter(_git(folder, "status", "--porcelain=v1", "-z", "--untracked-files=all").split("\0"))
-    out: list[tuple[str, Literal["added", "modified", "deleted", "renamed"]]] = []
+def _status(repo: gitread.Reader) -> list[tuple[str, Status, bool]]:
+    """The files changed and not committed: path (from the repository's top folder), status, not in git yet."""
+    fields = iter(_git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all").split("\0"))
+    out: list[tuple[str, Status, bool]] = []
     for entry in fields:
         if len(entry) < 4:
             continue
         marks, path = entry[:2], entry[3:]
         if "R" in marks or "C" in marks:
             next(fields, None)  # the name it had
-            out.append((path, "renamed"))
+            out.append((path, "renamed", False))
         else:
-            out.append((path, "added" if "?" in marks or "A" in marks else "deleted" if "D" in marks else "modified"))
+            status: Status = "added" if "?" in marks or "A" in marks else "deleted" if "D" in marks else "modified"
+            out.append((path, status, marks == "??"))
     return out
 
 
-def _branches(folder: Path) -> tuple[Branch, ...]:
-    listed = _git(folder, "for-each-ref", "--format=%(HEAD)%00%(refname)", "refs/heads")
+def _has_head(repo: gitread.Reader) -> bool:
+    return bool(_git(repo, "rev-parse", "--verify", "--quiet", "HEAD", ok_codes=(0, 1)).strip())
+
+
+def _branches(repo: gitread.Reader) -> tuple[Branch, ...]:
+    listed = _git(repo, "for-each-ref", "--format=%(HEAD)%00%(refname)", "refs/heads")
     pairs = (line.split("\0", 1) for line in listed.splitlines() if "\0" in line)
     return tuple(Branch(name=ref.removeprefix("refs/heads/"), current=mark == "*") for mark, ref in pairs)
 
@@ -276,16 +348,19 @@ def _refs(decoration: str) -> tuple[Ref, ...]:
     return tuple(out)
 
 
-def _repository(folder: Path) -> Path:
-    """The top folder of the repository `folder` is in: what git names paths from, so every command runs there."""
-    return Path(_git(folder, "rev-parse", "--show-toplevel", refused=("history.not_repo", {})).strip())
+def _repository(folder: Path) -> gitread.Reader:
+    """The repository `folder` is in, ready to be read."""
+    repo = gitread.Reader(folder)
+    _git(repo, "rev-parse", "--git-dir", refused=("history.not_repo", {}))
+    return repo
 
 
 def _git(
-    folder: Path, *args: str, ok_codes: tuple[int, ...] = (0,), refused: tuple[str, dict[str, str]] | None = None
+    repo: gitread.Reader, *args: str, ok_codes: tuple[int, ...] = (0,),
+    refused: tuple[str, dict[str, str]] | None = None,
 ) -> str:
     try:
-        done = gitread.run(folder, args)
+        done = repo.run(args)
     except FileNotFoundError:
         raise HistoryError("git is not installed", "history.no_git") from None
     except (OSError, subprocess.SubprocessError) as exc:

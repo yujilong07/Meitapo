@@ -51,7 +51,7 @@ class AppContext:
     open_folder: Callable[[Path], None] | None = None
 
 
-def refuse(status: int, message: str, code: str, **params: object) -> HTTPException:
+def refuse(status: int, message: str, code: str, /, **params: object) -> HTTPException:
     """An HTTP error whose cause is a Refusal: answered with its code (see `refused` in server.py)."""
     error = HTTPException(status, message)
     error.__cause__ = Refusal(message, code, **params)

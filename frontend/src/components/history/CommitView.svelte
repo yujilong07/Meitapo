@@ -3,6 +3,7 @@
 <script lang="ts">
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Copy from "@lucide/svelte/icons/copy";
+  import { untrack } from "svelte";
   import { lang, t, tf, tn } from "../../lib/i18n";
   import type { GitDetail, GitFile } from "../../lib/types";
   import DiffBlock from "../DiffBlock.svelte";
@@ -17,12 +18,10 @@
   const deletions = $derived(detail.files.reduce((sum, f) => sum + f.deletions, 0));
   const MARK: Record<GitFile["status"], string> = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 
-  // Which files are open; a commit of a few files opens them all.
-  let open = $state<Record<string, boolean>>({});
-  $effect(() => {
-    const few = detail.files.length <= 3;
-    open = Object.fromEntries(detail.files.map((f) => [f.path, few]));
-  });
+  // A commit of a few files opens them all; what the user opened or closed stays when it is read again.
+  const few = untrack(() => detail.files.length <= 3);
+  let toggled = $state<Record<string, boolean>>({});
+  const open = (path: string) => toggled[path] ?? few;
 
   let copied = $state(false);
   function copy() {
@@ -67,30 +66,31 @@
   {/if}
 
   <div class="total">
-    <span class="cap">{tn("history.files", detail.files.length)}</span>
+    <span class="cap">{tn("history.files", detail.files.length + detail.more_files)}</span>
     <span class="add">+{additions}</span><span class="del">−{deletions}</span>
     {#if detail.parents.length > 1}<span class="faint">{t("history.merge.note")}</span>{/if}
   </div>
   <ul>
     {#each detail.files as file (file.path)}
       <li>
-        <button class="file" aria-expanded={open[file.path] ?? false} onclick={() => (open[file.path] = !open[file.path])}>
-          <span class="chevron" class:open={open[file.path]}><ChevronRight size={13} /></span>
+        <button class="file" aria-expanded={open(file.path)} onclick={() => (toggled[file.path] = !open(file.path))}>
+          <span class="chevron" class:open={open(file.path)}><ChevronRight size={13} /></span>
           <span class="mark {file.status}" title={t(`history.status.${file.status}`)}>{MARK[file.status]}</span>
           <span class="path">{#if file.old_path}<span class="faint">{file.old_path} → </span>{/if}{file.path}</span>
-          {#if !file.binary}<span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span>{/if}
+          {#if !file.binary && !(file.omitted && !file.additions && !file.deletions)}<span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span>{/if}
         </button>
-        {#if open[file.path]}
+        {#if open(file.path)}
           {#if file.patch}
             <DiffBlock diff={file.patch} maxHeight={420} />
           {:else}
-            <p class="none">{file.binary ? t("history.binary") : t("history.no_text")}</p>
+            <p class="none">{file.binary ? t("history.binary") : file.omitted ? t("history.omitted") : t("history.no_text")}</p>
           {/if}
           {#if file.truncated}<p class="none">{tf("history.truncated", { n: String(file.patch ? file.patch.split("\n").length : 0) })}</p>{/if}
         {/if}
       </li>
     {/each}
   </ul>
+  {#if detail.more_files}<p class="none">{tn("history.more_files", detail.more_files)}</p>{/if}
 </article>
 
 <style>

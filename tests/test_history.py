@@ -3,6 +3,9 @@ is not committed. Real git repositories in a temporary folder."""
 
 from __future__ import annotations
 
+import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +29,7 @@ def git(repo: Path, *args: str, when: int = 0) -> str:
     env = {"GIT_AUTHOR_DATE": f"{1_700_000_000 + when} +0000", "GIT_COMMITTER_DATE": f"{1_700_000_000 + when} +0000"}
     done = subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=Ann", "-c", "user.email=ann@example.com", *args],
-        check=True, capture_output=True, text=True, env={**__import__("os").environ, **env},
+        check=True, capture_output=True, text=True, env={**os.environ, **env},
     )  # fmt: skip
     return done.stdout.strip()
 
@@ -187,7 +190,7 @@ def test_reading_the_history_runs_nothing_the_repository_names(repo: Path, tmp_p
     assert sorted(p.name for p in tmp_path.glob("ran-*")) == []
 
 
-def test_the_history_through_the_api(repo: Path, tmp_path: Path):
+def test_the_history_through_the_api(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     policy = Policy(home=tmp_path, private=(tmp_path / "data",))
     bus = EventBus()
     chats = ChatService(
@@ -216,3 +219,153 @@ def test_the_history_through_the_api(repo: Path, tmp_path: Path):
             answer = client.get(url, headers=headers)
             assert (answer.status_code, answer.json().get("code")) == (status, code), url
         assert client.get(f"/api/projects/{pid}/history").status_code == 403  # as every call: the token
+        # what git says goes to the window as a parameter of the refusal
+        def failing(folder: Path):
+            raise HistoryError("git did not finish", "history.failed", message="too slow")
+
+        monkeypatch.setattr(history, "working", failing)
+        answer = client.get(f"/api/projects/{pid}/history/working", headers=headers)
+        assert (answer.status_code, answer.json()["code"], answer.json()["params"]) == (409, "history.failed", {"message": "too slow"})
+
+
+needs_shell = pytest.mark.skipif(sys.platform == "win32", reason="the traps are shell scripts")
+
+
+def ran(tmp_path: Path) -> list[str]:
+    return sorted(p.name for p in tmp_path.glob("ran-*"))
+
+
+@needs_shell
+def test_the_repositorys_hooks_do_not_run(repo: Path, tmp_path: Path):
+    trap(repo / ".git" / "hooks" / "post-index-change", tmp_path / "ran-hook")
+    os.utime(repo / "app.py", (1, 1))  # git diff refreshes the index and would call the hook
+    working(repo)
+    assert ran(tmp_path) == []
+
+
+@needs_shell
+def test_a_submodules_filters_do_not_run(repo: Path, tmp_path: Path):
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    git(inner, "init", "-q", "-b", "main")
+    commit_all(inner, "inner", 1, **{"a.py": "a = 1\n"})
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "sub")
+    git(repo, "commit", "-qm", "add sub", when=7)
+    git(repo / "sub", "config", "filter.trap.clean", trap(tmp_path / "filter", tmp_path / "ran-sub"))
+    (repo / "sub" / ".gitattributes").write_text("*.py filter=trap\n")
+    (repo / "sub" / "a.py").write_text("a = 2\n")
+    log(repo)
+    working(repo)
+    assert ran(tmp_path) == []
+
+
+@needs_shell
+def test_a_missing_object_is_not_fetched_with_the_repositorys_program(repo: Path, tmp_path: Path):
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    partial = tmp_path / "partial"
+    subprocess.run(
+        ["git", "clone", "-q", "--no-checkout", "--filter=blob:none", repo.as_uri(), str(partial)],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    git(partial, "config", "remote.origin.uploadpack", trap(tmp_path / "upload", tmp_path / "ran-upload"))
+    with pytest.raises(HistoryError):
+        commit(partial, log(partial).commits[0].hash)
+    assert ran(tmp_path) == []
+
+
+@needs_shell
+def test_filters_stay_off_with_a_git_that_cannot_tell_whose_they_are(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    real = shutil.which("git")
+    assert real
+    old = tmp_path / "bin" / "git"  # git before 2.26 has no --show-scope
+    old.parent.mkdir()
+    old.write_text(f'#!/bin/sh\ncase "$*" in *--show-scope*) exit 129;; esac\nexec {shlex.quote(real)} "$@"\n')
+    old.chmod(0o755)
+    git(repo, "config", "filter.trap.clean", trap(tmp_path / "filter", tmp_path / "ran-filter"))
+    (repo / ".gitattributes").write_text("*.py filter=trap\n")
+    (repo / "app.py").write_text("x = 9\n")
+    monkeypatch.setenv("PATH", f"{old.parent}{os.pathsep}{os.environ['PATH']}")
+    working(repo)
+    assert ran(tmp_path) == []
+
+
+def test_a_repository_cannot_point_git_at_another_folder(repo: Path, tmp_path: Path):
+    other = tmp_path / "other"  # another repository of the user's, with work not committed
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "private.txt").write_text("PRIVATE\n")
+    git(repo, "config", "core.worktree", str(other))
+    found = working(repo)
+    assert "private.txt" not in [f.path for f in found.files]
+    assert "PRIVATE" not in "".join(f.patch for f in found.files)
+
+
+def test_a_path_is_listed_once(repo: Path):
+    git(repo, "rm", "-q", "--cached", "app.py")  # deleted in the index, still a file on disk
+    assert [f.path for f in working(repo).files] == ["app.py"]
+    git(repo, "add", "app.py")
+    (repo / "app.py").unlink()
+    (repo / "app.py").symlink_to("feature.py")  # git writes a change of kind as a deletion and an addition
+    full = commit_all(repo, "a link", 8)
+    (changed,) = commit(repo, full).files
+    assert (changed.path, changed.status) == ("app.py", "modified")
+
+
+def test_a_diff_too_big_to_give_is_said_to_be(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    (repo / "big.txt").write_text("a line of text\n" * 20_000)  # 300 kB, not committed
+    (found,) = working(repo).files
+    assert (found.omitted, found.truncated, found.patch) == (True, False, "")
+    monkeypatch.setattr(history, "DIFF_LINES", 3)
+    (repo / "big.txt").unlink()
+    full = commit_all(repo, "two", 9, **{"b.txt": "1\n2\n3\n4\n", "c.txt": "1\n"})
+    first, second = commit(repo, full).files
+    assert first.truncated and not first.omitted
+    assert (second.omitted, second.truncated, second.additions) == (True, False, 1)
+
+
+def test_new_files_are_shown_without_a_git_process_each(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    calls: list[object] = []
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: (calls.append(args), real(*args, **kwargs))[1])
+    (repo / "one.txt").write_text("1\n")
+    working(repo)
+    few = len(calls)
+    for n in range(30):
+        (repo / f"new-{n}.txt").write_text(f"{n}\nend")
+    (repo / "bytes.bin").write_bytes(b"\x00\x01")
+    calls.clear()
+    files = {f.path: f for f in working(repo).files}
+    assert len(calls) == few
+    assert files["new-3.txt"].patch == "@@ -0,0 +1,2 @@\n+3\n+end" and files["new-3.txt"].additions == 2
+    assert files["bytes.bin"].binary and not files["bytes.bin"].patch
+
+
+def test_more_files_than_the_window_lists_are_counted(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(history, "MOST_FILES", 2)
+    for n in range(5):
+        (repo / f"n{n}.txt").write_text("1\n")
+    found = working(repo)
+    assert (len(found.files), found.more_files) == (2, 3)
+
+
+def test_only_a_newline_ends_a_line(repo: Path):
+    full = commit_all(repo, "fix pasted subject", 10, **{"page.c": "a\x0cb\n"})
+    assert [c.hash for c in log(repo, limit=1).commits] == [full]
+    assert "+a\x0cb" in commit(repo, full).files[0].patch.split("\n")
+
+
+def test_a_git_that_takes_too_long_is_an_answer(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    real = subprocess.run
+
+    def slow(command, *args, **kwargs):
+        if "diff" in command:
+            raise subprocess.TimeoutExpired(command, 1)
+        return real(command, *args, **kwargs)
+
+    (repo / "app.py").write_text("x = 5\n")
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(HistoryError) as refused:
+        working(repo)
+    assert refused.value.code == "history.failed"

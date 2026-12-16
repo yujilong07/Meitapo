@@ -143,6 +143,19 @@ def test_the_checks_do_not_run_a_linter_the_repository_brings(repo: Path, tmp_pa
     assert not (tmp_path / "ran").exists()
 
 
+def test_each_new_file_costs_one_git_process(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    calls: list[object] = []
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: (calls.append(args), real(*args, **kwargs))[1])
+    diff_text(repo, Target())
+    without = len(calls)
+    for n in range(10):
+        (repo / f"extra-{n}.py").write_text("x = 1\n")
+    calls.clear()
+    diff_text(repo, Target())
+    assert len(calls) == without + 10
+
+
 def test_not_a_repository(tmp_path: Path):
     with pytest.raises(SourceError, match="git repository"):
         repo_root(tmp_path)

@@ -79,7 +79,11 @@ def parse_diff(text: str) -> list[FileDiff]:
     files: list[FileDiff] = []
     current: FileDiff | None = None
     hunk: Hunk | None = None
-    for line in text.splitlines():
+    # Only a newline ends a line of a diff: a form feed or U+2028 is part of the file's text.
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    for line in (found.removesuffix("\r") for found in lines):
         if line.startswith("diff --git "):
             current = FileDiff(path=_header_path(line[len("diff --git ") :]))
             files.append(current)

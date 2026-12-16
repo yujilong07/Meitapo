@@ -634,6 +634,7 @@ export interface GitFile {
   binary: boolean;
   patch: string;
   truncated: boolean;
+  omitted: boolean; // none of the diff is given: too big
   secret: boolean;
 }
 
@@ -648,6 +649,7 @@ export interface GitDetail {
   message: string;
   refs: GitRef[];
   files: GitFile[];
+  more_files: number; // changed, but not listed
 }
 
 export interface Download {

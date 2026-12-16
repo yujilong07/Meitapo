@@ -20,6 +20,7 @@ from pathlib import Path
 
 from webkit_driver import Report, Window, settle, start_core
 
+from meitapo import history
 from meitapo.app.chat import Message
 
 
@@ -71,8 +72,35 @@ def row(window: Window, subject: str) -> None:
     )
 
 
+def counted(reads: list[str]) -> None:
+    """Every time the core reads the history or what is not committed is noted."""
+    for name in ("log", "working"):
+        real = getattr(history, name)
+
+        def noted(*args, _real=real, _name=name, **kwargs):
+            reads.append(_name)
+            return _real(*args, **kwargs)
+
+        setattr(history, name, noted)
+
+
+def refusing(subject: str, repo: Path) -> None:
+    """The commit with this subject cannot be read, the others can."""
+    real = history.commit
+    bad = next(c.hash for c in history.log(repo).commits if c.subject == subject)
+
+    def commit(folder: Path, full: str):
+        if full == bad:
+            raise history.HistoryError("broken", "history.failed", message="broken on purpose")
+        return real(folder, full)
+
+    history.commit = commit
+
+
 def main(out: Path) -> int:
     report = Report()
+    reads: list[str] = []
+    counted(reads)
     core = start_core(out / "history")
     window = Window(1400, 820)
     try:
@@ -104,6 +132,27 @@ def main(out: Path) -> int:
         report.check("with its diff", "+PRICE = 3" in window.ev("document.querySelector('.history article pre').textContent"))
         window.snap(out / "shots" / "history.png")
 
+        settle(0.5)
+        reads.clear()
+        settle(1.5)
+        report.check("an open history reads nothing by itself", reads == [], f"{len(reads)} reads in 1.5 s")
+        window.ev("document.querySelector('.history .file').click()")
+        window.until("!document.querySelector('.history article pre')")
+        window.ev("document.querySelector(\".history [aria-label='Read again']\").click()")
+        settle(0.8)
+        report.check("reading again keeps a file closed", window.ev("!document.querySelector('.history article pre')"))
+        window.set_field(".history input[placeholder='Search messages']", "discounts")
+        window.until(f"{ROWS} === 2")
+        settle(0.5)
+        report.check("the pane does not show what the search left out", window.ev(TITLE) == "Merge discounts", window.ev(TITLE))
+        window.ev("document.querySelectorAll('.history .parent')[0].click()")
+        window.until(f"{TITLE} === 'Raise the price'")
+        window.ev("document.querySelector(\".history [aria-label='Read again']\").click()")
+        settle(0.8)
+        report.check("a parent outside the list stays when read again", window.ev(TITLE) == "Raise the price", window.ev(TITLE))
+        window.set_field(".history input[placeholder='Search messages']", "")
+        window.until(f"{ROWS} === 5")
+
         row(window, "Merge discounts")
         window.until(f"{TITLE} === 'Merge discounts'")
         text = window.ev("document.querySelector('.history article').textContent")
@@ -133,6 +182,32 @@ def main(out: Path) -> int:
         window.set_field(".history input[placeholder='File or folder']", "")
         window.ev("(() => { const s = document.querySelector('.history select'); s.value = 'discounts'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()")
         report.check("one branch can be shown alone", window.until(f"{ROWS} === 2"))
+
+        window.ev("(() => { const s = document.querySelector('.history select'); s.value = ''; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()")
+        window.until(f"{ROWS} === 5")
+        refusing("Raise the price", folder)
+        row(window, "Raise the price")
+        settle(0.8)
+        report.check(
+            "a commit that cannot be read leaves the list",
+            window.ev(ROWS) == 5 and "broken on purpose" in window.ev("document.querySelector('.history .side')?.textContent || ''"),
+            str(window.ev(ROWS)),
+        )
+        (folder / "big.txt").write_text("a line of text\n" * 20_000)
+        history.MOST_FILES = 1
+        window.ev("document.querySelector(\".history [aria-label='Read again']\").click()")
+        window.until(f"{ROWS} === 5 && document.querySelector('.history .commit .author').textContent.includes('2')")
+        row(window, "Not committed yet")
+        window.until(f"{TITLE} === 'Not committed yet'")
+        settle(0.5)
+        report.check("files past the limit are counted", "1 more file" in window.ev("document.querySelector('.history article').textContent"))
+        history.MOST_FILES = 1000
+        window.ev("document.querySelector(\".history [aria-label='Read again']\").click()")
+        window.until("document.querySelector('.history article').textContent.includes('big.txt')")
+        window.ev("[...document.querySelectorAll('.history .file')].find((b) => b.textContent.includes('big.txt') && b.getAttribute('aria-expanded') !== 'true')?.click()")
+        settle(0.3)
+        report.check("a file too big is said to be", "Too big to show here" in window.ev("document.querySelector('.history article').textContent"))
+        (folder / "big.txt").unlink()
 
         window.ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
         report.check("Escape goes back", window.until("!document.querySelector('.history')"))

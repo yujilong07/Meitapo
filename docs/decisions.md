@@ -2660,3 +2660,14 @@ Not chosen: an Obsidian-like web of commits and files as the main view (history 
 it may come later as a second view around one file or pull request); a graph library (large, draws what it likes, and the
 page's CSP would constrain it); a side panel (a graph, messages and diffs do not fit in one); a plugin framework for tools
 (there is one tool; its shape is drawn from two, not one).
+
+## 112. git that only reads is also kept from hooks, submodules, fetching and other folders (2026-12-16)
+
+A fresh review of decision 109 found that opening a repository could still run its programs: `git diff` refreshes the
+index and calls the `post-index-change` hook, git looks into submodules with their own filters, and a partial clone
+fetches a missing object with the program its remote names. `core.worktree` could also point the reading at another of the
+user's repositories, whose uncommitted work a review would then give the model. `gitread.Reader` now turns hooks off,
+never looks into a submodule's files, forbids fetching, and tells git the work tree is the folder that holds `.git` (a
+bare repository is not read). The overrides are `-c` options: they work on every git, unlike the environment variables
+decision 109 chose (git 2.31 and later); a filter whose name holds `=` cannot be named that way, and such a repository is
+not read. New files of the uncommitted changes are read by Meitapo itself, not by a git process each.

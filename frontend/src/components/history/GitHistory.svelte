@@ -1,6 +1,7 @@
 <!-- A project's git history over the whole window: the graph of commits on the left, the one chosen on the
      right. Branch, message and file filters; arrows move through the commits, Escape goes back. -->
 <script lang="ts">
+  import { untrack } from "svelte";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import FileSearch from "@lucide/svelte/icons/file-search";
@@ -27,6 +28,7 @@
   let loading = $state(true);
   let chosen = $state<string | null>(null); // a commit's hash; "": what is not committed
   let detail = $state.raw<GitDetail | null>(null);
+  let unread = $state<string | null>(null); // why the chosen one cannot be read; the list stays
   let list: HTMLElement | undefined = $state();
 
   const filtered = $derived(!!(branch || search.trim() || path.trim()));
@@ -50,18 +52,24 @@
     error instanceof ApiError ? refusalText(error.code, error.params, error.message) : String(error);
 
   let asked = 0; // the newest request: an older answer that comes late is dropped
+  let filters = ""; // of the last answer
+  let linked: string | null = null; // a commit opened by a parent's link, which may not be listed
   async function load() {
     const mine = ++asked;
+    const filter = JSON.stringify([project.id, branch, search.trim(), path.trim()]);
     loading = true;
     try {
       const found = await gitHistory(project.id, { branch, search: search.trim(), path: path.trim(), limit });
       if (mine !== asked) return;
       log = found;
       failed = null;
-      const listed = chosen === "" ? found.uncommitted > 0 : !!chosen && found.commits.some((c) => c.hash === chosen);
+      if (filter !== filters) linked = null;
+      filters = filter;
+      const changes = found.uncommitted > 0 && !filtered; // their row is in the list
+      const kept = chosen === "" ? changes : chosen !== null && (chosen === linked || found.commits.some((c) => c.hash === chosen));
       // the commit shown stays; what is not committed is read again, as it changes under the window
-      if (!listed) await show(found.uncommitted && !filtered ? "" : (found.commits[0]?.hash ?? null));
-      else if (chosen === "") await show("");
+      if (!kept) await show(changes ? "" : (found.commits[0]?.hash ?? null));
+      else if (chosen === "" || unread) await show(chosen);
     } catch (error) {
       if (mine !== asked) return;
       log = null;
@@ -77,19 +85,28 @@
     const mine = ++shown;
     if (hash !== chosen) detail = null;
     chosen = hash;
+    unread = null;
     if (hash === null) return;
     try {
       const found = await gitDetail(project.id, hash);
       if (mine === shown) detail = found;
     } catch (error) {
-      if (mine === shown) failed = said(error);
+      if (mine !== shown) return;
+      detail = null;
+      unread = said(error);
     }
+  }
+
+  function follow(hash: string) {
+    linked = hash;
+    void show(hash);
   }
 
   // A filter is read a moment after the typing stops.
   $effect(() => {
     void [project.id, branch, search, path, limit];
-    const later = setTimeout(load, log ? 250 : 0);
+    // not a dependency: each answer replaces the log, and would ask for the next one
+    const later = setTimeout(load, untrack(() => log) ? 250 : 0);
     return () => clearTimeout(later);
   });
 
@@ -192,8 +209,10 @@
         {/if}
       </div>
       <div class="side">
-        {#if detail}
-          {#key detail.hash}<CommitView {detail} onopen={show} />{/key}
+        {#if unread}
+          <p class="empty">{unread}</p>
+        {:else if detail}
+          {#key detail.hash}<CommitView {detail} onopen={follow} />{/key}
         {/if}
       </div>
     </div>
