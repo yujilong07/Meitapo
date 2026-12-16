@@ -18,7 +18,7 @@
   import WorkPane from "./components/shell/WorkPane.svelte";
   import Sheet from "./components/ui/Sheet.svelte";
   import Splitter from "./components/ui/Splitter.svelte";
-  import { PANES, look, movePane, setLook } from "./lib/appearance.svelte";
+  import { PANES, look, movePane, setLook, uiScale } from "./lib/appearance.svelte";
   import { t } from "./lib/i18n";
   import { pop } from "./lib/motion";
   import { chooseStart, keepPlace } from "./lib/nav.svelte";
@@ -32,10 +32,11 @@
   const WORK_MIN = 360;
   const MIN_WIDTH = PANES.sidebar.min + PANES.list.min + WORK_MIN;
   let viewport = $state(innerWidth);
+  const room = $derived(viewport / uiScale()); // the window's width in the interface's own pixels
   const sidebarWidth = $derived(
-    Math.max(PANES.sidebar.min, Math.min(look.sidebar_width, viewport - PANES.list.min - WORK_MIN)),
+    Math.max(PANES.sidebar.min, Math.min(look.sidebar_width, room - PANES.list.min - WORK_MIN)),
   );
-  const listMax = $derived(Math.max(PANES.list.min, Math.min(PANES.list.max, viewport - sidebarWidth - WORK_MIN)));
+  const listMax = $derived(Math.max(PANES.list.min, Math.min(PANES.list.max, room - sidebarWidth - WORK_MIN)));
   const listWidth = $derived(Math.min(look.list_width, listMax));
   const close = () => (app.overlay = null);
   const changeModel = () => {
@@ -109,7 +110,7 @@
     <Splitter
       value={sidebarWidth}
       min={PANES.sidebar.min}
-      max={Math.max(PANES.sidebar.min, Math.min(PANES.sidebar.max, viewport - listWidth - WORK_MIN))}
+      max={Math.max(PANES.sidebar.min, Math.min(PANES.sidebar.max, room - listWidth - WORK_MIN))}
       fallback={PANES.sidebar.fallback}
       at="var(--sidebar-w)"
       label={t("split.sidebar")}

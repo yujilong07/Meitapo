@@ -60,6 +60,11 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
   Settings come from the model or the machine (headers, the plan, measurements), never
   from constants tuned on one of them.
 
+- **The size setting zooms the page**: rectangles, pointer positions and `innerWidth` come in
+  the window's pixels, CSS `left`/`top`/widths are the interface's. At size 15 the "..." menu
+  opened beyond the window's edge and nobody saw it, since every check ran at 13. Divide what
+  comes from the window by `uiScale()`, and check new positioning at another size.
+
 ## Conventions
 - Python ≥ 3.11, src layout, pydantic v2 models (`frozen=True, extra="forbid"`) for values;
   the state the app works on (chats, tasks, reviews) is mutable (decision 40).

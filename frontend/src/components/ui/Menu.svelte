@@ -7,15 +7,18 @@
 </script>
 
 <script lang="ts">
+  import { uiScale } from "../../lib/appearance.svelte";
   import { pop } from "../../lib/motion";
 
   let { anchor, items, onclose }: { anchor: HTMLElement; items: MenuItem[]; onclose: () => void } = $props();
 
-  // placed once, where the button was when the menu opened
+  // placed once, where the button was when the menu opened; the rectangle and the window's width are in
+  // the window's pixels, the menu's place is in the interface's (uiScale)
   // svelte-ignore state_referenced_locally
   const rect = anchor.getBoundingClientRect();
-  const left = Math.max(8, Math.min(rect.left, innerWidth - 262));
-  const top = rect.bottom + 6;
+  const scale = uiScale();
+  const left = Math.max(8, Math.min(rect.left / scale, innerWidth / scale - 262));
+  const top = rect.bottom / scale + 6;
 
   function choose(item: Exclude<MenuItem, "-">) {
     onclose();

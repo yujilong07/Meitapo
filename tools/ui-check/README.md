@@ -65,7 +65,9 @@ when every check passes.
 - `check_panes.py`: the work pane keeps 360 px at four window sizes (1180, 860 with the default
   and with the largest saved widths, 600 px), the sidebar and the list give way in that order,
   dragging the sidebar edge widens it, and the page reports no content-policy or script errors.
-  It fails on the layout from before decision 88.
+  It fails on the layout from before decision 88. With the interface size at 15, 16 and 12 (the
+  size setting zooms the whole page) both "..." menus must open whole at their buttons and the
+  edge must follow the pointer pixel for pixel.
 - `check_projects.py`: the task menu (what it offers and what it no longer repeats), new task with
   the chat's earlier request, run next from the menu and from a queued card (the core's queue
   order is read after each click), open folder (the core's opener gets the project's folder), and

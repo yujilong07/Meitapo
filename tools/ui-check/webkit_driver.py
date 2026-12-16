@@ -83,10 +83,11 @@ def start_core(
     root: Path, *, sidebar: int = 236, list_width: int = 336, model_url: str | None = None,
     github: GithubService | None = None, jira: JiraService | None = None,
     pulls: Callable[[EventBus], PullWatcher] | None = None,
-    previews: Callable[[EventBus], PreviewService] | None = None,
+    previews: Callable[[EventBus], PreviewService] | None = None, size: int = 13,
 ) -> Core:
     """A core with a home folder under `root`, serving the built interface; the widths are saved
-    in its settings, as the interface's own edges keep them. `model_url`: a model server to draft
+    in its settings, as the interface's own edges keep them; `size`: the interface size setting (13 is the size it is
+    drawn for, others zoom the whole page). `model_url`: a model server to draft
     with (none by default); `github`: the GitHub service (the real gh when none is given); `jira`: the Jira
     service (the real one when none is given: it reaches Jira only when the settings name a site and a token);
     `pulls`: makes the pull request watcher from the core's event bus (none by default; its thread is never started
@@ -97,7 +98,7 @@ def start_core(
     home = root / "home"
     (home / ".local" / "share" / "meitapo").mkdir(parents=True, exist_ok=True)
     settings = root / "settings.json"
-    look = {"language": "en", "sidebar_width": sidebar, "list_width": list_width}
+    look = {"language": "en", "sidebar_width": sidebar, "list_width": list_width, "size": size}
     settings.write_text(json.dumps({"appearance": look}))
     bus = EventBus()
     runtime = ModelRuntime(bus)

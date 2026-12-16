@@ -79,6 +79,14 @@ export const look: Appearance = $state(loadAppearance());
 
 const systemLight = window.matchMedia("(prefers-color-scheme: light)");
 
+/** How many of the window's pixels one pixel of the interface takes: the size setting scales the whole page (CSS
+ * zoom on the root). The browser gives rectangles, pointer positions and the window's width in the window's
+ * pixels, while what CSS is told (left, top, widths) is in the interface's own, so divide by this what came from
+ * the window before using it. */
+export function uiScale(): number {
+  return look.size / BASE_SIZE;
+}
+
 export function applyAppearance(): void {
   const root = document.documentElement;
   const light = look.theme === "light" || (look.theme === "system" && systemLight.matches);
@@ -86,7 +94,7 @@ export function applyAppearance(): void {
   root.dataset.accent = look.accent;
   root.dataset.density = look.density;
   root.dataset.motion = look.reduce_motion ? "reduce" : "system";
-  root.style.setProperty("--zoom", String(look.size / BASE_SIZE));
+  root.style.setProperty("--zoom", String(uiScale()));
 }
 
 // "As the system" follows the system when it switches between light and dark.

@@ -2,6 +2,8 @@
      by more), Home and End take the smallest and the largest width; a double click gives the
      pane its usual width back. The width is shown while it changes and kept once it is final. -->
 <script lang="ts">
+  import { uiScale } from "../../lib/appearance.svelte";
+
   let {
     value,
     min,
@@ -35,7 +37,7 @@
 
   function move(event: PointerEvent) {
     if (!drag) return;
-    const next = clamp(drag.start + event.clientX - drag.x);
+    const next = clamp(drag.start + (event.clientX - drag.x) / uiScale()); // the pointer's way is in window pixels
     if (next === value) return;
     drag.moved = true;
     onmove(next);
