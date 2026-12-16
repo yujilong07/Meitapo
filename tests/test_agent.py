@@ -201,6 +201,20 @@ def test_commands_wait_for_approval_then_run(home: Path, tmp_path: Path):
     assert (code, output.strip()) == (3, "hi")
 
 
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("serve --port {port}", True), ("serve --port={port}", True), ("PORT={port} npm start", True),
+        ("curl http://localhost:{port}/", True), ("grep -c '{port}' app.py", False), ('grep "{port}" app.py', False),
+        ("echo ${port}", False),
+    ],
+)  # fmt: skip
+def test_only_a_placeholder_port_the_command_would_really_use_is_refused(home: Path, tmp_path: Path, command: str, refused: bool):
+    box = toolbox(home, tmp_path)
+    result = box.run("run_command", json.dumps({"command": command, "cwd": "~/project"}))
+    assert ("placeholder" in result.output) is refused
+
+
 def test_commands_that_hang_are_stopped(home: Path):
     code, _ = run_command(Command(command="sleep 30", cwd=home, shown_cwd="~"), timeout=0.5)
     assert code is None
@@ -611,9 +625,46 @@ def test_the_diagnosis_sees_the_files_the_failure_names(tmp_path: Path):
 
     (tmp_path / "main.c").write_text("int main() { return tolower(1); }\n")
     (tmp_path / "other.c").write_text("int x;\n")
-    files = _diagnosis_files(tmp_path, {"notes.md": "old"}, "main.c:1:21: error: implicit declaration of 'tolower'")
-    assert list(files) == ["notes.md", "main.c", "other.c"]  # written, named by the error, the rest
+    files = _diagnosis_files(tmp_path, {"notes.md": "old"}, "main.c:1:21: error: implicit declaration of 'tolower'", "make")
+    assert list(files) == ["main.c", "notes.md", "other.c"]  # named by the error, written, the rest
     assert files["notes.md"] == "old"  # not on disk: as written
+
+
+def test_a_librarys_file_name_does_not_bring_the_projects_file_of_that_name_first(tmp_path: Path):
+    """A 9B model was shown `repositories/base.py` for starlette's `middleware/base.py`; the file to fix came
+    third, was cut mid-line at the budget, and the model "found" a missing parenthesis in it."""
+    from meitapo.agent import guided
+    from meitapo.app.chat import _diagnosis_files
+
+    lines = [f"line_{n} = {n}\n" for n in range(60)]
+    # The command's file (app/web.py) is last by name: only being named by the command puts it second.
+    for path in ("app/auth.py", "app/database.py", "app/repositories/base.py", "app/web.py"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("".join(lines))
+    output = (
+        '  File "/usr/lib/python3/site-packages/starlette/middleware/base.py", line 4, in call\n'
+        f'  File "{tmp_path}/app/database.py", line 21, in get_db\nRuntimeError: no database\n'
+    )
+    files = _diagnosis_files(tmp_path, {}, output, "uvicorn app.web:app --port {port}")
+    assert list(files) == ["app/database.py", "app/web.py", "app/auth.py", "app/repositories/base.py"]
+    # What does not fit is cut between lines, and said to be cut: the room left ends inside the eleventh line.
+    room = len("".join(lines)) + len("".join(lines[:10])) + 5
+    shown = guided.evidence(files, budget=room)
+    assert shown.endswith("--- app/web.py ---\n" + "".join(lines[:10]) + "[… the file goes on: 50 more lines are not shown]\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ('File "/home/x/shop/app/db.py", line 2', True), ("app/db.py:2: error", True), ("./app/db.py:2", True),
+        ("db.py:2: error", True), ('File "/usr/lib/python3/sqlite3/db.py", line 2', False),
+        ("site-packages/other/app/db.py", False), ("app/db.pyc", False), ("nothing here", False),
+    ],
+)  # fmt: skip
+def test_how_a_failure_names_a_file_of_the_project(text: str, named: bool):
+    from meitapo.app.chat import _named_at
+
+    assert (_named_at(text, "app/db.py", Path("/home/x/shop")) >= 0) is named
 
 
 def test_tools_include_the_control_actions():
@@ -1075,6 +1126,68 @@ def test_a_trial_run_of_a_program(tmp_path: Path):
     assert asked.ok and "reads input" in asked.note
     exited = trial(f"{shlex.quote(sys.executable)} ok.py", tmp_path, "server", wait=5)
     assert not exited.ok and "instead of starting a server" in exited.problems[0]
+
+
+# A server that closes the connection after an answer that failed, as uvicorn does: the next request sent into
+# it gets nothing.
+CLOSES_AFTER_AN_ERROR = """
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    failed = False
+
+    def do_GET(self):
+        if self.failed:
+            self.close_connection = True
+            return
+        self.failed = self.path == "/boom"
+        body = b'<a href="/boom">x</a><a href="/fine">y</a>' if self.path == "/" else b"ok"
+        self.send_response(500 if self.failed else 200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+"""
+
+
+def test_a_connection_closed_after_an_error_does_not_end_the_trial(tmp_path: Path):
+    """It was reported as "The server stopped answering", and no page after it was looked at."""
+    import sys
+
+    from meitapo.agent.trial import trial
+
+    (tmp_path / "server.py").write_text(CLOSES_AFTER_AN_ERROR)
+    result = trial(f"{shlex.quote(sys.executable)} server.py", tmp_path, "server", wait=15)
+    assert result.problems == ["GET /boom (a link on /) answered 500: ok."]
+    assert "GET /fine" in result.requests  # the pages after it were still looked at
+
+
+def test_a_program_that_keeps_running_after_it_failed_is_not_passed(tmp_path: Path):
+    """`uvicorn --reload`: the watcher named its address and stayed, the server it started died on an import.
+    The trial said "still running: it may be waiting for input", passed, and told the user how to run it."""
+    import sys
+
+    from meitapo.agent.trial import trial
+
+    (tmp_path / "watch.py").write_text(
+        "import time\n"
+        "print('Uvicorn running on http://127.0.0.1:1 (Press CTRL+C to quit)', flush=True)\n"
+        "print('Traceback (most recent call last):', flush=True)\n"
+        "print(\"ModuleNotFoundError: No module named 'psycopg2'\", flush=True)\n"
+        "print('ERROR:    Application startup failed. Exiting.', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    result = trial(f"{shlex.quote(sys.executable)} watch.py", tmp_path, "program", wait=2)
+    assert not result.ok and "served nothing" in result.problems[0]
+    (tmp_path / "wait.py").write_text("import time\nprint('waiting for work', flush=True)\ntime.sleep(60)\n")
+    assert trial(f"{shlex.quote(sys.executable)} wait.py", tmp_path, "program", wait=2).ok  # still only waiting
 
 
 def test_facts_cover_any_language(tmp_path: Path):

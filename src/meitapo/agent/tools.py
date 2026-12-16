@@ -246,6 +246,12 @@ BREAKS_NOTE = (
 )
 
 
+# A port left to be filled in, outside quotes: a server's `--port {port}`, not a search for the text itself
+# (`grep '{port}'`) and not the shell's `${port}`.
+_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
+_PORT_TO_FILL = re.compile(r"(?<!\$)\{port\}")
+
+
 def _with_breaks(target: Path, text: str, whole: Callable[[str], str], field: str) -> tuple[str, str]:
     """`text`, or the same with the line breaks it wrote as `\\n` made real (escapes.py),
     and the note that says so. Where the file's language can be checked, the change is
@@ -501,6 +507,12 @@ class Toolbox:
     def _run_command(self, command: str, cwd: str = "~") -> ToolResult:
         if not command.strip():
             raise ValueError("empty command")
+        if _PORT_TO_FILL.search(_QUOTED.sub("", command)):
+            raise ValueError(
+                "{port} is a placeholder Meitapo fills in when it starts a server to check it; run_command does not "
+                "fill it, and cannot leave a server running. Change the code, then reply in words: Meitapo starts the "
+                "program and checks it"
+            )
         folder = self.policy.locate(cwd)
         if not folder.exists():
             # Facts and the way on: a project's new folder does not exist before its first file.

@@ -2564,3 +2564,37 @@ A task list's highlight was found lagging on the way (the new task's row was mar
 offsets of the rows' wrappers and follows rows that leave late.
 
 Not measured: how often a real model, a small one above all, fixes what the button sends.
+
+## 106. A check of a server says what really happened, and the model is not asked to run it (2026-12-16)
+
+A real run of the preview's fix (Qwen3.5 9B, the owner's FastAPI project) went wrong in places that were the app's.
+
+**The trial told things that were not so.**
+
+- A server started with `uvicorn --reload` failed at start-up and its watcher stayed running. The check read "still running
+  after 20 s" and passed it. A program that is still running, opened no port and ends its output in an error (a traceback, an
+  `…Error:` line, a panic, a server's own "failed to start") now fails. A server that was served before in the chat must be
+  served again: running is not enough.
+- After any answer with status 500 the trial said the server had stopped answering. uvicorn closes that connection, and the
+  client sent the next request into it. The trial's client now keeps no connection alive: one request, one connection, which
+  is slower by nothing that matters on this computer. Retrying a failed request was the alternative; it would have hidden a
+  server that really drops requests.
+
+**The diagnosis saw the wrong text.** A library's `base.py` in a traceback brought the project's `repositories/base.py` in first,
+and `main.py` was cut in the middle of a line; the model "found" a missing bracket there. Files are now ordered by what names
+them (the failure, last named first; then the command; then what the task wrote), a bare name does not count at the end of
+another path, the room follows the model's context (8,000 to 24,000 characters) and a file is cut between lines and said to be
+cut.
+
+**The handed-over failure sent the model the wrong way.** For a server it was told to run the check's command: `{port}` is the
+app's to fill, `run_command` ends what it starts, and there is no tool for the check. The note for a server now says so and
+asks for the fix and words; `run_command` refuses `{port}` with the reason.
+
+**Smaller.** The answer to a fix's question is the same fix, checked the same way (asked anew, the model named another
+command). A fix that only puts files back as they were when the check failed is refused (`reverts`). Last words written with
+the tools closed are told that nothing runs after them.
+
+A generic tool that starts a server and leaves it running was not added here: it needs a place to show and stop what runs,
+which is the next step of the roadmap (the server panel).
+
+Each is pinned by a scripted test; how often a real model now gets the owner's project fixed is not measured.

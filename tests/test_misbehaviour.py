@@ -54,6 +54,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     edits a file it was only asked about           refused when the words and the task's contract
     (Qwen3.5 2B, question-greet)                   both say a question; answered in words
     "edits" with new text equal to the old         refused: nothing would change
+    runs the check's command itself, {port} and   refused at once: a placeholder, and no server can be
+    all, or starts a server with run_command      left running; a server's failed check is handed
+    (Qwen3.5 9B, a preview's fix)                 over without asking for it to be run
+    starts a server, takes it for still running   the result says it was stopped with its command
+    undoes its own fix, back to what failed       refused once, told why; the next fix is another
+    "fixes" a server into one that serves nothing it served before, so it has to serve: not passed
     writes a tool call as text in its last words   the words it meant are kept, the markup cut
     builds a project nobody described              sent back to ask what and where
     repeats a failed search, then invents results  the repeat gets the failure back; so does the
@@ -202,6 +208,7 @@ import httpx
 import pytest
 from scripted import call, cut, run_task, sse, words
 
+from meitapo.agent import trial
 from meitapo.app import chat as chat_module
 from meitapo.app.chat import Message, ToolCall
 
@@ -2055,3 +2062,92 @@ def test_writes_about_the_apps_note_instead_of_the_task(tmp_path: Path):
     assert note["role"] == "user" and note["content"].startswith("[Meitapo] Note from the app:")
     assert not any(word in note["content"].lower() for word in ("sleep", "slept", "gpu"))  # nothing to write about
     assert next(m for m in chat.messages if m.kind == "resumed").detail == {"why": "slept"}  # the user is told why
+
+
+def _served(home: Path, body: str) -> Path:
+    """A small server project whose page fails: `body` is what its handler answers with."""
+    project = home / "project" / "web"
+    project.mkdir(parents=True)
+    (project / "serve.py").write_text(
+        "import os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n\n"
+        "STATUS = 'broken'\n\n\nclass Handler(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        f"        {body}\n\n"
+        "    def log_message(self, *args):\n        pass\n\n\n"
+        "HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()\n"
+    )
+    return project
+
+
+_ANSWERS = (
+    "status = 200 if STATUS == 'good' else 500 if STATUS == 'broken' else 503\n"
+    "        self.send_response(status)\n        self.send_header('Content-Length', str(len(STATUS)))\n"
+    "        self.end_headers()\n        self.wfile.write(STATUS.encode())"
+)
+
+
+def _edit(old: str, new: str) -> str:
+    remedy = {"cause": "x", "action": "edit_file", "path": "serve.py", "old": old, "new": new, "content": "", "command": ""}
+    return json.dumps(remedy)
+
+
+_GIVE_UP = json.dumps({"cause": "x", "action": "give_up", "path": "", "old": "", "new": "", "content": "", "command": ""})
+
+
+def test_runs_the_checks_command_itself_after_the_app_hands_it_back(home: Path, tmp_path: Path):
+    _served(home, _ANSWERS)
+    command = f"{shlex.quote(sys.executable)} serve.py --port {{port}}"
+    ran = call("run_command", {"command": command, "cwd": "~/project/web"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/web сторінка падає. Виправ.",
+        steps=[sse(ran), words("Не вийшло.")], guided=[json.dumps({"command": command}), _GIVE_UP],
+    )  # fmt: skip
+    note = next(m for m in chat.messages if m.kind == "handoff")
+    assert "Do not start the program yourself" in note.content and "{port}" not in note.content
+    own = next(c for m in chat.messages for c in m.tool_calls if c.name == "run_command" and not c.app)
+    assert own.status == "error" and "placeholder" in own.output and own.command is None  # nothing ran
+
+
+def test_takes_a_server_it_started_for_still_running(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    real = chat_module.run_command
+    monkeypatch.setattr(chat_module, "run_command", lambda command, **kwargs: real(command, **{**kwargs, "timeout": 2}))
+    serve = "print('Uvicorn running on http://127.0.0.1:8000', flush=True); import time; time.sleep(30)"
+    started = call("run_command", {"command": f"{shlex.quote(sys.executable)} -c {shlex.quote(serve)}", "cwd": "~/project"})
+    chat, _ = run_task(home, tmp_path, "запусти сервер і скажи, чи відповідає", [sse(started), words("Зупинився.")])
+    result = next(c for m in chat.messages for c in m.tool_calls if c.name == "run_command")
+    assert "The server it started is not running any more" in result.output
+
+
+def test_undoes_its_own_fix_back_to_what_failed(home: Path, tmp_path: Path):
+    project = _served(home, _ANSWERS)
+    command = f"{shlex.quote(sys.executable)} serve.py"
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/web сторінка падає. Виправ.", steps=[words("Готово.")],
+        guided=[
+            json.dumps({"command": command}),
+            _edit("STATUS = 'broken'", "STATUS = 'gone'"),  # another failure
+            _edit("STATUS = 'gone'", "STATUS = 'broken'"),  # and back to the first
+            _edit("STATUS = 'gone'", "STATUS = 'good'"),
+        ],
+    )  # fmt: skip
+    notes = [m.detail for m in chat.messages if m.kind == "diagnosis"]
+    assert [n.get("outcome", "") for n in notes] == ["", "reverts", ""]
+    assert "STATUS = 'good'" in (project / "serve.py").read_text()
+    trials = [c.status for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+    # The check is run again after a refusal (as after any refused fix); the undone fix itself was never applied.
+    assert trials == ["error", "error", "error", "done"]
+
+
+def test_fixes_a_server_into_one_that_serves_nothing(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The repair's command is run as a program's (nobody planned a server): once it has served,
+    a run that serves nothing is not a pass."""
+    monkeypatch.setattr(trial, "PROGRAM_WAIT", 3.0)
+    monkeypatch.setattr(trial, "SERVER_WAIT", 3.0)
+    _served(home, _ANSWERS)
+    sleeping = _edit("HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()", "__import__('time').sleep(60)")
+    chat, _ = run_task(
+        home, tmp_path, "У ~/project/web сторінка падає. Виправ.", steps=[words("Не вийшло.")] * 3,
+        guided=[json.dumps({"command": f"{shlex.quote(sys.executable)} serve.py"}), sleeping, _GIVE_UP],
+    )  # fmt: skip
+    trials = [c for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+    assert [c.status for c in trials][:2] == ["error", "error"] and "opened no port" in trials[1].output

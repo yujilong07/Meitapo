@@ -58,6 +58,14 @@ _NEEDS_INPUT = re.compile(
     r"end of stream|readline\(\): EOF",
     re.I,
 )
+# What a program that failed says last, when it does not exit: a traceback, an exception's line, a panic, or
+# a server's own word that it did not come up.
+_ENDS_IN_ERROR = re.compile(
+    r"^Traceback \(most recent call last\)|^\s*(?:[\w.]+\.)?\w*(?:Error|Exception):|^panic:|"
+    r"(?:startup failed|failed to start|app crashed|[Ee]rror: listen)",
+    re.M,
+)
+_LAST_LINES = 30
 _ROUTE_LITERAL = re.compile(r"""["'`](/[A-Za-z0-9_\-./{}<>:]{0,60})["'`]""")
 _NOT_ROUTES = re.compile(r"^/(usr|home|tmp|etc|dev|bin|var|opt|proc|sys|static|assets)\b|//|\.\w{2,4}$")
 _PARAMETER = re.compile(r"<(?:\w+(?:\([^)]*\))?:)?\w+>|\{\w+(?::\w+)?\}|:\w+")
@@ -142,7 +150,10 @@ def trial(
                 result.url = f"http://{host}:{served_port}"
                 result.port_from_env = served_port == port
                 base = f"http://{'[::1]' if host == '::1' else '127.0.0.1'}:{served_port}"
-                with httpx.Client(timeout=REQUEST_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+                # A connection per request: a server closes one after an answer that failed, and a request
+                # sent into it read as "the server stopped answering", and ended the crawl.
+                fresh = httpx.Limits(max_keepalive_connections=0)
+                with httpx.Client(timeout=REQUEST_TIMEOUT, follow_redirects=False, trust_env=False, limits=fresh) as client:
                     _use_site(client, base, root, result, can_write=in_copy)
             elif process.poll() is not None:
                 code = process.returncode
@@ -157,6 +168,9 @@ def trial(
                     )
             elif kind == "server":
                 result.problems.append(f"`{command}` kept running but opened no port within {limit:.0f} s.")
+            elif _ENDS_IN_ERROR.search("\n".join(output.text().splitlines()[-_LAST_LINES:])):
+                # Running is not working: a server's reloader outlives the server it failed to start.
+                result.problems.append(f"`{command}` kept running but served nothing, and printed an error.")
             else:
                 result.note = f"Still running after {limit:.0f} s (stopped); it may be waiting for input."
         finally:

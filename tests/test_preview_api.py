@@ -720,6 +720,33 @@ def test_what_the_server_answered_is_tidied_before_the_report(api):
         assert report["faults"][0]["answer"] == "error in .../site.py"
 
 
+def test_the_answer_to_a_fixs_question_goes_on_with_the_same_fix(api):
+    """The model asked whether to fix it one way; asked for a command anew, it named `uvicorn --reload` with no
+    port, and the check ran that instead of the preview's command."""
+    ctx, project, shop, _ = api
+    ask = call("ask_user", {"question": "Виправити через Request?", "options": ["Так", "Ні"]})
+    with client_of(ctx) as client:
+        view = run_broken(client, project, shop, SERVER)  # the check finds nothing: the model takes the report
+        looked = call("read_file", {"path": "~/shop/serve.py"})  # asked before looking, it would be sent back
+        model = scripted_model(ctx, [sse(looked), sse(ask)] + [words("Готово.")] * 4, ["{}"] * 4)
+        made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": "Виправ: /save дає 500"}).json()
+        done(ctx, made["id"])
+        assert ctx.chats.tasks.of_chat(made["id"])[-1].outcome == "asked"
+        reply = f"/api/chats/{made['id']}/messages"
+        assert client.post(reply, headers=HEADERS, json={"text": "Так, виправте через Request"}).status_code == 200
+        done(ctx, made["id"])
+        first, second = ctx.chats.tasks.of_chat(made["id"])
+        assert (second.check, second.ran, second.faults) == (first.check, first.ran, first.faults)
+        chat = ctx.chats.get(made["id"])
+        trials = [json.loads(c.arguments)["command"] for m in chat.messages for c in m.tool_calls if c.name == "trial_run"]
+        assert trials == [view["command"]] * 2
+        assert not any("shows the problem" in json.dumps(r["messages"]) for r in model.requests)
+        # A request after a task that did not ask is its own: nothing is carried into it.
+        assert client.post(reply, headers=HEADERS, json={"text": "Дякую"}).status_code == 200
+        done(ctx, made["id"])
+        assert ctx.chats.tasks.of_chat(made["id"])[-1].check == ""
+
+
 def test_when_the_check_finds_nothing_the_model_takes_the_report_itself(api):
     """The user saw an error on a page the trial does not reach."""
     ctx, project, shop, _ = api

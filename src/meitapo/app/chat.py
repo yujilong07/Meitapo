@@ -44,7 +44,7 @@ from pydantic import BaseModel, Field
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.loops import repeating
 from meitapo.agent.changes import view as _view
-from meitapo.agent import facts, guided, instructions, skills, structured, supervisor, toolchains, trial, web, workflows
+from meitapo.agent import facts, guided, instructions, serving, skills, structured, supervisor, toolchains, trial, web, workflows
 from meitapo.agent import codecheck, guard, mcp, permissions, sandbox
 from meitapo.agent import issue_draft, launch
 from meitapo.github import pull as pull_git
@@ -214,7 +214,8 @@ PUSHES = {
     "ask_where": "the user has not said what to build or where. Call ask_user with one question that gets what "
     "is missing: what the program should do, and in which folder",
     # Short and plain: a small model repeats explanations ("the call was not shown") to the user.
-    "words_only": "tools are closed now. Answer the user in plain words, from what the steps above found",
+    "words_only": "tools are closed now. Answer the user in plain words, from what the steps above found. "
+    "Nothing runs after this answer, so do not say you will check or change something next",
     "copied": "that repeated an earlier answer word for word. Answer the user's last message itself, in new "
     "words",
     # Facts first: the words said the work goes on, and no tool ran, so none was done.
@@ -288,12 +289,23 @@ HANDOFF = (
     "names, run commands to test ideas, fix the cause with edit_file, then run `{command}` again. When it "
     "passes, reply in words; if you cannot fix it, say what is left, or call ask_user."
 )
+# A server is not the model's to start: run_command ends with everything it started, and the app's check is no
+# tool of the model's. A 9B model ran the check's command with its {port} three times, then started servers
+# that hung until the time was up, and tried to call the check.
+HANDOFF_SERVER = (
+    "[Meitapo] Note from the app: the automatic check could not finish the job ({reason}). The check starts the "
+    "program (`{command}`) and uses it as its user would:\n{output}\nWork it out with the tools: read the files "
+    "the error names and fix the cause with edit_file. Do not start the program yourself: run_command cannot "
+    "leave a server running, and there is no tool for the check. When the code is changed, reply in words: "
+    "Meitapo then starts it and checks again. If you cannot fix it, say what is left, or call ask_user."
+)
 HANDOFF_REASONS = {
     "same_failure": "the same failure came back after a fix",
     "out_of_rounds": "it ran out of attempts",
     "no_fix": "the model proposed no fix that could be applied",
     "no_change": "the proposed fix would not change anything",
     "check_edit": "the proposed fix changed the check that failed instead of the code it checks",
+    "reverts": "the proposed fix only undid an earlier one",
 }
 NUDGE = (
     "[Meitapo] Note from the app: your reply began like an answer to an earlier request, so it was "
@@ -479,6 +491,7 @@ class CheckResult:
     command: str = ""
     output: str = ""
     reached: frozenset[str] | None = None  # the requests a passing trial made; None: no trial passed
+    server: bool = False  # the failure is of a server the check started
 
 
 class Chat(BaseModel):
@@ -1015,6 +1028,11 @@ class ChatService:
         if self._base_url() is None:
             raise ChatError("the model is not ready yet", "model.not_ready")
         chat = self.get(chat_id)
+        earlier = self.tasks.of_chat(chat_id)
+        if not check and earlier and earlier[-1].check and earlier[-1].outcome == "asked":
+            # The answer to a fix's question: the same fix goes on, checked the same way. Asked anew, the model
+            # named another command (`uvicorn --reload`, no port), and the check ran that.
+            check, ran, faults = earlier[-1].check, earlier[-1].ran, earlier[-1].faults
         task = self.tasks.add(chat_id, text, thinking, check, ran, faults)
         if not chat.title:
             chat.title = title_of(text)
@@ -2439,6 +2457,8 @@ class ChatService:
             return None
         shown = policy.show(folder)
         command, ran = (check.check, check.ran) if check else ("", False)
+        if check and (reported := [t.request for t in self.tasks.of_chat(chat.id) if t.check == check.check][:-1]):
+            request = f"{reported[0]}\n\nThe user's answer: {request}"  # the diagnosis is told what is being fixed
         async with self._client_factory() as client:
             if not command:
                 try:
@@ -2478,9 +2498,10 @@ class ChatService:
         keeps what the repair found (`repro`: its folder, command and the failing checks)."""
         output = "\n".join(result.output.strip().splitlines()[-25:])
         reason = HANDOFF_REASONS.get(result.problem, result.problem)
+        command = result.command.replace("{port}", "<a free port>") if result.server else result.command
         note = Message(
             role="note", kind="handoff", detail={"reason": result.problem, "command": result.command, **(repro or {})},
-            content=HANDOFF.format(reason=reason, command=result.command, output=output),
+            content=(HANDOFF_SERVER if result.server else HANDOFF).format(reason=reason, command=command, output=output),
         )  # fmt: skip
         self._add_note(chat, result.answer, note)
 
@@ -3057,7 +3078,9 @@ class ChatService:
         setups: set[str] = set()  # manifest contents the setup ran with
         installs: set[str] = set()
         tried: list[str] = []  # the model's earlier attempts and how they ended, for the next diagnosis
-        refused = 0  # fixes refused (no change, or a changed check): the first gets another round
+        refused = 0  # fixes refused (no change, a changed check, an undone fix): the first gets another round
+        before: dict[str, str] = {}  # each file a fix of this check changed -> its content before
+        failed_states: list[dict[str, str]] = []  # their contents when the check failed
         used = False  # a library's usage script was asked for (once)
         if ran and chain and chain.manifest:  # it has started here: its dependencies are installed
             setups.add(_read_text(root / chain.manifest) or "")
@@ -3103,6 +3126,8 @@ class ChatService:
                         return CheckResult(answer)
                     failed = call if _failed(call) else None
             if failed is None and start and kind != "library":
+                if _served_before(chat, start):
+                    kind = "server"  # it served: passing without serving is not passing
                 outcome = await self._trial(chat, answer, start, root, chain, kind)
                 if outcome is None:
                     return CheckResult(answer)  # the user said no
@@ -3125,6 +3150,8 @@ class ChatService:
             else:
                 assert outcome is not None
                 command, output, signature = start, outcome.report(), outcome.signature()
+            server = outcome is not None and (kind == "server" or outcome.url is not None)
+            failed_states.append({path: _read_text(root / path) or "" for path in before})
 
             # Exact fixes: no model needed.
             package = toolchains.missing_package(chain, output, root) if chain and chain.install else None
@@ -3138,7 +3165,7 @@ class ChatService:
                 if not _failed(install):
                     return CheckResult(answer)  # the user said no, or it timed out
                 assert install.command is not None
-                command, output = install.command.command, install.command.output
+                command, output, server = install.command.command, install.command.output, False
                 signature = guided.error_signature(output)
             fix = await asyncio.to_thread(guided.fix_import, output, root)
             if fix is not None:
@@ -3152,13 +3179,13 @@ class ChatService:
                 continue
 
             if signature in seen:
-                return CheckResult(answer, "same_failure", command, output)
+                return CheckResult(answer, "same_failure", command, output, server=server)
             if round_ == guided.FIX_ROUNDS:
-                return CheckResult(answer, "out_of_rounds", command, output)
+                return CheckResult(answer, "out_of_rounds", command, output, server=server)
             seen.add(signature)
             # The diagnosis shows between the failure and the fix, from the moment the model
             # starts on it (on a slow machine that takes minutes), with what it is given.
-            files = await asyncio.to_thread(_diagnosis_files, root, written, output)
+            files = await asyncio.to_thread(_diagnosis_files, root, written, output, command)
             known = await asyncio.to_thread(_known_facts, root, output)
             note = Message(role="note", kind="diagnosis", status="streaming", detail={
                 "round": str(round_ + 1), "rounds": str(guided.FIX_ROUNDS), "command": command,
@@ -3166,8 +3193,9 @@ class ChatService:
             })  # fmt: skip
             self._add_note(chat, answer, note)
             try:
+                room = max(guided.CONTEXT_BUDGET, min(guided.CONTEXT_MOST, supervisor.budget(self._context()) // 3))
                 remedy = await guided.think_fix(
-                    client, base_url, request, command, output, files, self._language, known, tuple(tried)
+                    client, base_url, request, command, output, files, self._language, known, tuple(tried), room
                 )
             except (guided.GuidedError, httpx.HTTPError):
                 remedy = guided.Remedy(cause="", action="give_up")
@@ -3192,7 +3220,7 @@ class ChatService:
             if content is None and not (remedy.action == "run_command" and remedy.command):
                 note.detail |= {"outcome": "no_fix"}
                 self._publish_message(chat, note)
-                return CheckResult(answer, "no_fix", command, output)  # gave up, or it cannot be applied
+                return CheckResult(answer, "no_fix", command, output, server=server)  # gave up, or it cannot be applied
             path = _inside(folder, remedy.path)
             if content is not None:
                 try:
@@ -3203,17 +3231,25 @@ class ChatService:
                 checks = guided.failed_checks(output, root)
                 checks.pop(usage, None)  # the usage script is the model's code, not the user's check
                 line = _changed_check(located, root, content, checks)
-                # Refused: a fix that "passes" by changing the check, and a file written out
-                # unchanged (small models do both). The first refusal gets another round,
-                # told why (the same failure is not a repeat then); the second ends it.
-                refusal = "check_edit" if line is not None else "no_change" if content == current else ""
+                before.setdefault(remedy.path, current or "")
+                after = {p: content if p == remedy.path else _read_text(root / p) or "" for p in before}
+                undone = any(all(state.get(p, before[p]) == after[p] for p in before) for state in failed_states)
+                # Refused: a fix that "passes" by changing the check, a file written out unchanged, and one
+                # that puts the files back as they were when the check failed (small models do all three).
+                # The first refusal gets another round, told why (the same failure is not a repeat then);
+                # the second ends it.
+                refusal = "check_edit" if line is not None else "no_change" if content == current else "reverts" if undone else ""
                 if refusal:
                     note.detail |= {"outcome": refusal}
                     self._publish_message(chat, note)
                     refused += 1
                     if refused > 1 or round_ == guided.FIX_ROUNDS - 1:
-                        return CheckResult(answer, refusal, command, output)
-                    why = f"it changed the check that failed (`{line}`); the check is right" if line else "it changed nothing"
+                        return CheckResult(answer, refusal, command, output, server=server)
+                    why = {
+                        "check_edit": f"it changed the check that failed (`{line}`); the check is right",
+                        "no_change": "it changed nothing",
+                        "reverts": "it puts the files back as they were when the check failed",
+                    }[refusal]
                     tried.append(f"{attempt}: refused, {why}")
                     seen.discard(signature)
                     answer = self._next_answer(chat)
@@ -3687,6 +3723,8 @@ class ChatService:
                 call.command = call.command.model_copy(update={"suggest": [], "scopes": []})
             code, output = await self._execute(chat, answer, call, command)
             summary = "timed out and was stopped" if code is None else f"exit code {code}"
+            if code is None and serving.names_address(output):
+                summary += ". The server it started is not running any more: run_command ends all it started"
             environment = (
                 f"Meitapo ran this in the project's {chain.bin.removesuffix('/bin')} environment.\n"
                 if chain is not None and command.command != original_command else ""
@@ -4055,22 +4093,46 @@ def _tail(text: str, lines: int) -> str:
     return "\n".join((text or "").strip().splitlines()[-lines:])
 
 
-def _diagnosis_files(root: Path, written: dict[str, str], output: str) -> dict[str, str]:
-    """What the model sees when diagnosing, as it is on disk now: the files this task wrote,
-    the project's code files the failure names, then its other code files (a failing test
-    names only itself, while the bug is in the code it tests)."""
-    paths = list(written)
-    code = [(path, path.relative_to(root).as_posix()) for path in facts.code_files(root)]
-    named = [rel for path, rel in code if rel in output or path.name in output]
-    for relative in named + [rel for _, rel in code]:
-        if relative not in paths:
-            paths.append(relative)
+def _diagnosis_files(root: Path, written: dict[str, str], output: str, command: str) -> dict[str, str]:
+    """What the model sees when diagnosing, as it is on disk now, the most telling first (only the first may
+    fit): the files the failure names, the last named first; the ones the command names (`app.main:app` is
+    app/main.py); those this task wrote; then the other code files (a failing test names only itself, while
+    the bug is in the code it tests)."""
+    code = [path.relative_to(root).as_posix() for path in facts.code_files(root)]
+    named = {relative: _named_at(output, relative, root) for relative in code}
+    entries = [r for r in code if _named_at(command, r, root) >= 0 or (r.endswith(".py") and _module_in(command, r))]
+    paths = sorted((r for r in code if named[r] >= 0), key=lambda r: -named[r]) + entries + list(written) + code
     files = {}
-    for relative in paths[:8]:
+    for relative in list(dict.fromkeys(paths))[:8]:
         text = _read_text(root / relative) if not relative.startswith(("/", "~")) else None
         if text is not None or relative in written:
             files[relative] = text if text is not None else written[relative]
     return files
+
+
+def _named_at(text: str, relative: str, root: Path) -> int:
+    """Where `text` last names the project's file, or -1: by its whole path, by its path in the project, or by
+    its bare name, never as the end of another file's path (a library's `middleware/base.py` is not the
+    project's `repositories/base.py`)."""
+    name = relative.rsplit("/", 1)[-1]
+    alone = r"(?<![\w./\\-])(?:\./)?"
+    patterns = (re.escape(f"{root}/{relative}"), alone + re.escape(relative), alone + re.escape(name))
+    return max((found.start() for p in patterns for found in re.finditer(p + r"(?![\w-])", text)), default=-1)
+
+
+def _module_in(command: str, relative: str) -> bool:
+    """A Python file the command names as a module: `app.main:app`, `-m tools.serve`."""
+    module = re.escape(relative.removesuffix(".py").replace("/", "."))
+    return re.search(rf"(?<![\w./-]){module}(?![\w./-])", command) is not None
+
+
+def _served_before(chat: Chat, command: str) -> bool:
+    """A trial in this chat found a server by running this command."""
+    return any(
+        call.name == "trial_run" and call.command is not None and call.command.command == command
+        and call.command.output.startswith("Served at")
+        for message in chat.messages for call in message.tool_calls
+    )  # fmt: skip
 
 
 def _failed(call: ToolCall) -> bool:

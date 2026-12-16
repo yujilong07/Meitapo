@@ -99,14 +99,19 @@ questions are answered in words, as the model would answer them on its own.
   known (`Task.check`): no question, whatever the request's words; setup is skipped when the
   project did start (`Task.ran`). A check that finds nothing, or passes without making a
   reported request (`Task.faults` against `TrialResult.requests`, the `unreached` note), leaves
-  the report to the free loop; what that changes is checked with the same command.
+  the report to the free loop; what that changes is checked with the same command. The answer to
+  a question such a task asked is the same fix, with the same command (decision 106).
 - **The app's own work ends as the model's does** (decision 72): a build or a repair
   that passes its check goes through the user's end hooks and the supervisor; what they
   find goes to the model's loop as a note.
 - **Code changed inside a project** is checked before the final words (`_verify`).
 - **A check the app cannot fix** (same failure again, a second refused fix, out of
   rounds) is handed back to the model's tool loop with the failure (`HANDOFF`,
-  `MAX_HANDOFFS`).
+  `MAX_HANDOFFS`). A server's failure comes without a command to run (`HANDOFF_SERVER`):
+  `run_command` cannot leave a server running and refuses the `{port}` placeholder, so the
+  model changes the code and answers, and the app starts it again (decision 106).
+- **A fix is refused** when it changes nothing, changes the check that failed, or puts the
+  files back as they were when the check failed (`reverts`).
 - **The check that failed is never changed to pass.** The lines a failure points at
   that check a result (`assert…`, `expect(…)`; `guided.failed_checks`) are kept: a fix
   that changes one is refused, in the app's repair (the first refused or no-op fix gets
@@ -141,7 +146,10 @@ The same way in every language, never per framework:
   wrong values (the model misreads the request the same way in a check), and it is the
   model's code, so a fix may change it.
 - `agent/trial.py` starts the program as its user would, in a temporary copy, and uses
-  it from the outside (pages, links, forms, OpenAPI). If the project is too large to
+  it from the outside (pages, links, forms, OpenAPI), one connection a request. Running is
+  not working: a program that opened no port and ends its output in an error has failed
+  (a server's reloader outlives its server), and what was served before in the chat must
+  be served again (decision 106). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against
   the user's original files as a fallback.
 - A plan of text documents has nothing to run: a start command that names a `.txt`, `.md`,
@@ -151,6 +159,9 @@ The same way in every language, never per framework:
   package to download); then a diagnosis (`think_fix`)
   with exact facts from `agent/facts.py` and the list of what was already tried; then
   one action; then run again.
+- The diagnosis sees the files the failure names first (the last named leading), then the
+  command's, then the task's; its room follows the model's context, and a file that does
+  not fit is cut between lines and said to be cut.
 - Framework-specific code is a last resort, only as an optional accelerator on top of
   the general path.
 

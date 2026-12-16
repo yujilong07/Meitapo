@@ -682,7 +682,8 @@ def _module_name(path: str) -> str | None:
 # -- the debug loop -------------------------------------------------------------------------
 
 FIX_ROUNDS = 4
-CONTEXT_BUDGET = 8000  # characters of project files shown when diagnosing
+CONTEXT_BUDGET = 8000  # characters of project files shown when diagnosing, at least
+CONTEXT_MOST = 24_000  # and at most, when the model's context has the room
 
 FIX_SCHEMA = {
     "type": "object",
@@ -717,18 +718,19 @@ def error_signature(output: str) -> str:
     return re.sub(r"\d+", "#", lines[-1]) if lines else ""
 
 
-def evidence(output: str, files: dict[str, str]) -> str:
-    """Project files for the diagnosis: those the output mentions first, then the rest, within budget."""
-    named = [p for p in files if p.rsplit("/", 1)[-1] in output]
-    order = named + [p for p in files if p not in named]
+def evidence(files: dict[str, str], budget: int = CONTEXT_BUDGET) -> str:
+    """Project files for the diagnosis, in the order given, within `budget` characters. A file that does not
+    fit is cut between lines and said to be cut: a model shown half a line took the file for broken."""
     parts, used = [], 0
-    for path in order:
-        content = files[path]
-        if used + len(content) > CONTEXT_BUDGET:
-            content = content[: max(0, CONTEXT_BUDGET - used)] + "\n[…]\n"
+    for path, content in files.items():
+        if used + len(content) > budget:
+            kept = content[: max(0, budget - used)]
+            kept = kept[: kept.rfind("\n") + 1]
+            left = len(content[len(kept) :].splitlines())
+            content = f"{kept}[… the file goes on: {left} more lines are not shown]\n"
         parts.append(f"--- {path} ---\n{content}")
         used += len(content)
-        if used >= CONTEXT_BUDGET:
+        if used >= budget:
             break
     return "\n".join(parts)
 
@@ -948,6 +950,7 @@ async def think_fix(
     language: str | None,
     facts: str = "",
     tried: tuple[str, ...] = (),  # earlier attempts in this check and how they ended
+    budget: int = CONTEXT_BUDGET,  # characters of `files` the model is shown, the most telling first
 ) -> Remedy:
     """Ask the model to explain the failure and choose one action. `cause` comes first in
     the answer on purpose: the model has to work out the problem before picking a fix.
@@ -980,7 +983,7 @@ async def think_fix(
                     if tried
                     else ""
                 )
-                + f"Project files:\n{evidence(f'{command} {output}', files)}",
+                + f"Project files:\n{evidence(files, budget)}",
             },
         ],
         max_tokens=3000,
