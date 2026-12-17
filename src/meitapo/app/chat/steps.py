@@ -41,6 +41,7 @@ from meitapo.app.chat.notes import (
     STUCK_FAILURE,
     STUCK_REASONS,
     STUCK_REVIEW,
+    NOT_SHOWN,
     UNREACHED,
     UNREAD,
 )
@@ -441,8 +442,9 @@ async def _repair(
         takes the task).
 
         `check` (a fix of a preview): its command is known and starts a server, so the model is not
-        asked for one. None too when that check finds nothing wrong, or passes without having made a
-        request the report is about: the free loop takes the report."""
+        asked for one. None too when the check finds nothing wrong before anything was changed (a chosen command
+        such as `docker compose ps` passes whatever is broken), or passes without having made a request the
+        report is about: the free loop takes the report."""
     policy = self._policy_for(chat.id)
     base_url = self._base_url()
     if policy is None or base_url is None:
@@ -460,6 +462,10 @@ async def _repair(
         plan = guided.Plan(folder=shown, files=[], start=command, kind="server" if check else "program")
         result = await self._guided_check(chat, answer, client, base_url, request, plan, {}, ran=ran)
     if check and not any(c.status == "error" for m in chat.messages for c in m.tool_calls):
+        return None
+    if not check and not result.problem and all(c.status == "done" for m in self._current(chat) for c in m.tool_calls):
+        note = Message(role="note", kind="not_shown", detail={"command": command}, content=NOT_SHOWN.format(command=command))
+        self._add_note(chat, result.answer, note)
         return None
     if self._missed(chat, result):
         return None

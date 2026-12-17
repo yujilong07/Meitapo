@@ -140,6 +140,14 @@ UNREACHED = (
 )
 
 
+# Said before the model's first step, when the command it named to show the problem passed with nothing changed.
+NOT_SHOWN = (
+    "[Meitapo] Note from the app: `{command}` ran without an error and nothing was changed, so it does not show the "
+    "problem of the request, and nothing is fixed yet. Look for the problem with the tools: read the files the request "
+    "is about and run what it says fails."
+)
+
+
 TRIAL_SKIPPED = (
     "[Meitapo] Note from the app: the trial run was skipped because the project could not be copied safely. "
     "No code was executed, so do not claim the program was run or verified."

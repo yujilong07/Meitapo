@@ -3066,3 +3066,20 @@ it has no check to run on a template, and guessing one from an HTML file would t
 
 Not taken: adding `.html`, `.yml`, `.sql` to `CODE_SUFFIXES` (it also feeds the review, which reads code, and the
 outline of names the model is shown).
+
+## 134. A check that passes before anything was changed does not end a repair (2026-12-17)
+
+Asked why two containers do not start, Qwen3.5 9B named `docker compose ps` as the command that shows the problem. It lists
+nothing and exits 0. The app read that as "the check passes", asked for the last words, got none, and the task was over in
+18 seconds with nothing looked at. An earlier run ended the same way when the trial passed a server that had died.
+
+- **The report goes to the model.** When the command a repair starts with passes and nothing was changed, a note names the
+  command and says that it does not show the problem (`NOT_SHOWN`, kind `not_shown`), and the model's own loop takes the
+  request. A fix of a preview already worked so (decision 106). A check the user did not allow still ends in words.
+- **The last words after the app's own repair are never blank**: asked once more, then marked, as at the end of the
+  model's loop. Both ends now use one function (`_in_words`).
+
+The cost: a repair of something that is not broken takes a few steps of the model instead of ending at once.
+
+Not taken: a list of commands that prove nothing (`ps`, `status`, `--version`): it never covers the next one, and whether
+the command failed is a fact the app has.

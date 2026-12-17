@@ -120,6 +120,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     answers the diagnosis with no cause and give_up  asked again, told so; a second one ends the check
     or with `old` lines the file does not have      (a give_up with its cause is its judgement)
     (three models: 6 and 4 of 81 answers)
+    names a check that passes while the fault is     told the command does not show the problem; it
+    there (`docker compose ps`; Qwen3.5 9B)         takes the report with its tools
     edits a page's template in a repair, then is      the failing check is run again after any file the
     stopped as stuck (Qwen3.5 9B, DeskFlow)         repair changed, a template or compose file too
     installs what a project lacks one package per    an install gives its round back (six at most);
@@ -675,6 +677,65 @@ def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path,
     checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
     assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's command
     assert kinds(chat, "stuck") == []
+
+
+def test_a_check_that_passes_at_once_leaves_the_report_to_the_model(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): asked why two containers do not start, it named `docker compose ps` as the
+    command that shows the problem. That lists nothing and exits 0: the check "passed", and the task ended in 18
+    seconds with nothing done. A check that passes before anything was changed does not show what the user reports:
+    the model is told so and takes the report with its tools."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "status.py").write_text("print('NAME  STATUS')\n")
+    (tool / "main.py").write_text("import sys\nsys.exit('boom')\n")
+    command = f"{shlex.quote(sys.executable)} status.py"
+    fix = call("edit_file", {"path": "~/tool/main.py", "old_text": "sys.exit('boom')", "new_text": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "У ~/tool програма main.py падає. Виправ.",
+        steps=[sse(fix), words("Виправив main.py.")],
+        guided=[json.dumps({"command": command}),
+                json.dumps({"start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"})],
+        trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    (note,) = [m for m in chat.messages if m.kind == "not_shown"]
+    assert note.detail == {"command": command}
+    assert command in model.stepped[0]["messages"][-1]["content"]  # told which command, before its first step
+    assert "print('ok')" in (tool / "main.py").read_text()
+    assert chat.messages[-1].content == "Виправив main.py."
+
+
+def test_a_repair_the_user_did_not_allow_to_check_ends_in_words(home: Path, tmp_path: Path):
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("print('ok')\n")
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool програма main.py падає. Виправ.", steps=[words("Без запуску не перевірю.")],
+        guided=[json.dumps({"command": f"{shlex.quote(sys.executable)} main.py"})], decide="reject",
+        trusted=(("tool", "read"),),
+    )  # fmt: skip
+    assert [c.status for m in chat.messages for c in m.tool_calls if c.name == "trial_run"] == ["rejected"]
+    assert kinds(chat, "not_shown") == [] and chat.messages[-1].content == "Без запуску не перевірю."
+
+
+def test_a_repair_that_passed_and_ended_saying_nothing_is_asked_for_words(home: Path, tmp_path: Path):
+    """The same two runs ended on an empty message with no mark on it: the words after the app's own repair were
+    taken as they came, without the second request and the mark the model's own loop has."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("import sys\nsys.exit('boom')\n")
+    edit = json.dumps({"cause": "x", "action": "edit_file", "path": "main.py", "old": "sys.exit('boom')",
+                       "new": "print('ok')", "content": "", "command": ""})  # fmt: skip
+    command = json.dumps({"command": f"{shlex.quote(sys.executable)} main.py"})
+
+    def ended(*last: bytes):
+        (tool / "main.py").write_text("import sys\nsys.exit('boom')\n")
+        return run_task(
+            home, tmp_path, "У ~/tool програма main.py падає. Виправ.", steps=list(last), guided=[command, edit],
+            trusted=(("tool", "auto"),),
+        )[0].messages[-1]  # fmt: skip
+
+    assert ended(words(""), words("Виправлено: main.py працює.")).content == "Виправлено: main.py працює."
+    assert ended(words(""), words("")).kind == "no_answer"
 
 
 def test_a_repair_that_only_changed_a_template_is_checked_again(home: Path, tmp_path: Path):

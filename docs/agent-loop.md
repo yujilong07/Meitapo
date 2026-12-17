@@ -119,6 +119,8 @@ questions are answered in words, as the model would answer them on its own.
   model changes the code and answers, and the app starts it again (decision 106).
 - **A fix is refused** when it changes nothing, changes the check that failed, or puts the
   files back as they were when the check failed (`reverts`).
+- **A check that passes before anything was changed** shows nothing about the report: the model is told which command
+  passed (`not_shown`) and takes the request with its tools (decision 134).
 - **An answer with nothing to apply** (a `give_up` with no cause, an `edit_file` whose `old` lines the file does not
   have) is asked again once, with that fact among what was tried (`_unusable`); the second ends the check. A `give_up`
   with its cause is the model's judgement and ends it at once (decision 131).

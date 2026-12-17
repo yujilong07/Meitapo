@@ -134,3 +134,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 131. A diagnosis that gave nothing is asked again; a stopped server's note shows the request (2026-12-17)
 - 132. The diagnosis's steps are finished by the app: edits around secrets, installs recorded, installs not counted (2026-12-17)
 - 133. A repair is checked again after any file it changed (2026-12-17)
+- 134. A check that passes before anything was changed does not end a repair (2026-12-17)
