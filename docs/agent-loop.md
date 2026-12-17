@@ -258,7 +258,7 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
 - **Guard** (`agent/guard.py`, decisions 94 and 96): the words of each command are read for risks (deletes or
   overwrites, sends, elevates, installs, stops, rewrites a tree's rights). A command with a risk is asked every
   time, whatever the rules say; no rule is offered for it. A write to a file that runs code by itself
-  (`CODE_RUNNERS`: CI workflows, git hooks) is asked even in an "auto" folder, with the risk `runs_code` on its card.
+  (`CODE_RUNNERS`: CI workflows, git hooks; `LOGIN_RUNS`: the shell's startup files, autostart, user services, `~/.local/bin`) is asked even in an "auto" folder, with the risk `runs_code` on its card.
 - **Sandbox** (`agent/sandbox.py`, decisions 93 and 96): an approved command, a hook and a trial run run in
   bubblewrap where it works. The system is read-only; the command's folder, the project's and `~/.cache` are
   writable (a trial: its copy and `~/.cache` only); secrets and Meitapo's own data are hidden, and so are the values of the project's secret files (`.env`, keys: their sample shows instead; decision 119); `/tmp` is private;

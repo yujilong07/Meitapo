@@ -126,3 +126,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 120. Every request to the model has its obvious secrets hidden, and is noted (2026-12-17)
 - 121. CI on GitHub Actions: the laptop's checks, on every push, on a clean checkout (2026-12-17)
 - 122. The layers of the core are a test (2026-12-17)
+- 123. A file the system runs at login is asked about, even where the whole home is "auto" (2026-12-17)

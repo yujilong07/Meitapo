@@ -113,6 +113,23 @@ def test_a_file_that_runs_code_is_never_written_without_approval_even_in_an_auto
         p.check_write(home / "project" / ".envrc")
 
 
+def test_a_file_that_runs_at_every_login_is_asked_about_even_where_the_whole_home_is_trusted(home: Path):
+    """The files a shell, a desktop session or the service manager runs by themselves at login are a place to plant a
+    command that runs with the user's rights every day: a change there is a card, never applied at once (decision 123)."""
+    everything = Policy(home=home, trusted=(Workspace(path=str(home), access="auto"),))
+    for name in (
+        ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv", ".xprofile", ".xinitrc",
+        ".config/fish/config.fish", ".config/autostart/x.desktop", ".config/systemd/user/x.service",
+        ".config/environment.d/x.conf", "Library/LaunchAgents/x.plist",
+        "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.bat",
+    ):
+        assert everything.runs_code(home / name), name
+        assert everything.check_write(home / name) is False, name  # not applied without asking
+        assert everything.asked_for_code(home / name), name  # the card says it runs code
+    for plain in (".config/app/settings.json", "bashrc.md", ".config/systemd/notes.txt", "Documents/profile.txt"):
+        assert everything.check_write(home / plain) is True, plain
+
+
 def test_the_user_is_asked_for_code_only_where_the_folder_would_not_ask(home: Path):
     auto, read = policy(home, ("project", "auto")), policy(home, ("project", "read"))
     workflow = home / "project" / ".github" / "workflows" / "ci.yml"

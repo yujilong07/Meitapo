@@ -44,6 +44,17 @@ CODE_RUNNERS = (
     ("lefthook.yml",), (".lefthook.yml",), (".gitlab-ci.yml",), (".circleci",), (".travis.yml",), ("Jenkinsfile",),
     ("azure-pipelines.yml",), ("bitbucket-pipelines.yml",), (".envrc",), (".vscode", "tasks.json"),
 )  # fmt: skip
+# What the shell, the desktop session or the service manager runs by itself when the user logs in or opens a
+# terminal: a line planted here runs with the user's rights every day. Names in a row from the home folder
+# (a folder covers everything in it). A change is asked about even where the whole home is "auto".
+LOGIN_RUNS = (
+    (".bashrc",), (".bash_profile",), (".bash_login",), (".bash_logout",), (".profile",), (".zshrc",), (".zprofile",),
+    (".zshenv",), (".zlogin",), (".zlogout",), (".xprofile",), (".xinitrc",), (".xsession",), (".xsessionrc",),
+    (".pam_environment",), (".gitconfig",), (".config", "git", "config"), (".config", "fish", "config.fish"),
+    (".config", "fish", "conf.d"), (".config", "autostart"), (".config", "systemd", "user"),
+    (".config", "environment.d"), (".config", "plasma-workspace", "env"), (".local", "bin"),
+    ("Library", "LaunchAgents"), ("AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
+)  # fmt: skip
 # Relative to the home folder: credentials and private data the model never sees.
 SECRET_PLACES = (
     ".ssh", ".gnupg", ".password-store", ".local/share/keyrings", ".pki", ".aws", ".azure", ".kube",
@@ -208,8 +219,12 @@ class Policy:
         return trusted is not None and trusted.access == "auto"
 
     def runs_code(self, real: Path) -> bool:
-        """The file is one that runs code when a git or CI event happens (`CODE_RUNNERS`)."""
-        parts = real.relative_to(self.home).parts if _inside(real, self.home) else real.parts
+        """The file is one that runs code when a git or CI event happens (`CODE_RUNNERS`), or when the user logs in
+        or opens a terminal (`LOGIN_RUNS`)."""
+        inside = _inside(real, self.home)
+        parts = real.relative_to(self.home).parts if inside else real.parts
+        if inside and any(parts[: len(run)] == run for run in LOGIN_RUNS):
+            return True
         return any(
             parts[i : i + len(runner)] == runner for runner in CODE_RUNNERS for i in range(len(parts) - len(runner) + 1)
         )

@@ -2871,3 +2871,23 @@ issue from `github.cli`) are named in the test: it fails for a third, and for a 
 Not taken: a tool such as import-linter (one more dependency for what thirty lines of `ast` do, and its configuration
 would live apart from the reason); layers inside `app/` (the chats' 4,000 lines are the next thing to split, and their
 boundaries will be set by that work, not guessed first).
+
+## 123. A file the system runs at login is asked about, even where the whole home is "auto" (2026-12-17)
+
+`CODE_RUNNERS` covered what git and CI run. Nothing covered what the user's own session runs: `~/.bashrc`, `~/.profile`,
+`~/.zshrc`, the autostart folder, user services, `~/.local/bin`, `~/.gitconfig` (its aliases and `core.fsmonitor` run
+commands). A folder the user set to "auto" is often the whole home, so a model that was handed a prompt in a file could
+plant a line there and have it run with the user's rights at every login, with no card. `LOGIN_RUNS` (names in a row from the
+home folder, a folder covers all inside) is the second list `Policy.runs_code` reads; a change there is asked about like a CI
+workflow (risk `runs_code`, its card says "a login"). Commands needed no change: the sandbox keeps the home folder read-only
+(only the work folders and `~/.cache` are writable), and an unsandboxed command is approved on its card as before.
+
+This is the first slice of the registry of critical paths the owner asked for (secret / system, read-only to the model /
+critical in a project). The three lists exist today in three places (`SECRET_PLACES`, `LOGIN_RUNS` and `CODE_RUNNERS`, and
+`PROTECTED_PARTS`); the next slices are one table with a class for each entry, a per-OS part, and the user's own additions,
+confirmed in the interface (the model may propose one, never add it). The explanation of why an entry is there is shown
+to the user on the card.
+
+Not taken: asking for every dot-file in the home folder (a model that edits `~/.config/app/settings.json` is a normal
+case, and a card that appears every time is a card nobody reads); a list that grows by itself from what the model proposes
+(a file that runs code is exactly what a prompted model would call harmless).
