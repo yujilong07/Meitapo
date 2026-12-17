@@ -701,4 +701,5 @@ class ChatService:
     _run_mcp = execution._run_mcp
     _cut_short = execution._cut_short
     _run_tool = execution._run_tool
+    _containers_after = execution._containers_after
     _live_output = execution._live_output

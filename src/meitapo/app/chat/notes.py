@@ -195,6 +195,14 @@ KEPT_OUT = (
 )
 
 
+# Said of a list of containers that is empty.
+NO_SERVICES = "\n[Meitapo] No service of the compose file has a container now: `{compose} up -d --build` makes and starts them."
+
+
+# A container that does not work, looked at after a change of a file: its output is older, so it says nothing of the change.
+STALE = "\nWhat {names} wrote is from before the last change of {file}. `{command}` starts {names} again with the change."
+
+
 REPEATED_WRITE = (
     "Not written again: this exact change was already applied above, so {path} holds it now and writing "
     "it again would change nothing. Writing is not blocked: a change with other content is applied as "
@@ -387,6 +395,15 @@ HANDOFF_SERVER = (
 )
 
 
+# The check lists the containers as they were started: run again after a fix in a file it would say that the fix did nothing.
+HANDOFF_SERVICES = (
+    "[Meitapo] Note from the app: `{command}` ran, and not all of the project's services work:\n{output}\n{settings}"
+    "Work it out with the tools: read the files the errors name and fix the cause with edit_file. A container has a change "
+    "once it is started again: `{compose} up -d --build`, and its result says which services work. When all of them do, "
+    "reply in words; if you cannot fix it, say what is left, or call ask_user."
+)
+
+
 HANDOFF_REASONS = {
     "same_failure": "the same failure came back after a fix",
     "out_of_rounds": "it ran out of attempts",
@@ -395,6 +412,7 @@ HANDOFF_REASONS = {
     "check_edit": "the proposed fix changed the check that failed instead of the code it checks",
     "reverts": "the proposed fix only undid an earlier one",
     "shrinks": "the proposed fix would have thrown away most of a file",
+    "services": "not all of the project's services work",
 }
 SHRINK_FROM = 10  # lines with text: a file shorter than this is rewritten freely
 

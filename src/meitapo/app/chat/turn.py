@@ -169,7 +169,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     answer = self._next_answer(chat)  # the report is not dealt with: the model takes it
                 if repair is not None:
                     command, result = repair
-                    repro, worked = (folder, command), True
+                    repro, worked = (folder, command), result.problem != "services"  # a list of them changed nothing
                     if not result.problem:  # it passes now (or the user said no): the words
                         answer = self._next_answer(chat)
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")

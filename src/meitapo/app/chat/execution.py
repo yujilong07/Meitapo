@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import json
+import os
 import re
 import threading
 import time
@@ -14,8 +15,8 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from meitapo import running
-from meitapo.agent import guard, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
-from meitapo.agent.changes import Change, ChangeError, ChangeView, view as _view
+from meitapo.agent import guard, guided, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
+from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView, view as _view
 from meitapo.agent.tools import QUOTED, Command, Toolbox, applied_message, run_command
 from meitapo.app.chat.models import (
     AccessView,
@@ -35,7 +36,9 @@ from meitapo.app.chat.notes import (
     STOPPED,
     STOP_WAIT,
     KEPT_OUT,
+    NO_SERVICES,
     READ_ONLY,
+    STALE,
     UNRECORDED,
     WRITES,
     _not_allowed,
@@ -175,36 +178,104 @@ def _plain(command: str) -> bool:
 FELL_CHARS = 2000  # of the output of the containers that fell, shared among them: a diagnosis reads the last 3000
 
 
-def _came_to(came: running.Started) -> str:
-    """What a command's containers came to, as facts after its output. The last line names each that fell with the last
-    thing it said: it is what a check compares to tell the same failure from the next one."""
+async def _containers_after(
+    self: ChatService, chat: Chat, call: ToolCall, command: str, cwd: Path, project: Path, began: float
+) -> tuple[str, bool]:
+    """What a command of a container engine, which began at `began` and ended with 0, came to: the facts for its result,
+        and whether the step failed by them."""
+    assert self._containers is not None and call.command is not None
+    asks, folder = running.asks(command), project if cwd.is_relative_to(project) else cwd
+    came = await asyncio.to_thread(self._containers.after_start, folder, began - 1, asks=asks, cwd=cwd)
+    requests = [m for m in chat.messages if m.role == "user"]
+    repair = any(guided.wants_repair(m.content) for m in requests)
+    if asks is not None and came.none and _lists_none(call.command.output):
+        return NO_SERVICES.format(compose=asks.compose), call.app and repair
+    broken, failed = [c for c, _ in (*came.fell, *came.silent)], came.failed
+    if asks is not None and not asks.up and call.app and not repair:
+        # A check that lists them. One that fell before the chat began is not the work of this task.
+        failed = failed and not all(0 < came.last.get(c.id, 0) < requests[0].created for c in broken)
+    elif asks is not None and not asks.up and not call.app:
+        # The list showed the model what it asked for, unless another command of the line started them.
+        failed = failed and any(c.id in came.started for c in broken)
+    return _came_to(came, asks, _last_change(self.changes, chat)), failed
 
-    def names(some: Iterable[running.Container]) -> str:
-        return ", ".join(sorted(c.service or c.name for c in some))
 
-    text = ""
-    bad = len(came.fell) + len(came.silent)
-    if came.up or came.finished or bad:
+def _lists_none(output: str) -> bool:
+    """A list of containers with none in it: its header at most, and what the engine says beside it."""
+    lines = [line for line in output.splitlines() if line.strip() and "level=warning" not in line and not line.startswith(">>>>")]
+    return not lines or (len(lines) == 1 and lines[0].startswith(("NAME ", "CONTAINER ID ")))
+
+
+def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[str, float] | None) -> str:
+    """What a command's containers came to, as facts after its output: the ones it started and the services it asks
+    about. A list of services that all work needs no word of ours. `changed`: the file the chat changed last, and when.
+    The last line names each that does not work with the last thing it said: it is what a check compares to tell the same
+    failure from the next one."""
+
+    def names(some: Iterable[running.Container], between: str = ", ") -> str:
+        return between.join(sorted(c.service or c.name for c in some))
+
+    broken = (*came.fell, *came.silent)
+    listed = asks is not None and not asks.up and not came.started
+    if not (broken or came.finished or (came.up and not listed)):
+        return ""
+    if asks is None:
         text = f"\n[Meitapo] The containers it started, {came.watched:.0f} s later. Running: {names(came.up) or 'none'}."
+    else:
+        when = f"{came.watched:.0f} s later" if came.watched >= 3 else "now"  # asking takes a second itself
+        none = "" if listed or came.started else "It started no container. "
+        text = f"\n[Meitapo] {none}The project's services {when}." + f" Running: {names(came.up)}." * bool(came.up)
     if came.finished:
         text += f" Ended with exit code 0: {names(came.finished)}."
     last: dict[str, list[str]] = {}
-    for container, log in (*came.fell, *came.silent):
+    for container, log in broken:
         name, lines = container.service or container.name, [line.strip() for line in log.splitlines() if line.strip()]
-        how, state = f"ended with exit code {container.exit_code}", "Not running"
+        how, state, ago = f"ended with exit code {container.exit_code}", "Not running", ""
         if (container, log) in came.silent:
             ports = ", ".join(str(one.port) for one in container.listens)
             how, state = f"runs, but nothing in it answers on port {ports}", "Not answering"
         elif container.running:
             how = "starts again and again"
-        said = f" The end of its output:\n{_clip_start(log.strip(), FELL_CHARS // bad)}" if lines else " It wrote nothing."
-        text += f"\n--- {name} {how}.{said}"
-        last.setdefault(state, []).append(f"{name} ({lines[-1][:200] if lines else how})")
-    shut = [c for c in (*came.up, *(c for c, _ in (*came.fell, *came.silent))) if c.kept_out]
+        elif not container.started:
+            how = "was never started"
+        elif container.id not in came.started and container.ended:
+            ago = f", {_ago(time.time() - container.ended)}"
+        said = " It wrote nothing." if container.started else ""
+        if lines:
+            said = f" The end of its output:\n{_clip_start(log.strip(), FELL_CHARS // len(broken))}"
+        elif container.error:
+            said = f" The engine says: {container.error}"
+        text += f"\n--- {name} {how}{ago}.{said}"
+        last.setdefault(state, []).append(f"{name} ({(lines[-1] if lines else container.error or how)[:200]})")
+    stale = [c for c, _ in broken if changed and 0 < came.last.get(c.id, 0) < changed[1]]
+    if stale and changed and asks is not None:
+        again = f"{asks.compose} up -d --build --force-recreate {names(stale, ' ')}"
+        text += STALE.format(names=names(stale), file=changed[0], command=again)
+    shut = [c for c in (*came.up, *(c for c, _ in broken)) if c.kept_out]
     if shut:
         where = "; ".join(f"{', '.join(c.kept_out)} in {c.service or c.name}" for c in shut)
         text += KEPT_OUT.format(where=where, example=shut[0].kept_out[0])
     return text + ("\n" + ". ".join(f"{state}: {'; '.join(names)}" for state, names in last.items()) if last else "")
+
+
+def _ago(seconds: float) -> str:
+    for unit, length in (("days", 86400), ("hours", 3600), ("min", 60)):
+        if seconds >= 2 * length:
+            return f"{seconds / length:.0f} {unit} ago"
+    return f"{max(seconds, 0):.0f} s ago"
+
+
+def _last_change(changes: ChangeLog, chat: Chat) -> tuple[str, float] | None:
+    """The file this chat changed last, as its card names it, and when it was written."""
+    applied = (
+        call.change for message in reversed(chat.messages) for call in reversed(message.tool_calls)
+        if call.change is not None and call.change.status == "applied"
+    )  # fmt: skip
+    change = next(applied, None)
+    try:
+        return (change.path, os.path.getmtime(changes.get(change.id).path)) if change else None
+    except (ChangeError, OSError):
+        return None
 
 
 def _clip_start(text: str, limit: int) -> str:
@@ -481,13 +552,10 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
             call.command = call.command.model_copy(update={"suggest": [], "scopes": []})
         began = time.time()
         code, output = await self._execute(chat, answer, call, command)
-        fell = False
+        broken = False
         if code == 0 and self._containers is not None and permissions.runs(original_command, running.PROGRAMS):
-            folder = project_root if command.cwd.is_relative_to(project_root) else command.cwd
-            came = await asyncio.to_thread(self._containers.after_start, folder, began - 1)
-            # One that wrote nothing may be there to work in (`sleep infinity`): told, and no failure.
-            fell = bool(came.fell) or any(log.strip() for _, log in came.silent)
-            output += _came_to(came)
+            said, broken = await self._containers_after(chat, call, original_command, command.cwd, project_root, began)
+            output += said
             call.command = call.command.model_copy(update={"output": output})
         summary = "timed out and was stopped" if code is None else f"exit code {code}"
         if code is None and serving.names_address(output):
@@ -506,7 +574,7 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         lacking = toolchains.unrecorded(chain, project_root, original_command) if chain is not None and code == 0 else []
         recorded = UNRECORDED.format(packages=", ".join(lacking), manifest=chain.manifest) if lacking and chain else ""
         return self._finish(
-            chat, answer, call, "done" if code == 0 and not fell else "error",
+            chat, answer, call, "done" if code == 0 and not broken else "error",
             environment + f"[{summary}]\n{output}" + refused_write + recorded,
         )
 

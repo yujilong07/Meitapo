@@ -141,3 +141,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 138. An edit may hold a hidden value's stand-in; the app puts the secret back (2026-12-17)
 - 139. A container that runs but does not answer is not said to run (2026-12-17)
 - 140. Failures in a row are told once before the tools close (2026-12-17)
+- 141. A look at the containers says which services do not work (2026-12-17)

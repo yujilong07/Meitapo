@@ -135,6 +135,13 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     takes a container that runs for one that         told that nothing answers on its port, with the end
     works (Qwen3.5 9B, DeskFlow: the app died on    of its output; the step failed when it wrote any
     an import, its reloader ran on)
+    takes `docker compose ps` for all there is     the list's result names each service that ended, never
+    (Qwen3.5 9B, DeskFlow: the dead worker is not   started or does not answer, how long ago and with what
+    in it), in its last check too                  words; a check that only lists them does not pass
+    (the app) passes a repair's last check on an   an empty list says that no service has a container; it
+    empty list of containers                       fails a repair, and no other task
+    looks at containers after an edit that they    told that what they wrote is from before the change,
+    have not run with (Qwen3.5 9B, DeskFlow)       with the command that starts them again
     repairs the code for what the computer does    told that SELinux keeps the containers from
     (Qwen3.5 9B on Fedora: "permission denied")    reading the mounted folder, and which mount can be
     names a check that takes longer than the       waited for while it is at work; cut off, the model is
@@ -252,6 +259,7 @@ import itertools
 import json
 import shlex
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -796,22 +804,32 @@ def test_checks_containers_where_they_are(home: Path, tmp_path: Path):
 
 
 class _Containers:
-    """What `running.Watcher.after_start` would see once a command of the engine has ended."""
+    """What `running.Watcher.after_start` would see once a command of the engine has ended. They were started ten minutes
+    ago, and run with the compose file as it was when they were last started."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.asked: list[Path] = []
+        self.now = self._started(time.time() - 600)
 
-    def after_start(self, folder: Path, since: float, **_: object) -> running.Started:
+    def after_start(self, folder: Path, since: float, asks: running.Asks | None = None, **_: object) -> running.Started:
         self.asked.append(folder)
+        if asks is None or asks.up:
+            self.now = self._started(since + 1)
+            return self.now
+        return self.now.model_copy(update={"started": (), "watched": 0.0})
+
+    def _started(self, since: float) -> running.Started:
         worker = running.Container(
             engine="podman", id="a" * 64, name="tool-worker-1", image="tool", service="worker", state="exited", running=False,
-            health="", listens=(), started=since + 1, exit_code=2,
+            health="", listens=(), started=since, ended=since + 1, exit_code=2,
         )  # fmt: skip
         db = worker.model_copy(update={"service": "db", "state": "running", "running": True, "exit_code": 0})
         if "arq run" in (self.folder / "compose.yml").read_text():
-            return running.Started(up=(db,), fell=((worker, "Usage: arq WORKER\nError: unexpected argument\n"),))
-        return running.Started(up=(db, worker.model_copy(update={"state": "running", "running": True, "exit_code": 0})))
+            fell = ((worker, "Usage: arq WORKER\nError: unexpected argument\n"),)
+            return running.Started(up=(db,), fell=fell, last={worker.id: worker.ended}, started=(worker.id,))
+        worker = worker.model_copy(update={"state": "running", "running": True, "exit_code": 0})
+        return running.Started(up=(db, worker), started=(worker.id,))
 
 
 def _engine(home: Path) -> tuple[Path, str]:
@@ -819,7 +837,9 @@ def _engine(home: Path) -> tuple[Path, str]:
     tool = home / "tool"
     (tool / "bin").mkdir(parents=True)
     (tool / "compose.yml").write_text("services:\n  worker:\n    command: arq run worker\n")
-    (tool / "bin" / "podman").write_text("#!/bin/sh\necho Container worker Started\n")
+    (tool / "bin" / "podman").write_text(
+        "#!/bin/sh\ncase $2 in ps) echo 'NAME      IMAGE     COMMAND';; *) echo Container worker Started;; esac\n"
+    )
     (tool / "bin" / "podman").chmod(0o755)
     return tool, f"PATH={shlex.quote(str(tool / 'bin'))}:$PATH; podman compose up -d"
 
@@ -837,6 +857,127 @@ def test_starts_containers_that_fall_at_once(home: Path, tmp_path: Path):
     first, again = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
     assert first.status == "error" and "worker" in first.output and "Error: unexpected argument" in first.output
     assert again.status == "done" and "unexpected argument" not in again.output
+
+
+def test_takes_a_list_of_what_runs_for_all_there_is(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): `docker compose ps` listed three services "Up". It leaves out the fourth, which
+    had ended, and the model took the list for the whole. After a change of a file the same look is of containers that
+    have not run with it: read as "the fix did not help", it would start the model on another one."""
+    tool, command = _engine(home)
+    look = call("run_command", {"command": command.replace("up -d", "ps"), "cwd": "~/tool"})
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    fix = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "arq run worker", "new_text": "arq worker"})
+    chat, _ = run_task(
+        home, tmp_path, "що з контейнерами в ~/tool? полагодь", [sse(look), sse(fix), sse(look), sse(up), sse(look), words("Працюють.")],
+        trusted=(("tool", "auto"),), containers=_Containers(tool),
+    )  # fmt: skip
+    first, changed, started, last = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert [c.status for c in (first, changed, started, last)] == ["done"] * 4  # a look that shows a fault has not failed
+    assert "worker" in first.output and "10 min ago" in first.output and "Error: unexpected argument" in first.output
+    assert "compose.yml" not in first.output and "compose.yml" in changed.output
+    assert "podman compose up -d --build --force-recreate worker" in changed.output  # starts it whatever was changed
+    assert "Running: db, worker." in started.output and "[Meitapo]" not in last.output  # all work: the list says it
+
+
+def test_a_line_that_also_starts_containers_says_how_they_are(home: Path, tmp_path: Path):
+    """`make up && docker compose ps`: the words of the line do not say that it started any, the containers do."""
+    tool, command = _engine(home)
+    (tool / "compose.yml").write_text("services: {}\n")
+
+    class Made(_Containers):
+        def after_start(self, folder: Path, since: float, asks: running.Asks | None = None, **_: object) -> running.Started:
+            assert asks is not None and not asks.up and not asks.only
+            return self._started(since + 1)
+
+    line = call("run_command", {"command": f"python3 -c pass && {command.replace('up -d', 'ps')}", "cwd": "~/tool"})
+    chat, _ = run_task(home, tmp_path, "запусти контейнери в ~/tool", [sse(line), words("Працюють.")],
+                       trusted=(("tool", "auto"),), containers=Made(tool))  # fmt: skip
+    (ran,) = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert ran.status == "done" and "Running: db, worker." in ran.output
+
+
+def test_a_list_of_what_runs_is_no_passed_check(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the last check of a task was `docker compose ps`. It passed with one service dead and
+    nothing answering in another, and the report did not say so. The list shows the containers as they are, so the model
+    is handed the fault at once: run again after a fix in a file, it would say that the fix did nothing."""
+    tool, command = _engine(home)
+    look = command.replace("up -d", "ps")
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    fix = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "arq run worker", "new_text": "arq worker"})
+    request, trusted = "У ~/tool контейнери не запускаються. Виправ.", (("tool", "auto"),)
+    chat, _ = run_task(
+        home, tmp_path, request, [sse(fix), sse(up), words("Готово."), words("Тепер працюють.")],
+        guided=[json.dumps({"command": look})], trusted=trusted, containers=_Containers(tool),
+    )  # fmt: skip
+    assert chat.messages[-1].content == "Тепер працюють."
+    ran = [(c.app, c.status) for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert ran == [(True, "error"), (False, "done"), (True, "done")] and kinds(chat, "diagnosis") == []
+    (note,) = [m for m in chat.messages if m.kind == "handoff"]
+    assert note.detail["reason"] == "services" and "Error: unexpected argument" in note.content
+    assert "start" in note.content and kinds(chat, "stuck") == []
+
+    # It changes the file and never starts the containers with it: the end of the task says that they do not work.
+    (tool / "compose.yml").write_text("services:\n  worker:\n    command: arq run worker\n")
+    more = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "services:", "new_text": "name: tool\nservices:"})
+    chat, _ = run_task(
+        home, tmp_path, request, [sse(fix), words("Готово."), sse(more), words("Готово."), words("worker не працює.")],
+        guided=[json.dumps({"command": look})], trusted=trusted, containers=_Containers(tool),
+    )  # fmt: skip
+    ran = [(c.app, c.status) for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert ran == [(True, "error")] * 3 and chat.messages[-1].content == "worker не працює."
+    assert [m.detail["reason"] for m in chat.messages if m.kind == "stuck"] == ["check_failed"]
+
+
+def test_an_empty_list_of_what_runs_is_no_passed_repair(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): it took the containers down, was stopped there, and the app's last check,
+    `docker compose ps`, passed on an empty list. Nothing of the project worked. At the start of a repair the same list
+    says what to do first; words alone in answer to it are no repair."""
+    tool, command = _engine(home)
+
+    class Down(_Containers):
+        def after_start(self, folder: Path, since: float, asks: running.Asks | None = None, **_: object) -> running.Started:
+            if asks is not None and not asks.up and not self.asked:
+                return running.Started(none=True)
+            return super().after_start(folder, since, asks)
+
+    (tool / "compose.yml").write_text("services: {}\n")
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool контейнери не запускаються. Виправ.",
+        [words("Запустіть їх."), sse(up), words("Готово."), words("Працюють.")],
+        guided=[json.dumps({"command": command.replace("up -d", "ps")})], trusted=(("tool", "auto"),), containers=Down(tool),
+    )  # fmt: skip
+    ran = [(c.app, c.status) for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert ran == [(True, "error"), (False, "done"), (True, "done")] and chat.messages[-1].content == "Працюють."
+    (note,) = [m for m in chat.messages if m.kind == "handoff"]
+    assert "No service" in note.content and "podman compose up -d --build" in note.content
+    assert [m.detail["reason"] for m in chat.messages if m.kind == "push"] == ["not_done"]
+
+
+@pytest.mark.parametrize(
+    ("state", "ago", "status"),
+    [("fell", 600, "done"), ("fell", -1, "error"), ("none", 0, "done")],  # seconds before the request
+)
+def test_a_service_that_fell_before_is_not_the_work_of_another_task(home: Path, tmp_path: Path, state: str, ago: int, status: str):
+    """(the app) A task that adds a line to a program is checked with `docker compose ps`. A service that fell last week,
+    or a project that is down, is said, and the model is not sent to repair it; one that fell since is its doing."""
+    tool, command = _engine(home)
+    (tool / "main.py").write_text("print('one')\n")
+    (tool / ".git").mkdir()  # a project: what the task changes in it is checked
+
+    class Looked(_Containers):
+        def after_start(self, folder: Path, since: float, asks: running.Asks | None = None, **_: object) -> running.Started:
+            return running.Started(none=True) if state == "none" else self._started(time.time() - ago - 1)
+
+    plan = json.dumps({"start": command.replace("up -d", "ps"), "kind": "program"})
+    more = call("edit_file", {"path": "~/tool/main.py", "old_text": "print('one')", "new_text": "print('one')\nprint('two')"})
+    chat, _ = run_task(
+        home, tmp_path, "додай у ~/tool/main.py рядок print('two')", [sse(more), *[words("Додав.")] * 4], guided=[plan] * 3,
+        trusted=(("tool", "auto"),), containers=Looked(tool),
+    )  # fmt: skip
+    listed = [c for m in chat.messages for c in m.tool_calls if c.app and c.command and " ps" in c.command.command]
+    assert listed[0].status == status and ("No service" if state == "none" else "worker") in listed[0].output
+    assert kinds(chat, "handoff") == (["services"] if status == "error" else [])
 
 
 def test_is_told_when_the_system_keeps_a_container_from_the_project(home: Path, tmp_path: Path):
