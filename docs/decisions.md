@@ -2966,3 +2966,31 @@ module that imports it.
 
 Next, if it is wanted: the groups still share one object, so the next cut is on state (what is the queue's, what is a
 task's), which is a change of behaviour and gets its own decision.
+
+## 128. What a repair is told as facts: settings, what pip left out, the edit around a masked secret, what `git add` would commit (2026-12-17)
+
+The owner's DeskFlow chat (Qwen3.5 9B, `~/Документи/test2`) and three bounded runs on a copy of it (`.cache/meitapo-eval-deskflow`)
+showed a model that diagnosed from the traceback and nothing else. Each fix below is a general path (no framework code), and
+each states a fact and the next step; none says "try again".
+
+- **The settings the failing code reads.** `facts.settings`: the env reads in the files the failure names (`os.getenv`,
+  `os.environ[...]`, `process.env.X`), with the values of the project's sample (`.env.example`, `secretfiles.sample_for`),
+  never the real `.env`. The traps in the run were `DATABASE_URL=postgresql://` meeting an async engine and a value the
+  model could not know; both are in the sample, and the model never saw them.
+- **A fix does not throw a file away.** A guided fix that replaces a file of `SHRINK_FROM` lines or more with less than half
+  of it is refused once, with what would be lost (the model had rewritten a 36-line `requirements.txt` as 9 unpinned lines).
+- **pip does not record what it installs.** The python recipe says `records = false`; a guided install is written into the
+  requirements file, and the result of a model's own `pip install` names what the file lacks (`toolchains.unrecorded`): a
+  container's build installs from that file.
+- **A repair that only changed the environment is checked again**, though no code file changed (`ran` in `_verify`).
+- **A line that holds a masked secret can be edited around it.** The `[hidden: ...]` stand-in is still never written, but
+  the refusal now names the edit that works: the text before the stand-in, in `old_text` and `new_text`. "Leave the line
+  alone" was a refusal the model could not act on; it never changed `DATABASE_URL`.
+- **`git add` is not run when it would commit what must stay out** (`agent/staging.py`): a file that holds secret values,
+  caches (`__pycache__`, `.venv`, `node_modules`, `*.pyc`) when no `.gitignore` names them. It reads the repository through
+  `gitread` (nothing it names is run), covers `-A`, `--all`, `.` and named files and folders, follows `cd` and `-C`, and
+  tells the model which files and that a `.gitignore` names them. Only the model's own commands; the app's are not held.
+
+Not taken: a list of known frameworks' traps (it never covers the next one); a refusal of `git add -A` as such (it is the
+usual way to commit, and with a `.gitignore` it is right); asking the user about each file (the model can fix it by itself
+with one more file); reading the real `.env` for its values (decision 119).

@@ -120,6 +120,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
     cannot edit the line a masked secret is on      told the edit that works: the text before the
     (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text
+    commits everything with `git add -A` while no   not run: told which files do not belong in a
+    .gitignore names the .env and the caches        repository, and that .gitignore names them
+    (Qwen3.5 9B, DeskFlow)
     asks the user in words instead of ask_user     words with a question mark are checked (one
     (Gemma 4 after tool_choice "auto")             short request): a question gets its options;
                                                    a closing offer stays an answer
@@ -517,6 +520,28 @@ def test_a_pip_install_that_the_requirements_file_lacks_is_told_to_the_model(hom
     )
     told = model.stepped[1]["messages"][-1]["content"]
     assert "requirements.txt" in told and "jinja2" in told and "does not record" in told
+
+
+def test_git_add_all_with_no_gitignore_is_held_with_what_it_would_commit(home: Path, tmp_path: Path):
+    """`git add -A` in a project with a real .env, a cache and no .gitignore committed all of it (DeskFlow). The
+    command is not run: the model is told which files do not belong in a repository, and that .gitignore is what
+    names them, so the next step is the file and not the same command again."""
+    import subprocess
+
+    project = home / "project"
+    (project / ".git").rmdir()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / ".env").write_text("TOKEN=abc123def456\n")
+    (project / "__pycache__").mkdir()
+    (project / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"\0")
+    add = call("run_command", {"command": "git add -A", "cwd": "~/project"})
+    _, model = run_task(
+        home, tmp_path, "закоміть проєкт ~/project", [sse(add), sse(call("answer", {})), words("Не додано.")]
+    )
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert ".gitignore" in told and ".env" in told and "__pycache__" in told
+    staged = subprocess.run(["git", "-C", str(project), "ls-files"], capture_output=True, text=True).stdout
+    assert staged == ""
 
 
 def test_leaks_think_tags(home: Path, tmp_path: Path):

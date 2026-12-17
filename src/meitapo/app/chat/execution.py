@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from meitapo.agent import guard, hooks as userhooks, mcp, permissions, sandbox, serving, toolchains, web
+from meitapo.agent import guard, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
 from meitapo.agent.changes import Change, ChangeError, ChangeView, view as _view
 from meitapo.agent.tools import Command, Toolbox, applied_message, run_command
 from meitapo.app.chat.models import (
@@ -364,6 +364,13 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         if verdict.decision == "deny":
             call.command = call.command.model_copy(update={"status": "rejected", "rules": list(verdict.rules)})
             return self._finish(chat, answer, call, "rejected", RULE_DENIED.format(rule=verdict.rules[0]))
+        # What `git add` would put in a repository that must not hold it (agent/staging.py): not run, the
+        # model is told which files and what names them. Never for the app's own commands.
+        if not call.app:
+            held = await asyncio.to_thread(staging.keep_out, original_command, command.cwd)
+            if held:
+                call.command = call.command.model_copy(update={"status": "rejected"})
+                return self._finish(chat, answer, call, "rejected", held)
         # The guard: a risk in the words asks the user each time, whatever the rules allow, and
         # no rule is offered for it (a rule would not be kept for it: it would never run unasked).
         risks = guard.assess(command.command)

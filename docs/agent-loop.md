@@ -171,6 +171,7 @@ The same way in every language, never per framework:
   line that holds a masked secret, the edit that works (the text before the `[hidden: ...]`). A guided fix that
   would throw most of a file away (`SHRINK_FROM` lines or more, under half kept) is refused once. A repair whose
   commands only changed the environment is checked again, though no code file changed.
+  `git add` that would commit a secret's file or caches no `.gitignore` names is not run (`agent/staging.py`); the model is told which.
 - The diagnosis sees the files the failure names first (the last named leading), then the
   command's, then the task's; its room follows the model's context, and a file that does
   not fit is cut between lines and said to be cut.

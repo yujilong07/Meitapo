@@ -59,7 +59,7 @@ def assess(command: str) -> tuple[str, ...]:
 def _risks(words: Sequence[str]) -> list[str]:
     name = permissions.program(words[0])
     args = list(words[1:])
-    sub, rest = _subcommand(name, args)
+    sub, rest = subcommand(name, args)
     risks: list[str] = _inner_risks(name, words, args)
     if (
         name in _DELETE
@@ -132,7 +132,7 @@ def _recursive(args: Sequence[str]) -> bool:
     return any(a == "--recursive" or (a.startswith("-") and not a.startswith("--") and "R" in a) for a in args)
 
 
-def _subcommand(name: str, args: Sequence[str]) -> tuple[str, list[str]]:
+def subcommand(name: str, args: Sequence[str]) -> tuple[str, list[str]]:
     """The first word that is not an option (`push` in `git -C repo push`) and the words after it."""
     skip = False
     for at, word in enumerate(args):
