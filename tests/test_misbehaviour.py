@@ -14,6 +14,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     says it will confirm a fix the failing check   the check runs: it passes, so the task goes on
     already passes; pushed, rewrites everything    to its end and review, not back to work
     (Qwen3 1.7B, py-average)
+    repeats a step until the tools are closed,     told once to take another step while they are
+    then sees what to do (Qwen3.5 9B)              open; the next repeat closes them
+    goes round between commands                    run again, as a command may have changed what
+                                                   they see; the same result counts as a repeat
     repeats a write it just made, then believes    the repeat says the file holds that change
     writes are blocked (Gemma 4 12B, DeskFlow)     already and that another change is applied
     (the app) fails inside a task (a defect)       a note says Meitapo itself failed; never silence
@@ -309,14 +313,48 @@ def test_calls_a_repair_done_without_doing_anything(home: Path, tmp_path: Path):
 
 def test_repeats_the_same_step(home: Path, tmp_path: Path):
     look = call("list_dir", {"path": "~/project"})
-    steps = [sse(look)] * (1 + chat_module.MAX_REPEATS + 1) + [words("Там src/.")]
+    steps = [sse(look)] * (1 + chat_module.MAX_REPEATS + 2) + [words("Там src/.")]  # told once, then stopped
     chat, model = run_task(home, tmp_path, "що в проекті?", steps)
     repeated = chat.messages[2].tool_calls[0]
     assert repeated.status == "error"
     assert "notes.txt" in repeated.output  # the earlier result is given back, not a claim that it worked
-    assert kinds(chat, "stuck") == ["repeat"]  # only after MAX_REPEATS
+    assert kinds(chat, "push") == ["repeated"] and kinds(chat, "stuck") == ["repeat"]  # only after MAX_REPEATS
     assert model.stepped[-1]["tool_choice"] == "none"  # the last move: words
     assert chat.messages[-1].content == "Там src/."
+
+
+def test_looks_again_after_a_command_changed_something(home: Path, tmp_path: Path):
+    """`git status`, `git add`, `git status`: the second look was refused as a repeat, with the result from before the
+    `git add` and the words "nothing it reads has changed since". After a command, any look may give something new."""
+    count = sse(call("run_command", {"command": "ls | wc -l", "cwd": "~/project"}))
+    listed = sse(call("list_dir", {"path": "~/project"}))
+    make = sse(call("run_command", {"command": "touch new.txt", "cwd": "~/project"}))
+    chat, _ = run_task(home, tmp_path, "що в ~/project?", [count, listed, make, count, listed, words("Є new.txt.")])
+    made = [c for m in chat.messages for c in m.tool_calls if not c.app]
+    assert [c.status for c in made] == ["done"] * 5
+    assert made[0].output != made[3].output and "new.txt" in made[4].output
+    assert kinds(chat, "stuck") == kinds(chat, "push") == []
+
+
+def test_goes_round_between_commands_that_give_the_same(home: Path, tmp_path: Path):
+    """What may be run again is not endless: the same result as before is a repeat, whatever ran between."""
+    one = sse(call("run_command", {"command": "echo one", "cwd": "~/project"}))
+    two = sse(call("run_command", {"command": "echo two in 0.12 s", "cwd": "~/project"}))
+    chat, model = run_task(home, tmp_path, "перевір ~/project", [one, two] * 6 + [words("Нового нема.")])
+    assert kinds(chat, "push") == ["repeated"] and kinds(chat, "stuck") == ["repeat"]
+    assert len([c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]) <= 6
+
+
+def test_is_told_once_to_take_another_step_before_the_tools_close(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): it asked `docker compose ps` three times, the tools were closed, and its first
+    thought then was the right next step, which it could not take any more: read the logs. It is told once, with the
+    tools open; only the next repeat closes them."""
+    look = sse(call("list_dir", {"path": "~/project"}))
+    read = sse(call("read_file", {"path": "~/project/notes.txt"}))
+    steps = [look] * (1 + chat_module.MAX_REPEATS) + [read, words("Там buy milk.")]
+    chat, _ = run_task(home, tmp_path, "що в проекті?", steps)
+    assert kinds(chat, "push") == ["repeated"] and kinds(chat, "stuck") == []
+    assert chat.messages[-1].content == "Там buy milk."
 
 
 def test_repeats_a_write_it_just_made(home: Path, tmp_path: Path):
@@ -1083,7 +1121,7 @@ def test_repeats_a_failed_search_then_invents_results(home: Path, tmp_path: Path
     refused = lambda request: httpx.Response(202, text="<div class='anomaly-modal'>")  # noqa: E731
     chat, model = run_task(
         home, tmp_path, "знайди в інтернеті, чи актуальні RAG-системи",
-        [sse(search)] * (1 + chat_module.MAX_REPEATS) + [words("Пошук не вдався.")], internet=refused,
+        [sse(search)] * (1 + chat_module.MAX_REPEATS + 1) + [words("Пошук не вдався.")], internet=refused,
     )  # fmt: skip
     first, again = chat.messages[1].tool_calls[0], chat.messages[2].tool_calls[0]
     failure = first.output.removeprefix("Error: ")[:60]

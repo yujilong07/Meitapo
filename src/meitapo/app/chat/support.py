@@ -199,6 +199,18 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "\n[...]"
 
 
+# When something was printed, how long it took, how long ago it was: no news in a result that is the same otherwise.
+_TIMES = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d\S*|\b\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?\b"
+    r"|\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?|mins?|minutes?|hours?)\b"
+)
+
+
+def _news(output: str) -> str:
+    """A result without its times, to tell whether a call made again gave anything new."""
+    return _digest(_TIMES.sub("", output))
+
+
 def _normalized(arguments: str) -> str:
     """A call's arguments in one spelling, to spot the same call made twice."""
     try:
