@@ -156,6 +156,21 @@ def test_each_request_is_written_down_with_what_was_hidden_and_never_the_secret(
     assert GITHUB not in text and "hunter2pw" not in text
 
 
+def test_the_stand_ins_left_in_a_cut_text_are_counted_by_kind():
+    text = redact.hide(f"{GITHUB} then {KEY_BLOCK} and DB_PASSWORD=hunter2pw {AWS}")[0]
+    assert redact.count_hidden(text) == {"token": 2, "private_key": 1, "password": 1}
+    assert redact.count_hidden(text[text.index("then") :]) == {"private_key": 1, "password": 1, "token": 1}
+    assert redact.count_hidden("nothing [hidden: other] here") == {}
+
+
+def test_what_would_be_sent_can_be_seen_without_sending_it(tmp_path: Path):
+    g = gate(tmp_path, known=("zebra-value-1",))
+    text, found = g.shown(f"DB_PASSWORD=hunter2pw {GITHUB} zebra-value-1")
+    assert text == "DB_PASSWORD=[hidden: password] [hidden: token] [hidden: secret]"
+    assert found == {"password": 1, "token": 1, "secret": 1}
+    assert g.entries() == []  # nothing was sent: a note is of what went
+
+
 def test_a_refusal_to_show_a_file_is_written_down_by_its_name(tmp_path: Path):
     g = gate(tmp_path)
     g.withheld("read", "~/project/.env", "chat1")

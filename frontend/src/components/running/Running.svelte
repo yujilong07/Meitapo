@@ -2,13 +2,16 @@
      folder, its containers (docker, podman) and the previews Meitapo started. The list is on the left, the one
      chosen on the right with its address and its output. Looking changes nothing. A container can be started,
      stopped or restarted, and a program asked to end, by the user's press and after a line that says what will
-     happen (decision 124); the model has no way to press. The list is read again every few seconds. -->
+     happen (decision 124); the model has no way to press. The output of a container or a preview can be explained
+     by the model, on a press and after the user has seen what goes (decision 125). The list is read again every
+     few seconds. -->
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import { ApiError } from "../../lib/api";
   import { lang, noteText, refusalText, t, tf, tx } from "../../lib/i18n";
+  import LogExplain from "./LogExplain.svelte";
   import { containerAction, containerLog, previewLog, runningNow, stopProgram } from "../../lib/store.svelte";
   import type { ContainerAction, PreviewView, Project, RunContainer, RunListen, RunProgram, RunningNow } from "../../lib/types";
 
@@ -356,6 +359,11 @@
     <p class="note warn">{outputFailed}</p>
   {:else}
     <pre class="log" aria-label={t("running.log")} use:follow={output}>{output || (reading ? t("running.log.loading") : t("running.log.empty"))}</pre>
+    {#if preview}
+      <LogExplain project={id} kind="preview" id={preview.id} name={preview.title} {output} />
+    {:else if container}
+      <LogExplain project={id} kind="container" id={container.id} name={container.name} {output} />
+    {/if}
   {/if}
 {/snippet}
 

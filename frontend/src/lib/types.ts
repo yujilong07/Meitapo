@@ -739,6 +739,14 @@ export interface RunListen {
   public: boolean; // open to the network, not only to this computer
 }
 
+/** What would go to the model of an output (decision 125): the end that fits, the obvious secrets hidden and counted. */
+export interface LogPrepared {
+  text: string;
+  hidden: Record<string, number>; // by kind: token, password, private_key, secret
+  chars: number;
+  cut: boolean; // only the end of it
+}
+
 export type ContainerAction = "start" | "stop" | "restart";
 
 /** A program of the user's that listens on a port and lives in the project's folder. */

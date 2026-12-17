@@ -121,8 +121,10 @@ when every check passes.
   said of one not started by Meitapo, a container's output without colour codes, following while it runs and read once when
   it is over, no blinking when the list is read again, a refresh and the interval, nothing read once the panel is closed, the
   user's presses (the line that says what will happen, "Never mind" and Escape that change nothing, stop and start of a
-  container by its id, what the engine said when it would not, a program asked to end and the other left), a project
-  with nothing, and the panel at size 15 in Ukrainian, dark, teal.
+  container by its id, what the engine said when it would not, a program asked to end and the other left), a container's
+  output explained by a scripted model only after a press and after the text that goes is shown (the password hidden and
+  counted, "Never mind" sends nothing, the request noted in the ledger without the password), a project with nothing, and the
+  panel at size 15 in Ukrainian, dark, teal.
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),

@@ -17,7 +17,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +33,11 @@ class Gate:
         self._path, self._known, self._limit = path, known, limit
         self._lock = threading.Lock()
 
-    def outgoing(self, payload: dict[str, Any], purpose: str, chat: str = "") -> dict[str, Any]:
-        """A copy of the request with its messages hidden (the chat's own history is not changed), and a note of it."""
+    def outgoing(
+        self, payload: dict[str, Any], purpose: str, chat: str = "", before: Mapping[str, int] | None = None
+    ) -> dict[str, Any]:
+        """A copy of the request with its messages hidden (the chat's own history is not changed), and a note of it.
+        `before`: what the caller hid itself before it cut the text (`shown`), counted in the note too."""
         try:
             known = tuple(self._known())
         except Exception:  # a settings file that cannot be read must not stop the request
@@ -64,10 +67,20 @@ class Gate:
         self._note(
             {
                 "kind": "sent", "purpose": purpose, "chat": chat, "messages": len(messages), "chars": chars,
-                "hidden": {kind.replace(" ", "_"): count for kind, count in hidden.items()},  # codes, not the stand-ins' words
+                "hidden": dict(Counter({kind.replace(" ", "_"): count for kind, count in hidden.items()}) + Counter(before or {})),  # codes, not the stand-ins' words
             }
         )
         return {**payload, "messages": messages}
+
+    def shown(self, text: str) -> tuple[str, dict[str, int]]:
+        """`text` as it would go to the model, and what was hidden in it, by kind: to show the user before it goes.
+        Nothing is sent and nothing is noted (a note is of what went)."""
+        try:
+            known = tuple(self._known())
+        except Exception:
+            known = ()
+        text, found = redact.hide(text, known)
+        return text, {kind.replace(" ", "_"): count for kind, count in found.items()}
 
     def withheld(self, what: str, path: str, chat: str = "") -> None:
         """The model asked for a file whose content it never gets (`what`: "read", "write"); `path` as the model named it."""

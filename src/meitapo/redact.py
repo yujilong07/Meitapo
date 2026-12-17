@@ -19,7 +19,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 
-STAND_IN = re.compile(r"\[hidden: (?:private key|token|password|secret)\]")
+STAND_IN = re.compile(r"\[hidden: (private key|token|password|secret)\]")
 MIN_KNOWN = 8  # a known value shorter than this would hide ordinary words
 
 _NAMES = r"(?:passw(?:or)?d|passphrase|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|auth[_\-]?key|credential)"
@@ -73,6 +73,13 @@ def hide(text: str, known: Iterable[str] = ()) -> tuple[str, dict[str, int]]:
                 count("secret")
             text = text.replace(value, "[hidden: secret]")
     return text, dict(found)
+
+
+def count_hidden(text: str) -> dict[str, int]:
+    """The stand-ins `hide` left in `text`, by kind with `_` for a space ({"private_key": 1}): what a part of an
+    already hidden text holds, once it is cut."""
+    found: Counter[str] = Counter(kind.replace(" ", "_") for kind in STAND_IN.findall(text))
+    return dict(found)
 
 
 def _kept(match: re.Match[str], value: str, count: Callable[[str], str], head: str, tail: str) -> str:

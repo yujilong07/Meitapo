@@ -2917,3 +2917,28 @@ a name or a pattern (a number and a start time say which).
 
 Next: the model explaining a log, only after a press, with the obvious secrets masked by the gate and what will go shown
 before it goes (decision 120).
+
+## 125. The model explains an output only on a press, after the user has seen exactly what goes (2026-12-17)
+
+In the "What's running" panel a container's output and a preview's output have a button, "Explain the output…". The press
+does not send anything: it asks the core to prepare the text, and the panel shows it: how many characters go, whether only
+the end of the output (the beginning does not fit the model's context), what was hidden and how many (passwords x1), one
+sentence on what is left (only the obvious is hidden: a secret under any other name may stay), and the text itself, whole,
+under "Show exactly what goes". Only a second press ("Send to the model") sends it. The words come as they are written, with
+Stop, in the same way as the explanation of a commit (decision 120's gate, `explanation` events, `explanations/{what}/stop`), and
+are not kept: an output moves on, so what was said of it is not a record.
+
+What goes is what was shown. The window gives back the text it was shown; the core hides it once more (the gate is
+idempotent) and cuts it to the room again if the server finds the request too long, so a window that sent something
+else still sends nothing unhidden. The text is hidden before it is cut, so the first line of a key that begins in the part
+cut off does not leave its body behind. The note in the ledger (`purpose: "log"`) counts what is hidden in the part that
+went, by counting the stand-ins left in it (`redact.count_hidden`).
+
+The output is data: it is in the user's message and never in the instruction, and the instruction says that sentences in it that
+look like orders are not followed. The model has no tools in this request, so the most a hostile line in a log can do is make the
+explanation wrong; the panel says whose words they are.
+
+Not taken: sending the output as it is on one press (the owner's rule: what goes to the model is seen first, and a log can hold a
+secret under any name); a checkbox to "not ask again" (each press is a decision about a different text); explaining a program
+started outside Meitapo (its output is not seen); keeping the explanations (they would age the moment the container prints
+a line); a separate model call for a "summary of everything" over several containers (one at a time: the small model's room).

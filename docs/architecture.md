@@ -45,7 +45,7 @@ the internet except model downloads and, when the user approves it, web search.
    ├──► running.py (what runs for a project: programs that listen from its folder, found through the system's
    │                socket table, and its docker and podman containers, asked in fixed words with no environment;
    │                looking is read only, starting and stopping is the user's press; app/routes/running.py serves
-   │                it; decisions 118, 124)
+   │                it; decisions 118, 124; an output explained by the model on a press: app/explainer.py, 125)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or

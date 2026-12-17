@@ -8,9 +8,10 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from meitapo import running
+from meitapo import explain, redact, running, tomodel
+from meitapo.app.explainer import ExplainError
 from meitapo.app.projects import ProjectError
 from meitapo.app.routes.common import AppContext, project_refusal, refuse
 from meitapo.errors import Refusal
@@ -20,6 +21,27 @@ _STATUS = {
     "running.would_not_stop": 409, "running.not_allowed": 403,
 }  # fmt: skip
 _LIVE = ("starting", "running")
+
+
+MOST_LOG = 200_000  # characters of an output the window may hand over to be shown or explained
+
+
+class LogText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    log: str = Field(max_length=MOST_LOG)  # what the window shows now
+
+
+class ExplainLog(BaseModel):
+    """What the user saw, and agreed to send: `text` is what `prepare` gave back."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["container", "preview"]
+    id: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,80}$")
+    name: str = Field(max_length=200)  # the container's, or the preview's title
+    text: str = Field(max_length=MOST_LOG)
+    language: Literal["uk", "en"] = "en"
 
 
 class StopProgram(BaseModel):
@@ -80,5 +102,28 @@ def router(ctx: AppContext) -> APIRouter:
         except Refusal as exc:
             raise refuse(_STATUS.get(exc.code, 409), str(exc), exc.code, **exc.params) from exc
         return {"ok": True}
+
+    # -- the output explained by the model: on the user's press, after they have seen what goes (decision 125) --
+
+    @api.post("/api/projects/{project_id}/running/log/prepare")
+    async def prepare_log(project_id: str, body: LogText) -> dict:
+        """What would go to the model of this output: the end that fits its room, with the obvious secrets hidden
+        and counted. Nothing is sent."""
+        folder_of(project_id)
+        room = ctx.explainer.log_room() if ctx.explainer is not None else explain.LOG_ROOM
+        hidden = tomodel.current().shown(body.log)[0]  # hidden before it is cut: a key's first line may be cut off
+        text, cut = explain.tail(hidden, room)
+        return {"text": text, "hidden": redact.count_hidden(text), "chars": len(text), "cut": cut}
+
+    @api.post("/api/projects/{project_id}/running/log/explain")
+    async def explain_log(project_id: str, body: ExplainLog) -> dict:
+        folder_of(project_id)
+        if ctx.explainer is None:
+            raise refuse(404, "explaining is not available", "explain.unavailable")
+        try:
+            made = ctx.explainer.start_log(project_id, f"log-{body.kind}-{body.id}", body.kind, body.name, body.text, body.language)
+        except ExplainError as exc:
+            raise refuse(409, str(exc), exc.code) from exc
+        return made.model_dump(mode="json")
 
     return api
