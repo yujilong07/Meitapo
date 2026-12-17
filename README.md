@@ -136,7 +136,8 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    its own folder after the user approves its start command, the copy stays for the
    app's own checks). Then, as the owner agreed on 2026-12-14, roughly in this order:
    ✅ a panel of what runs for a project (programs on a port, containers, previews, their output: a project's menu,
-   "What's running…", decision 118; stop, start and explained logs are next); exact errors from a language
+   "What's running…", decisions 118 and 124: start, stop and restart a container, ask a program to end, by a press;
+   explained logs are next); exact errors from a language
    server, as the model reads them; a terminal (xterm.js, bundled); ✅ a git panel
    (commits, branches, history: the base for GitHub and Jira; a project's menu, "Git
    history…", decision 111; ✅ the model explains a commit on request, decision 115; ✅ pull

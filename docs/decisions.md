@@ -2891,3 +2891,29 @@ to the user on the card.
 Not taken: asking for every dot-file in the home folder (a model that edits `~/.config/app/settings.json` is a normal
 case, and a card that appears every time is a card nobody reads); a list that grows by itself from what the model proposes
 (a file that runs code is exactly what a prompted model would call harmless).
+
+## 124. The user can start, stop and restart what runs for a project, by a press and after a line that says what will happen (2026-12-17)
+
+Decision 118 listed what runs and left the buttons for later. A container of the project's list has Stop and Restart
+(Start when it is over); a program of that list has Stop. A press opens one line in the panel that says what will happen
+in words ("the engine will stop the container X: it asks it to end first, and after ten seconds stops it by force"; "Meitapo
+will ask the program X to end; what it did not save may be lost, and it is never stopped by force"), with the button and
+"Never mind"; Escape answers that line before it closes the panel. The model has no tool that reaches these routes, and
+the panel says so.
+
+How it is kept safe: the core does not trust what the window says it saw. Each press reads the project's list again and acts
+only on what is in it now: a container by its 64-digit id (the engine is given `start`, `stop` or `restart` and the id, in
+a list, with no shell, and no other word ever); a program by its number and the time it started, so a number the system gave
+to another process since the list was drawn is not touched (checked again right before the signal). Meitapo's own
+processes are not in the list, so they cannot be stopped from it (a preview has its own Stop). A program is asked to end
+(SIGTERM; the system's terminate on Windows) and given five seconds: if it does not end, that is said and it is left. A
+force is not offered here: a process that ignores the polite request is the user's to kill where they started it, and a
+button that kills what the user could not see being stopped is a second decision of its own.
+
+Not taken: Start for a program (what is shown is a command line read from the system's table, not something to run again:
+what it needed, its environment and its folder, is not known, and the preview and the trial runs are where Meitapo starts a
+program); "stop all"; compose-level actions (`compose up/down`: they change containers the user did not pick); stopping by
+a name or a pattern (a number and a start time say which).
+
+Next: the model explaining a log, only after a press, with the obvious secrets masked by the gate and what will go shown
+before it goes (decision 120).

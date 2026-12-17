@@ -11,6 +11,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import psutil
 import pytest
 from fastapi.testclient import TestClient
 
@@ -33,6 +34,9 @@ LISTEN = (
 )  # fmt: skip
 
 
+STUBBORN = "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + LISTEN  # a program that ignores the polite stop
+
+
 @pytest.fixture
 def started() -> Iterator[list[subprocess.Popen]]:
     found: list[subprocess.Popen] = []
@@ -42,9 +46,11 @@ def started() -> Iterator[list[subprocess.Popen]]:
         process.wait()
 
 
-def program(started: list[subprocess.Popen], cwd: Path, host: str | None = "127.0.0.1") -> tuple[int, int]:
+def program(
+    started: list[subprocess.Popen], cwd: Path, host: str | None = "127.0.0.1", script: str = LISTEN
+) -> tuple[int, int]:
     """A real process in `cwd` that listens on a port of `host` (or on none); its pid and port."""
-    argv = [sys.executable, "-c", LISTEN, *([host] if host else [])]
+    argv = [sys.executable, "-c", script, *([host] if host else [])]
     process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, text=True)
     started.append(process)
     assert process.stdout is not None
@@ -150,6 +156,7 @@ class Engines:
         self.have = {"docker": docker, "podman": podman}
         self.down: dict[str, str] = {}
         self.log = "line one\nline two\n"
+        self.refuse_action = ""  # what the engine says when it will not start or stop
         self.asked: list[list[str]] = []
 
     def which(self, name: str) -> str | None:
@@ -168,6 +175,8 @@ class Engines:
             return subprocess.CompletedProcess(argv, 0, "".join(json.dumps(c) + "\n" for c in mine if c["id"] in wanted), "")
         if argv[1] == "logs":
             return subprocess.CompletedProcess(argv, 0, self.log, "")
+        if argv[1] in ("start", "stop", "restart"):
+            return subprocess.CompletedProcess(argv, 1 if self.refuse_action else 0, argv[2] + "\n", self.refuse_action)
         raise AssertionError(argv)
 
 
@@ -355,3 +364,128 @@ def test_the_own_process_tree_is_what_is_left_out(started: list[subprocess.Popen
     pid, _ = program(started, tmp_path)
     assert {os.getpid(), pid} <= running.own_tree()
     assert pid not in [p.pid for p in running.Watcher(runner=Engines(), which=lambda name: None).look(tmp_path).programs]
+
+
+# -- stopping and starting, by the user's press (decision 124) -------------------------------------------
+
+ALONE = {os.getpid()}  # the test's own children are the "user's programs" here
+
+
+def seen_started(folder: Path, pid: int) -> float:
+    return next(p.started for p in running.programs(folder, ALONE)[0] if p.pid == pid)
+
+
+def test_a_program_of_the_project_is_stopped_with_the_polite_signal(tmp_path: Path, started: list[subprocess.Popen]):
+    pid, _ = program(started, tmp_path)
+    running.Watcher(runner=Engines(), which=lambda name: None).stop_program(tmp_path, pid, seen_started(tmp_path, pid), ALONE)
+    started[0].wait(timeout=5)
+    assert not psutil.pid_exists(pid)  # gone; that it was asked and not killed is the next test
+
+
+def test_a_program_that_ignores_the_polite_stop_is_not_killed_by_force(tmp_path: Path, started: list[subprocess.Popen]):
+    pid, _ = program(started, tmp_path, script=STUBBORN)
+    watcher = running.Watcher(runner=Engines(), which=lambda name: None, grace=0.3)
+    with pytest.raises(Refusal) as refused:
+        watcher.stop_program(tmp_path, pid, seen_started(tmp_path, pid), ALONE)
+    assert refused.value.code == "running.would_not_stop"
+    assert started[0].poll() is None  # still there: killing it outright is a separate press, not this one
+
+
+def test_a_program_that_is_not_the_projects_is_never_stopped(tmp_path: Path, started: list[subprocess.Popen]):
+    project, elsewhere = tmp_path / "shop", tmp_path / "other"
+    project.mkdir(), elsewhere.mkdir()
+    pid, _ = program(started, elsewhere)
+    when = seen_started(elsewhere, pid)
+    with pytest.raises(Refusal) as refused:
+        running.Watcher(runner=Engines(), which=lambda name: None).stop_program(project, pid, when, ALONE)
+    assert refused.value.code == "running.not_here" and started[0].poll() is None
+
+
+def test_a_process_that_took_the_number_of_the_one_shown_is_not_stopped(tmp_path: Path, started: list[subprocess.Popen]):
+    pid, _ = program(started, tmp_path)
+    when = seen_started(tmp_path, pid)
+    with pytest.raises(Refusal) as refused:  # the list showed a program that started an hour ago; this one is newer
+        running.Watcher(runner=Engines(), which=lambda name: None).stop_program(tmp_path, pid, when - 3600, ALONE)
+    assert refused.value.code == "running.not_here" and started[0].poll() is None
+
+
+def test_Meitapo_and_what_it_started_are_not_stopped_from_the_list(tmp_path: Path, started: list[subprocess.Popen]):
+    pid, _ = program(started, tmp_path)
+    when = seen_started(tmp_path, pid)
+    with pytest.raises(Refusal) as refused:  # the default is the own tree: a preview has its own stop
+        running.Watcher(runner=Engines(), which=lambda name: None).stop_program(tmp_path, pid, when)
+    assert refused.value.code == "running.not_here" and started[0].poll() is None
+    with pytest.raises(Refusal):
+        running.Watcher(runner=Engines(), which=lambda name: None).stop_program(tmp_path, os.getpid(), 0.0)
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_a_container_of_the_project_is_started_stopped_and_restarted(tmp_path: Path, action: str):
+    ours = box("shop-db-1", labels={COMPOSE: str(tmp_path)})
+    engines = Engines([ours])
+    watch(engines).container_action(tmp_path, "docker", ours["id"], action)
+    assert engines.asked[-1] == ["/usr/bin/docker", action, ours["id"]]  # no shell, no flag, nothing from outside
+
+
+def test_a_container_of_another_project_is_never_touched(tmp_path: Path):
+    theirs = box("other", labels={COMPOSE: str(tmp_path.parent / "other")})
+    engines = Engines([theirs])
+    with pytest.raises(Refusal) as refused:
+        watch(engines).container_action(tmp_path, "docker", theirs["id"], "stop")
+    assert refused.value.code == "running.not_here"
+    assert not any(a[1] in ("start", "stop", "restart") for a in engines.asked)
+
+
+@pytest.mark.parametrize("action", ["rm", "kill", "--force", "stop --time=0", "exec", "", "STOP"])
+def test_only_start_stop_and_restart_reach_the_engine(tmp_path: Path, action: str):
+    ours = box("shop-db-1", labels={COMPOSE: str(tmp_path)})
+    engines = Engines([ours])
+    with pytest.raises(Refusal) as refused:
+        watch(engines).container_action(tmp_path, "docker", ours["id"], action)
+    assert refused.value.code == "running.not_here" and not engines.asked
+
+
+@pytest.mark.parametrize("name", ["--all", "../x", "abc", "a" * 64 + " --force", ""])
+def test_an_action_on_a_name_that_is_no_container_id_never_reaches_the_engine(tmp_path: Path, name: str):
+    engines = Engines([])
+    with pytest.raises(Refusal) as refused:
+        watch(engines).container_action(tmp_path, "docker", name, "stop")
+    assert refused.value.code == "running.not_here" and not engines.asked
+
+
+def test_an_engine_that_will_not_say_why_it_failed_says_what_it_said(tmp_path: Path):
+    ours = box("shop-db-1", labels={COMPOSE: str(tmp_path)})
+    engines = Engines([ours])
+    engines.refuse_action = "Error response from daemon: driver failed programming external connectivity\nport is already allocated"
+    with pytest.raises(Refusal) as refused:
+        watch(engines).container_action(tmp_path, "docker", ours["id"], "start")
+    assert refused.value.code == "running.action_failed"
+    assert refused.value.params["detail"] == "Error response from daemon: driver failed programming external connectivity"
+
+
+def test_stopping_and_starting_are_pressed_through_the_api(
+    tmp_path: Path, started: list[subprocess.Popen], monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(running, "own_tree", lambda: {os.getpid()})
+    engines = Engines()
+    client, pid, project = make_client(tmp_path, watch(engines))
+    here, _ = program(started, project)
+    ours = box("shop-db-1", labels={COMPOSE: str(project)})
+    engines.have["docker"] = [ours]
+    base = f"/api/projects/{pid}/running"
+    with client:
+        found = client.get(base, headers=HEADERS).json()
+        when = next(p["started"] for p in found["programs"] if p["pid"] == here)
+        no_token = client.post(f"{base}/containers/docker/{ours['id']}/stop")
+        assert no_token.status_code == 403 and not any(a[1] == "stop" for a in engines.asked)
+        done = client.post(f"{base}/containers/docker/{ours['id']}/stop", headers=HEADERS)
+        assert done.status_code == 200 and engines.asked[-1][1:] == ["stop", ours["id"]]
+        refused = client.post(f"{base}/containers/docker/{ours['id']}/kill", headers=HEADERS)
+        assert (refused.status_code, refused.json()["code"]) == (404, "running.not_here")
+        wrong = client.post(f"{base}/programs/{here}/stop", headers=HEADERS, json={"started": when - 3600})
+        assert (wrong.status_code, wrong.json()["code"]) == (404, "running.not_here") and started[0].poll() is None
+        assert client.post(f"{base}/programs/{here}/stop", headers=HEADERS, json={}).status_code == 422
+        stopped = client.post(f"{base}/programs/{here}/stop", headers=HEADERS, json={"started": when})
+        assert stopped.status_code == 200
+    started[0].wait(timeout=5)
+    assert not psutil.pid_exists(here)

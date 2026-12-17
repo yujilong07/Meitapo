@@ -1,15 +1,16 @@
 <!-- What runs for a project, over the whole window (decision 118): the programs that listen on a port from its
      folder, its containers (docker, podman) and the previews Meitapo started. The list is on the left, the one
-     chosen on the right with its address and its output. Read only: nothing here starts or stops anything.
-     The list is read again every few seconds while the window is on screen. -->
+     chosen on the right with its address and its output. Looking changes nothing. A container can be started,
+     stopped or restarted, and a program asked to end, by the user's press and after a line that says what will
+     happen (decision 124); the model has no way to press. The list is read again every few seconds. -->
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import { ApiError } from "../../lib/api";
   import { lang, noteText, refusalText, t, tf, tx } from "../../lib/i18n";
-  import { containerLog, previewLog, runningNow } from "../../lib/store.svelte";
-  import type { PreviewView, Project, RunContainer, RunListen, RunProgram, RunningNow } from "../../lib/types";
+  import { containerAction, containerLog, previewLog, runningNow, stopProgram } from "../../lib/store.svelte";
+  import type { ContainerAction, PreviewView, Project, RunContainer, RunListen, RunProgram, RunningNow } from "../../lib/types";
 
   const EVERY = 5000; // ms between two reads of the list
   const LOG_EVERY = 3000; // and of the output of the one chosen, while it runs
@@ -27,6 +28,11 @@
   let reading = $state(false); // the output of the one chosen is on its way
   let outputFailed = $state("");
 
+  // The press that is waiting for its line to be read, and what happened to the last one.
+  let asking = $state<ContainerAction | null>(null);
+  let acting = $state(false);
+  let actionFailed = $state("");
+
   const said = (error: unknown) => (error instanceof ApiError ? refusalText(error.code, error.params, error.message) : String(error));
 
   const previews = $derived(found?.previews ?? []);
@@ -38,6 +44,31 @@
   const preview = $derived(chosen?.kind === "preview" ? (previews.find((p) => p.id === chosen!.key) ?? null) : null);
   const program = $derived(chosen?.kind === "program" ? (programs.find((p) => String(p.pid) === chosen!.key) ?? null) : null);
   const container = $derived(chosen?.kind === "container" ? (containers.find((c) => `${c.engine}:${c.id}` === chosen!.key) ?? null) : null);
+
+  // What is chosen decides what a press means: a new choice cancels one that waits.
+  $effect(() => {
+    void chosen;
+    asking = null;
+    actionFailed = "";
+  });
+
+  async function act(kind: "container" | "program") {
+    const at = id;
+    const [one, what] = [container, program];
+    acting = true;
+    actionFailed = "";
+    try {
+      if (kind === "container" && one && asking) await containerAction(at, one.engine, one.id, asking);
+      else if (kind === "program" && what) await stopProgram(at, what.pid, what.started);
+      asking = null;
+    } catch (e) {
+      actionFailed = said(e);
+      asking = null;
+    } finally {
+      acting = false;
+      void load();
+    }
+  }
 
   async function load() {
     const at = id;
@@ -146,7 +177,14 @@
   const key = (c: RunContainer) => `${c.engine}:${c.id}`;
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && !e.defaultPrevented && onclose()} onfocus={load} />
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (asking) (asking = null), e.preventDefault(); // the line that waits is answered first
+    else onclose();
+  }}
+  onfocus={load}
+/>
 
 <div class="running">
   <header>
@@ -238,6 +276,7 @@
             <dt>{t("running.started")}</dt><dd>{stamp(program.started)}</dd>
           </dl>
           <p class="note faint">{t("running.program.note")}</p>
+          {@render actions("program")}
         {:else if container}
           {@render title(container.name, stateText(container.state) + (container.health ? ` · ${tx(`running.health.${container.health}`)}` : ""))}
           <dl>
@@ -248,6 +287,7 @@
             <dd>{@render addresses(container.listens)}</dd>
             {#if container.started}<dt>{t("running.started")}</dt><dd>{stamp(container.started)}</dd>{/if}
           </dl>
+          {@render actions("container")}
           {@render log()}
         {:else}
           <p class="empty faint">{t("running.pick")}</p>
@@ -278,6 +318,36 @@
   {:else}
     <span class="faint">{t("running.no_ports")}</span>
   {/if}
+{/snippet}
+
+{#snippet actions(kind: "container" | "program")}
+  <div class="act" role="group" aria-label={t("running.act.note")}>
+    {#if asking}
+      <p class="ask">
+        {kind === "container" && container
+          ? tf(`running.act.container.${asking}`, { name: container.name })
+          : program
+            ? tf("running.act.program.stop", { name: program.name, pid: String(program.pid) })
+            : ""}
+      </p>
+      <div class="row">
+        <button class="btn small danger-fill" disabled={acting} onclick={() => act(kind)}>{acting ? t("running.act.working") : t(`running.act.${asking}`)}</button>
+        <button class="btn small" disabled={acting} onclick={() => (asking = null)}>{t("running.act.cancel")}</button>
+      </div>
+    {:else}
+      <div class="row">
+        {#if kind === "program"}
+          <button class="btn small" onclick={() => (asking = "stop")}>{t("running.act.stop")}</button>
+        {:else if container?.running}
+          <button class="btn small" onclick={() => (asking = "stop")}>{t("running.act.stop")}</button>
+          <button class="btn small" onclick={() => (asking = "restart")}>{t("running.act.restart")}</button>
+        {:else}
+          <button class="btn small" onclick={() => (asking = "start")}>{t("running.act.start")}</button>
+        {/if}
+      </div>
+    {/if}
+    {#if actionFailed}<p class="note warn">{actionFailed}</p>{/if}
+  </div>
 {/snippet}
 
 {#snippet log()}
@@ -539,6 +609,22 @@
     line-height: 1.45;
     white-space: pre-wrap;
     word-break: break-all;
+  }
+
+  .act {
+    margin: 16px 0 0;
+  }
+
+  .act .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ask {
+    margin: 0 0 10px;
+    font-size: 13px;
+    line-height: 1.45;
   }
 
   .note {

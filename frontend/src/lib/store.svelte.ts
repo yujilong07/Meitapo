@@ -8,6 +8,7 @@ import type {
   Chat,
   ChatSummary,
   CommandRule,
+  ContainerAction,
   Download,
   Explanation,
   Feature,
@@ -647,6 +648,16 @@ export async function runningNow(projectId: string): Promise<RunningNow> {
 /** The end of a project's container's output. */
 export async function containerLog(projectId: string, engine: string, id: string): Promise<string> {
   return (await api<{ log: string }>(`/projects/${projectId}/running/containers/${engine}/${id}/log`)).log;
+}
+
+/** The user's press: start, stop or restart a container of the project (decision 124). */
+export async function containerAction(projectId: string, engine: string, id: string, action: ContainerAction): Promise<void> {
+  await api(`/projects/${projectId}/running/containers/${engine}/${id}/${action}`, { method: "POST" });
+}
+
+/** The user's press: ask a program of the project to end. `started` is when the one that was shown began. */
+export async function stopProgram(projectId: string, pid: number, started: number): Promise<void> {
+  await api(`/projects/${projectId}/running/programs/${pid}/stop`, { method: "POST", body: JSON.stringify({ started }) });
 }
 
 /** The pull requests of the project's repository on GitHub, for its history. */

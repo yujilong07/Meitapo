@@ -1,6 +1,8 @@
 """What runs for a project (decision 118): the programs of the user's own that listen on a port from the
-project's folder, and the containers that belong to it (docker and podman). Read only: nothing here starts,
-stops or changes anything.
+project's folder, and the containers that belong to it (docker and podman). Looking changes nothing; starting
+and stopping is the user's press (decision 124): a container of the project's own list is started, stopped or
+restarted by the engine, a program of that list is asked to end (SIGTERM, never a force), each after the list is read
+again, so a number the user saw and the system has given to something else is never touched.
 
 - A program is found by what it listens on (the system's table of sockets, which a user sees for their own
   programs), then by where it lives: its working folder, its executable, or a path in its command is inside the
@@ -36,6 +38,10 @@ ENGINES = ("docker", "podman")
 LIST_TIMEOUT = 10.0  # seconds: an engine that is up answers at once; one that hangs is down
 INSPECT_TIMEOUT = 20.0
 LOG_TIMEOUT = 20.0
+ACTION_TIMEOUT = 60.0  # the engine gives a container ten seconds to end before it is killed
+ACTIONS = ("start", "stop", "restart")  # the words the engine is ever given for a container
+GRACE = 5.0  # seconds a program has to end after it is asked
+SAME_PROCESS = 1.0  # seconds: the start time the list showed and the system's now differ by less
 MOST_CONTAINERS = 300  # looked at on one machine
 COMMAND_LENGTH = 300  # characters of a program's command that are shown
 DETAIL_LENGTH = 300
@@ -292,9 +298,12 @@ def _first_line(text: str) -> str:
 class Watcher:
     """Looks at what runs for a project. `runner` and `which` are the seams the tests use: no engine is needed."""
 
-    def __init__(self, runner: Runner = run, which: Callable[[str], str | None] = shutil.which) -> None:
+    def __init__(
+        self, runner: Runner = run, which: Callable[[str], str | None] = shutil.which, grace: float = GRACE
+    ) -> None:
         self._run = runner
         self._which = which
+        self._grace = grace
 
     def look(self, folder: Path, skip: Collection[int] | None = None) -> Running:
         root = os.path.realpath(folder)
@@ -354,3 +363,40 @@ class Watcher:
         if len(text) > LOG_LENGTH:
             text = text[-LOG_LENGTH:].partition("\n")[2]  # from a whole line
         return text
+
+    def container_action(self, folder: Path, engine: str, container_id: str, action: str) -> None:
+        """Start, stop or restart a container the project's own list holds, as the engine does it. A Refusal when
+        it is not there, and when the engine will not."""
+        binary = self._which(engine) if engine in ENGINES else None
+        if binary is None or action not in ACTIONS or not _ID.fullmatch(container_id):
+            raise Refusal("no such container here", "running.not_here")
+        ours, _ = self._ask(engine, binary, os.path.realpath(folder))  # type: ignore[arg-type]
+        if container_id not in {c.id for c in ours}:
+            raise Refusal("no such container here", "running.not_here")
+        try:
+            done = self._run([binary, action, container_id], ACTION_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refusal("the engine did not do it", "running.action_failed", detail=str(exc)[:DETAIL_LENGTH] or "did not answer") from exc
+        if done.returncode != 0:
+            raise Refusal("the engine did not do it", "running.action_failed", detail=_first_line(done.stderr or done.stdout))
+
+    def stop_program(self, folder: Path, pid: int, started: float, skip: Collection[int] | None = None) -> None:
+        """Ask a program of the project's own list to end (SIGTERM; on Windows the system's terminate). It is the
+        program the user saw when `pid` is in the list read now with the same start time: a number that the system
+        gave to another process since is not touched. A program that does not end is said so, and left."""
+        found, _ = programs(folder, own_tree() if skip is None else skip)
+        shown = next((p for p in found if p.pid == pid and abs(p.started - started) < SAME_PROCESS), None)
+        if shown is None:
+            raise Refusal("no such program here", "running.not_here")
+        try:
+            process = psutil.Process(pid)
+            if abs(process.create_time() - shown.started) >= SAME_PROCESS:
+                raise Refusal("no such program here", "running.not_here")
+            process.terminate()
+            process.wait(self._grace)
+        except psutil.NoSuchProcess:
+            return  # it ended by itself in the meantime: what was asked is so
+        except psutil.TimeoutExpired as exc:
+            raise Refusal("the program did not end", "running.would_not_stop") from exc
+        except psutil.AccessDenied as exc:
+            raise Refusal("the system does not let this program be stopped", "running.not_allowed") from exc

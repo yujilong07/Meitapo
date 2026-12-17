@@ -739,6 +739,8 @@ export interface RunListen {
   public: boolean; // open to the network, not only to this computer
 }
 
+export type ContainerAction = "start" | "stop" | "restart";
+
 /** A program of the user's that listens on a port and lives in the project's folder. */
 export interface RunProgram {
   pid: number;

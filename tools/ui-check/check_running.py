@@ -7,7 +7,9 @@ A project's folder gets two real programs that listen on a port (one open to the
 Meitapo's own; the engine's containers are scripted (running, healthy, over, down). The panel is opened from the
 project's menu: the groups, the details of each kind, the addresses, the output that follows a running
 container and stops following one that is over, the read that stops when the panel is closed, an engine that
-does not answer, a project with nothing, then the look at the owner's settings (size 15, Ukrainian, dark, teal).
+does not answer, the user's presses (stop a program, stop, start and restart a container: the line that says what
+will happen, Escape and "Never mind" that change nothing, what the engine said when it would not), a project
+with nothing, then the look at the owner's settings (size 15, Ukrainian, dark, teal).
 Exit code 0 when every check passes.
 """
 
@@ -56,6 +58,7 @@ class Engines:
         self.boxes = boxes
         self.logs: dict[str, str] = {}
         self.down = ""
+        self.refuse = ""  # what the engine says when it will not start or stop
         self.asked: list[list[str]] = []
 
     def which(self, name: str) -> str | None:
@@ -71,7 +74,17 @@ class Engines:
             return subprocess.CompletedProcess(argv, 0, "".join(json.dumps(b) + "\n" for b in self.boxes), "")
         if argv[1] == "logs":
             return subprocess.CompletedProcess(argv, 0, self.logs.get(argv[-1], ""), "")
+        if argv[1] in ("start", "stop", "restart"):
+            if self.refuse:
+                return subprocess.CompletedProcess(argv, 1, "", self.refuse)
+            for b in self.boxes:
+                if b["id"] == argv[2]:
+                    b["state"]["Status"] = "exited" if argv[1] == "stop" else "running"
+            return subprocess.CompletedProcess(argv, 0, argv[2] + "\n", "")
         raise AssertionError(argv)
+
+    def pressed(self, what: str) -> list[list[str]]:
+        return [a for a in self.asked if a[1] == what]
 
     def reads_of_log(self, container: str) -> int:
         return sum(1 for a in self.asked if a[1] == "logs" and a[-1] == container)
@@ -87,6 +100,9 @@ class Watching(running.Watcher):
     def look(self, folder: Path, skip: Collection[int] | None = None) -> running.Running:
         self.looks += 1
         return super().look(folder, {os.getpid()})
+
+    def stop_program(self, folder: Path, pid: int, started: float, skip: Collection[int] | None = None) -> None:
+        super().stop_program(folder, pid, started, {os.getpid()})
 
 
 def listener(folder: Path, host: str) -> tuple[subprocess.Popen, int]:
@@ -203,6 +219,63 @@ def main(out: Path) -> int:
         window.ev("document.querySelector(\".running [aria-label='Refresh']\").click()")
         window.until("!document.querySelector('.running .engine')")
 
+
+        # the user's presses (decision 124)
+        ACT = ".running .side .act"
+        BUTTONS = f"[...document.querySelectorAll('{ACT} .btn')].map((b) => b.textContent.trim())"
+        ASK = f"(document.querySelector('{ACT} .ask')?.textContent || '')"
+        row(window, "python")
+        window.until(f"{SIDE}.includes('PID')")
+        row(window, "shop-db-1")
+        window.until(f"{LOG}.includes('system is ready')")
+        report.check("a running container offers Stop and Restart, nothing is done yet", window.ev(BUTTONS) == ["Stop", "Restart"] and not engines.pressed("stop"), str(window.ev(BUTTONS)))
+        window.click_text(f"{ACT} .btn", "Stop")
+        window.until(f"{ASK}.length > 0")
+        report.check("a press first says what will happen, with the container's name", "shop-db-1" in window.ev(ASK) and "ten seconds" in window.ev(ASK), window.ev(ASK))
+        report.check("and the engine has not been told", not engines.pressed("stop"))
+        window.snap(out / "shots" / "running-ask.png")
+        window.click_text(f"{ACT} .btn", "Never mind")
+        window.until(f"{ASK} === ''")
+        report.check("\"Never mind\" changes nothing", not engines.pressed("stop") and window.ev(BUTTONS) == ["Stop", "Restart"])
+        window.click_text(f"{ACT} .btn", "Stop")
+        window.until(f"{ASK}.length > 0")
+        window.ev(ESCAPE)
+        window.until(f"{ASK} === ''")
+        report.check("Escape answers the line first and leaves the panel open", window.ev("!!document.querySelector('.running')") and not engines.pressed("stop"))
+        window.click_text(f"{ACT} .btn", "Stop")
+        window.until(f"{ASK}.length > 0")
+        window.click_text(f"{ACT} .btn", "Stop")
+        window.until(f"{SIDE}.includes('exited') && {BUTTONS}.length === 1")
+        report.check("the engine is asked for that container, by its id, and it shows as over", engines.pressed("stop") == [["/usr/bin/docker", "stop", db["id"]]] and window.ev(BUTTONS) == ["Start"], str(engines.pressed("stop")))
+        engines.refuse = "Bind for 127.0.0.1:5433 failed: port is already allocated"
+        window.click_text(f"{ACT} .btn", "Start")
+        window.until(f"{ASK}.length > 0")
+        window.click_text(f"{ACT} .btn", "Start")
+        window.until(f"!!document.querySelector('{ACT} .note.warn')")
+        report.check("what the engine said when it would not is shown", "port is already allocated" in window.ev(f"document.querySelector('{ACT} .note.warn').textContent"), window.ev(f"document.querySelector('{ACT} .note.warn').textContent"))
+        engines.refuse = ""
+        window.click_text(f"{ACT} .btn", "Start")
+        window.until(f"{ASK}.length > 0")
+        window.click_text(f"{ACT} .btn", "Start")
+        window.until(f"{BUTTONS}.includes('Restart')")
+        report.check("a container that is over is started again", engines.pressed("start") == [["/usr/bin/docker", "start", db["id"]]] * 2)
+
+        row(window, "python")
+        window.until(f"{SIDE}.includes('PID')")
+        window.click_text(f"{ACT} .btn", "Stop")
+        window.until(f"{ASK}.length > 0")
+        report.check("a program's line says it is only asked to end and may lose what it did not save", "PID" in window.ev(ASK) and "never stopped by force" in window.ev(ASK), window.ev(ASK))
+        report.check("nothing has been stopped yet", near.poll() is None and wide.poll() is None)
+        window.click_text(f"{ACT} .btn", "Never mind")
+        window.until(f"{ASK} === ''")
+        window.click_text(f"{ACT} .btn", "Stop")
+        window.until(f"{ASK}.length > 0")
+        window.click_text(f"{ACT} .btn", "Stop")
+        window.until(f"{ROWS} === 5", timeout=15)
+        gone = [x for x in (near, wide) if x.poll() is not None]
+        report.check("the program that was chosen ends, the other is left", len(gone) == 1 and window.ev(ROWS) == 5, f"{len(gone)} ended")
+        window.snap(out / "shots" / "running-after-stop.png")
+
         window.ev(ESCAPE)
         report.check("Escape goes back", window.until("!document.querySelector('.running')"))
         settle(0.3)
@@ -225,9 +298,11 @@ def main(out: Path) -> int:
         (out / "running" / "settings.json").write_text(json.dumps(look))
         window.open(core, chats[project.id])
         open_running(window, "Що запущено…", "Проєкт")
-        window.until(f"{ROWS} === 6")
+        window.until(f"{ROWS} === 5")
         row(window, "shop-db-1")
         window.until(f"{LOG}.includes('system is ready')")
+        window.click_text(".running .side .act .btn", "Зупинити")
+        window.until("!!document.querySelector('.running .side .act .ask')")
         settle(0.5)
         fits = window.ev(
             "(() => { const h = document.querySelector('.running header'); const s = document.querySelector('.running .side').getBoundingClientRect();"
@@ -235,6 +310,7 @@ def main(out: Path) -> int:
         )
         report.check("at size 15 the header, the list and the details fit the window", fits)
         report.check("in the interface's language", "працює" in window.ev(SIDE) and "справний" in window.ev(SIDE), window.ev(SIDE)[:120])
+        report.check("the line before a press is in it too, and fits", "Рушій зупинить контейнер" in window.ev(SIDE) and window.ev("document.querySelector('.running .side').scrollWidth <= document.querySelector('.running .side').clientWidth + 1"))
         window.snap(out / "shots" / "running-uk-dark-15.png")
         row(window, "python")
         window.until(f"{SIDE}.includes('PID')")
