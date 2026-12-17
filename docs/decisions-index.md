@@ -129,3 +129,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 123. A file the system runs at login is asked about, even where the whole home is "auto" (2026-12-17)
 - 124. The user can start, stop and restart what runs for a project, by a press and after a line that says what will happen (2026-12-17)
 - 125. The model explains an output only on a press, after the user has seen exactly what goes (2026-12-17)
+- 129. A command may write the two folders docker writes before every build (2026-12-17)

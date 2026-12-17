@@ -5,7 +5,8 @@ or write anywhere. Here it runs in a bubblewrap mount namespace (no root needed)
 
 - the system is read-only;
 - the folders the work is in (the command's folder and the project's) are writable, and
-  so is ~/.cache, where tools keep their caches; /tmp is private to the command (a socket
+  so is ~/.cache, where tools keep their caches, and the two folders docker writes before every
+  build (`~/.docker/buildx/activity` and `refs`, decision 129); /tmp is private to the command (a socket
   there, such as ssh-agent's, is not reachable; tests still find their temp folders);
 - secrets (`SECRET_PLACES`) and Meitapo's own data are hidden: an empty folder, or a
   file with /dev/null bound over it (its reads are refused); so are the credential sockets
@@ -45,7 +46,11 @@ from meitapo.hardware.types import Note
 
 PROGRAM = "bwrap"
 PROBE_TIMEOUT = 20  # seconds; bubblewrap starts in milliseconds, a stall is a failure
-CACHES = (".cache",)  # relative to the home folder: written by tools, never secret
+# Relative to the home folder: written by tools, never secret. `.docker/buildx/activity` (the time of the last build
+# per builder) and `.docker/buildx/refs` (the history of builds) are written by every `docker build` and it fails
+# without them (decision 129). The rest of `.docker` is not writable (the builders' settings stay as they are), and
+# its login (`config.json`) is hidden. A folder counts only where docker has made it already.
+CACHES = (".cache", ".docker/buildx/activity", ".docker/buildx/refs")
 # What git runs by itself, besides CODE_RUNNERS: a hook, and the config (core.hooksPath, core.fsmonitor and
 # the aliases run commands). `git config` and `git remote add` fail in a sandbox for it; git's own writes
 # (commits, branches, the index) are not affected.
