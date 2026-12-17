@@ -1169,6 +1169,18 @@ def test_packages_a_command_installed_that_the_requirements_file_lacks(tmp_path:
     assert node is not None and unrecorded(node, tmp_path, "npm install express") == []  # npm records it
 
 
+def test_a_package_a_comment_of_the_requirements_file_names_was_set_aside(tmp_path: Path):
+    from meitapo.agent.toolchains import detect, set_aside
+
+    python = detect(["app.py", "requirements.txt"])
+    assert python is not None
+    (tmp_path / "requirements.txt").write_text("# jinja2 renders the pages\njinja2\n# Psycopg2_binary must NOT be installed\n#flask==2.0\n")
+    assert set_aside(python, tmp_path, "pip install psycopg2-binary") == "# Psycopg2_binary must NOT be installed"
+    assert set_aside(python, tmp_path, "pip install flask") == "#flask==2.0"  # commented out
+    assert set_aside(python, tmp_path, "pip install jinja2") == ""  # listed: the comment is about a line that is there
+    assert set_aside(python, tmp_path, "pip install asyncpg") == "" and set_aside(python, tmp_path, "ls") == ""
+
+
 # -- checking any project: toolchains, trial runs, facts -------------------------------------
 
 

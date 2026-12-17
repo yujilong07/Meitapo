@@ -3010,9 +3010,10 @@ with one more file); reading the real `.env` for its values (decision 119).
 Two things in a real run of the DeskFlow templates (Qwen3.5 9B, a page that answered 500) cost the whole task.
 
 - **The check ended on an answer that was none.** The diagnosis answered `{"cause": "", "action": "give_up"}`: no reason,
-  for a failure in the project's own template. It was one of six such answers in the saved runs (4 more were an
-  `edit_file` whose `old` lines the file does not have), and each ended the check at once and handed the page to the model's
-  own loop, which then invented Flask calls for seventeen steps. A `give_up` with no cause says nothing about whether the
+  for a failure in the project's own template. Of 81 diagnoses saved from real runs, 6 were such answers (Qwen3 1.7B three,
+  Qwen3.5 9B two, Gemma 4 12B one) and 4 were an `edit_file` that could not be applied (Qwen3 1.7B three, Qwen3.5 9B one).
+  Each ended the check at once and handed the work to the model's own loop, which here invented Flask calls for seventeen
+  steps. A `give_up` with no cause says nothing about whether the
   failure can be fixed from here, so it is asked again once, as a refused fix is, with the fact among the attempts. The
   same for an edit that cannot be applied. A `give_up` with its cause is the model's judgement and ends the check as before.
   The cost of a wrong guess is one more diagnosis call.
@@ -3040,20 +3041,24 @@ be applied.
 - **A package the diagnosis installs is written into the manifest**, as the app's own installs already were (decision 128).
   The three installs of that run (email-validator, jinja2, psycopg2-binary) were in no file, so a build would have started an
   app without them. An extra counts as a package of its own: `pydantic>=2.9` does not list `pydantic[email]`.
+- **A package the manifest sets aside is not installed by the diagnosis.** The file said `# psycopg2-binary must NOT be
+  installed`; recording installs wrote the package in under that line. A package no line lists but a comment names
+  (`toolchains.set_aside`) is not installed; the next answer is told the line. The model's own commands are not held: the
+  user approves those.
 - **An install gives its round back**, up to `MAX_INSTALL_ROUNDS` (6). Three of the four rounds went on installing what the
   project lacked, one package at a time. An install is cheap, changes nothing but the environment, and a project lacks few
   packages; the same failure twice still ends the check (`same_failure`), and a seventh install counts as a round.
 
 Not taken: raising `FIX_ROUNDS` (a constant tuned on a laptop, and it would lengthen every unsolvable failure, not only
-installs); asking the model to name all missing packages at once (one action per answer keeps its output checkable);
-reading `# psycopg2-binary must NOT be installed` out of the requirements file (a rule for one file's comment style).
+installs); asking the model to name all missing packages at once (one action per answer keeps its output checkable).
 
 ## 133. A repair is checked again after any file it changed (2026-12-17)
 
-A page answered 500; the model's one edit, in a Jinja template (`base.html`), was the right one. It then failed to start the
-server itself (`run_command` cannot leave one running), was stopped as stuck, and the app never ran its own check on the page:
-`_verify` runs for files of a programming language and for manifests, and a template is neither. The task ended with the
-user not knowing that the page worked. The same holds for a compose file, a SQL file, a stylesheet.
+A page answered 500, and after the app's check handed it over the model made one edit, in a Jinja template (`base.html`). It
+then failed to start the server itself (`run_command` cannot leave one running), was stopped as stuck, and the app never ran
+its own check on the page: `_verify` runs for files of a programming language and for manifests, and a template is neither.
+The edit fixed one of several faults in that file, so the check would have failed and named the next one; instead nobody
+learned what the edit had done. The same holds for a compose file, a SQL file, a stylesheet.
 
 In a repair (a failing check is known) any file changed under the check's folder is now a reason to run that check
 again; `ran` (a command that changed the environment) already was. A task that is not a repair keeps the language rule:

@@ -119,12 +119,14 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     (Qwen3.5 9B, DeskFlow: requirements, 36 -> 9)   that keeps the file's lines is applied
     answers the diagnosis with no cause and give_up  asked again, told so; a second one ends the check
     or with `old` lines the file does not have      (a give_up with its cause is its judgement)
-    (Qwen3.5 9B, DeskFlow: 6 of 81 answers)
-    fixes a page by editing its template, then is     the failing check is run again after any file the
+    (three models: 6 and 4 of 81 answers)
+    edits a page's template in a repair, then is      the failing check is run again after any file the
     stopped as stuck (Qwen3.5 9B, DeskFlow)         repair changed, a template or compose file too
     installs what a project lacks one package per    an install gives its round back (six at most);
     round (Qwen3.5 9B, DeskFlow: 3 of 4 rounds)     the packages it installed are written into the
                                                    requirements file, an extra (`pydantic[email]`) too
+    installs a package the requirements file says    not run: told the comment that names it
+    not to (Qwen3.5 9B, DeskFlow)
     installs packages with pip and calls the        the result says the requirements file lacks
     project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
     cannot edit the line a masked secret is on      told the edit that works: the text before the
@@ -548,6 +550,30 @@ def test_a_package_the_diagnosis_installs_is_recorded_in_the_requirements_file(
     assert kinds(chat, "handoff") == []
 
 
+def test_a_package_the_requirements_file_sets_aside_is_not_installed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Seen with Qwen3.5 9B (DeskFlow): the requirements file said `# psycopg2-binary must NOT be installed`; the
+    diagnosis installed it, and the app wrote it into the file under that line. A package that is not listed but
+    named in a comment there was decided on: it is not installed, and the next answer is told the line."""
+    _no_setup(monkeypatch)
+    program = "import sys\nsys.exit('psycopg2 is missing')\n"
+    plan, rest = _install_plan(program)
+    listed = "asyncpg\n# psycopg2-binary must NOT be installed\n"
+    install = json.dumps({**rest, "action": "run_command", "command": "touch ran.flag && echo pip install psycopg2-binary"})
+    edit = json.dumps({**rest, "action": "edit_file", "path": "main.py", "old": "sys.exit('psycopg2 is missing')", "new": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), listed, program, install, edit],
+    )  # fmt: skip
+    assert (home / "tool" / "requirements.txt").read_text() == listed and not (home / "tool" / "ran.flag").exists()
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == ["no_fix", ""]
+    asked = [r["messages"][-1]["content"].split("Already tried")[1] for r in model.requests
+             if "Already tried in this check" in r["messages"][-1]["content"]]  # fmt: skip
+    assert asked and "# psycopg2-binary must NOT be installed" in asked[0]
+    assert kinds(chat, "handoff") == []
+
+
 def test_installing_what_is_missing_does_not_use_up_the_rounds(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Seen with Qwen3.5 9B (DeskFlow): a project that lacked three packages used three of the four rounds on
     installing them one by one, and the round that named the real fault was the last: it ended as "out of
@@ -580,8 +606,8 @@ def _diagnosis(program: str) -> tuple[dict, dict]:
 
 
 def test_a_diagnosis_that_says_nothing_is_asked_again(home: Path, tmp_path: Path):
-    """Seen with Qwen3.5 9B (DeskFlow): the diagnosis answered {"cause": "", "action": "give_up"}, with no
-    reason, six times in the saved runs, twice for a failure in the project's own template. Each ended the
+    """The diagnosis answered {"cause": "", "action": "give_up"}, with no reason, in 6 of 81 saved answers (Qwen3
+    1.7B, Qwen3.5 9B, Gemma 4 12B), once for a failure in the project's own template (DeskFlow). Each ended the
     check at once and left the rest to the model's own loop. An answer with no cause and no action is not
     a judgement that nothing can be done from here: the round is asked again, with that fact among what
     was tried; a second one ends it (a give_up with a cause is the model's judgement and ends it)."""
@@ -614,8 +640,7 @@ def test_a_diagnosis_that_says_nothing_twice_ends_the_check(home: Path, tmp_path
 
 
 def test_a_fix_with_lines_the_file_does_not_have_is_asked_again(home: Path, tmp_path: Path):
-    """Seen with Qwen3.5 9B (DeskFlow): an edit_file whose `old` lines are not in the file (four times in the
-    saved runs) ended the check as "cannot be applied", and the model's own loop took over. The first one gets
+    """An edit_file whose `old` lines are not in the file (4 of 81 saved answers: Qwen3 1.7B, Qwen3.5 9B) ended the check as "cannot be applied", and the model's own loop took over. The first one gets
     another round, told which file's lines were not found."""
     program = "import sys\nsys.exit('boom')\n"
     plan, rest = _diagnosis(program)
@@ -653,8 +678,8 @@ def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path,
 
 
 def test_a_repair_that_only_changed_a_template_is_checked_again(home: Path, tmp_path: Path):
-    """Seen with Qwen3.5 9B (DeskFlow): the page answered 500 and the model's one edit, in `base.html`, was the right
-    one; it could not run the server itself, was stopped as stuck, and the app never ran its own check on the page:
+    """Seen with Qwen3.5 9B (DeskFlow): the page answered 500 and the model's one edit was in `base.html`; it could
+    not run the server itself, was stopped as stuck, and the app never ran its own check on the page:
     only files of a language count as code, and a template is none. In a repair whose check is known, any file the
     model changed in the project is a reason to run that check again."""
     tool = home / "tool"

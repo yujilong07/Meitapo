@@ -323,12 +323,14 @@ async def _check_and_debug(
             answer = self._next_answer(chat)
             continue
         content = self._remedy_content(policy, folder, remedy)
-        if content is None and not (remedy.action == "run_command" and remedy.command):
+        runs = remedy.action == "run_command" and bool(remedy.command)
+        aside = toolchains.set_aside(chain, root, remedy.command) if runs and chain is not None else ""
+        if content is None and (aside or not runs):
             note.detail |= {"outcome": "no_fix"}
             self._publish_message(chat, note)
             # A give_up with its cause is the model's judgement. An answer that says nothing, or a fix that cannot
             # be applied, is not: the first gets another round (as a refused fix does), the second ends it.
-            if why := _unusable(remedy):
+            if why := f"not run, the project's {chain.manifest} says `{aside}`" if aside and chain else _unusable(remedy):
                 refused += 1
                 if refused <= 1 and round_ < guided.FIX_ROUNDS - 1:
                     tried.append(f"{attempt}: {why}")

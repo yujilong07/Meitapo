@@ -208,6 +208,25 @@ def unrecorded(chain: Toolchain, root: Path, command: str) -> list[str]:
     return found
 
 
+def set_aside(chain: Toolchain, root: Path, command: str) -> str:
+    """The manifest's comment that names a package the command pip-installs and no line lists ("# x must NOT be
+    installed", "# x==1.0"): the project decided about it. "" when there is none."""
+    wanted = {_requirement(package)[0] for package in unrecorded(chain, root, command)}
+    if not wanted:
+        return ""
+    for line in (_read(root / chain.manifest)).splitlines():
+        if line.lstrip().startswith("#") and wanted & {_requirement(word)[0] for word in line.replace("#", " ").split()}:
+            return line.strip()
+    return ""
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 def _requirement(requirement: str) -> tuple[str, frozenset[str]]:
     """The name in a requirements line as pip compares it, and its extras: `Flask_SQLAlchemy[x]>=2` ->
     (`flask-sqlalchemy`, {`x`})."""
