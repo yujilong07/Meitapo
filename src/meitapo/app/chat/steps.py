@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from meitapo import running
 from meitapo.agent import (
     codecheck,
     contract as taskcontract,
@@ -27,6 +28,7 @@ from meitapo.app.chat.notes import (
     HANDOFF,
     HANDOFF_REASONS,
     HANDOFF_SERVER,
+    HANDOFF_SERVICES,
     KEEP_WHOLE,
     MAX_LOOKS,
     OUTLINE_CHARS,
@@ -513,10 +515,12 @@ def _handoff(self: ChatService, chat: Chat, result: CheckResult, repro: dict[str
     output = "\n".join(result.output.strip().splitlines()[-25:])
     reason = HANDOFF_REASONS.get(result.problem, result.problem)
     command = result.command.replace("{port}", "<a free port>") if result.server else result.command
+    asks = running.asks(result.command) if result.problem == "services" else None
+    said = HANDOFF_SERVICES if asks else HANDOFF_SERVER if result.server else HANDOFF
     note = Message(
         role="note", kind="handoff", detail={"reason": result.problem, "command": result.command, **(repro or {})},
-        content=(HANDOFF_SERVER if result.server else HANDOFF).format(
-            reason=reason, command=command, output=output, settings=result.settings
+        content=said.format(
+            reason=reason, command=command, output=output, settings=result.settings, compose=asks.compose if asks else ""
         ),
     )  # fmt: skip
     self._add_note(chat, result.answer, note)

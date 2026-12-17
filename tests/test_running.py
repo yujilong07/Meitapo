@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psutil
@@ -270,6 +271,162 @@ def ports() -> Iterator[dict[str, int]]:
     yield {name: s.getsockname()[1] for name, s in (("served", served), ("shut", shut), ("refused", refused))}
     for one in (served, shut, refused):
         one.close()
+
+
+def ago(seconds: float) -> str:
+    """An engine's time, `seconds` before now."""
+    return datetime.fromtimestamp(time.time() - seconds, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def service(name: str, folder: Path, state: str = "running", since: float = 600, code: int = 0, **labels: str) -> dict:
+    """A container of the service `name` of the compose file in `folder`, started `since` seconds ago."""
+    one = box(name, state, ago(since), labels={
+        COMPOSE: str(folder), "com.docker.compose.service": name, "com.docker.compose.oneoff": "False",
+        "com.docker.compose.project.config_files": str(folder / "compose.yml"), **labels,
+    })  # fmt: skip
+    one["state"] |= {"ExitCode": code, "FinishedAt": ago(since - 60) if state == "exited" else "0001-01-01T00:00:00Z"}
+    return one
+
+
+@pytest.mark.parametrize(
+    ("command", "up", "words"),
+    [
+        ("docker compose ps", False, set()),
+        ("docker compose -f dev.yml ps -a worker", False, {"-a", "worker"}),
+        ("cd app && sudo docker ps | grep web", False, set()),
+        ("docker container ls --all", False, {"--all"}),
+        ("podman-compose ps", False, set()),
+        ("make build && docker compose up -d app", True, {"-d", "app"}),
+        ("PATH=/opt/bin:$PATH; podman compose --profile dev up -d", True, {"-d"}),  # a line the app does not read whole
+        ("docker compose logs ps", None, set()),
+        ("docker exec web ps aux", None, set()),  # the programs in a container
+        ("docker compose exec web ps", None, set()),
+        ("docker compose down", None, set()),
+        ("ps aux", None, set()),
+        ("echo docker compose ps", None, set()),
+        ("cat > run.sh <<'EOF'\n#!/bin/sh\ndocker compose up -d\nEOF", None, set()),  # writes a script, runs nothing
+        ('echo "#!/bin/sh\ndocker compose up -d" > run.sh', None, set()),
+        ("cat > compose.yml <<EOF\nservices: {}\nEOF\ndocker compose up -d", True, {"-d"}),
+        ("docker compose up -d db && docker compose ps", True, set()),  # the last one says which
+    ],
+)
+def test_knows_a_command_that_asks_about_the_services(command: str, up: bool | None, words: set[str]):
+    asks = running.asks(command)
+    assert (asks is None) if up is None else (asks is not None and (asks.up, set(asks.words)) == (up, words))
+
+
+def test_knows_what_a_command_calls_compose_with():
+    commands = ("docker compose -f dev.yml ps", "docker-compose up -d", "sudo podman ps -a", "docker container ls")
+    said = [asks.compose for command in commands if (asks := running.asks(command))]
+    assert said == ["docker compose -f dev.yml", "docker-compose", "podman compose", "docker compose"]
+
+
+def test_a_look_says_which_services_do_not_work(tmp_path: Path, ports: dict[str, int]):
+    """`docker compose ps` lists what runs: a service that ended or never started is not there, and one whose program died
+    under a reloader is "Up"."""
+    (tmp_path / "compose.yml").write_text("services:\n" + "".join(f"  {n}:\n    image: x\n" for n in ("db", "web", "worker", "late", "job")))
+    boxes = [
+        service("db", tmp_path) | {"ports": publishes(ports["served"])},
+        service("web", tmp_path) | {"ports": publishes(ports["shut"])},
+        service("worker", tmp_path, "exited", code=1),
+        service("late", tmp_path, "created", code=128) | {"state": {"Status": "created", "StartedAt": "0001-01-01T00:00:00Z", "ExitCode": 0}},
+        service("job", tmp_path, "exited"),
+        service("renamed", tmp_path, "exited", code=1),  # the file has no such service any more
+        service("db-run-1", tmp_path, "exited", code=1, **{"com.docker.compose.oneoff": "True"}),  # `compose run`
+        box("tried", "exited", ago(600), labels={}, mounts=[{"Type": "bind", "Source": str(tmp_path), "Destination": "/app"}]),
+        service("other", Path("/elsewhere"), "exited", code=1),
+    ]  # fmt: skip
+    boxes[7]["state"]["ExitCode"] = 1  # a `docker run` of its own: no service of the file
+    now = watch(Engines(boxes)).after_start(tmp_path, since=time.time(), asks=running.asks("docker compose ps"))
+    assert [c.service for c in now.up] == ["db"] and [c.service for c in now.finished] == ["job"]
+    assert [c.service for c, _ in now.fell] == ["worker", "late"] and [c.service for c, _ in now.silent] == ["web"]
+    assert now.failed and now.started == () and now.watched < 2
+    assert 500 < time.time() - now.fell[0][0].ended < 580
+
+    named = watch(Engines(boxes)).after_start(tmp_path, since=time.time(), asks=running.asks("docker compose ps db"))
+    assert [c.service for c in named.up] == ["db"] and not named.failed and not named.fell
+
+
+def test_an_up_that_starts_nothing_says_what_does_not_work(tmp_path: Path, ports: dict[str, int]):
+    """Everything runs already, so the command starts nothing and exits 0; what it was to bring up does not work."""
+    boxes = [service("db", tmp_path), service("web", tmp_path) | {"ports": publishes(ports["shut"])}]
+    asks = running.asks("docker compose up -d")
+    now = watch(Engines(boxes)).after_start(tmp_path, since=time.time(), asks=asks)
+    assert [c.service for c in now.up] == ["db"] and [c.service for c, _ in now.silent] == ["web"] and now.started == ()
+    boxes[0]["state"]["StartedAt"] = ago(0)  # this one it started; the other was named by no word of it
+    now = watch(Engines(boxes)).after_start(
+        tmp_path, since=time.time() - 1, asks=running.asks("docker compose up -d db"), wait=0.1, step=0.05
+    )  # fmt: skip
+    assert [c.service for c in now.up] == ["db"] and not now.silent and now.started == (boxes[0]["id"],)
+
+
+def test_a_look_started_none_of_those_that_restart_by_themselves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """`restart: always` starts a service that cannot work again and again: a look taken in that second did not do it.
+    Another command in the line may have."""
+    monkeypatch.setattr(running, "AFTER_START", 0.2)
+    boxes = [service("worker", tmp_path, since=0), service("late", tmp_path, "created")]
+    boxes[1]["state"]["StartedAt"] = "0001-01-01T00:00:00Z"
+    engines, looks = Engines(boxes), 0
+
+    def later(argv: list[str], timeout: float, merge: bool = False) -> subprocess.CompletedProcess[str]:
+        nonlocal looks
+        looks += argv[1] == "ps"
+        if looks == 2:
+            boxes[0]["state"] |= {"Status": "restarting"}
+            boxes[1]["state"] |= {"Status": "running", "StartedAt": ago(60)}  # started for the first time: it does not loop
+        return engines(argv, timeout, merge)
+
+    def seen(command: str) -> running.Started:
+        nonlocal looks
+        looks = 0
+        watcher = running.Watcher(runner=later, which=engines.which)
+        return watcher.after_start(tmp_path, since=time.time() - 5, asks=running.asks(command), step=0.05)
+
+    now = seen("docker compose ps | grep worker")
+    assert [c.service for c, _ in now.fell] == ["worker"] and [c.service for c in now.up] == ["late"] and now.started == ()
+    assert seen("make up && docker compose ps").started == (boxes[0]["id"],)
+
+
+def test_a_service_is_judged_once_it_has_run_for_a_while(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Started a moment ago by a script or a make target, whose command shows no container: it may die in the next second."""
+    monkeypatch.setattr(running, "AFTER_START", 1.0)
+    boxes = [service("worker", tmp_path, since=0.4)]
+    engines = Engines(boxes)
+
+    def later(argv: list[str], timeout: float, merge: bool = False) -> subprocess.CompletedProcess[str]:
+        if time.time() - running._epoch(boxes[0]["state"]["StartedAt"]) > 0.7:
+            boxes[0]["state"] |= {"Status": "exited", "ExitCode": 2}
+        return engines(argv, timeout, merge)
+
+    now = running.Watcher(runner=later, which=engines.which).after_start(
+        tmp_path, since=time.time(), asks=running.asks("docker ps"), step=0.05
+    )  # fmt: skip
+    assert [c.service for c, _ in now.fell] == ["worker"] and now.watched < 0.9  # not the whole time again
+
+
+def test_knows_that_no_service_has_a_container(tmp_path: Path):
+    """`docker compose ps` of a project that is down shows a header and nothing under it."""
+    (tmp_path / "compose.yml").write_text("services:\n  db:\n    image: x\n")
+
+    def none(*boxes: dict, command: str = "docker compose ps", down: bool = False) -> bool:
+        engines = Engines(list(boxes))
+        engines.down |= {"docker": "Cannot connect to the Docker daemon"} if down else {}
+        return watch(engines).after_start(tmp_path, since=time.time(), asks=running.asks(command)).none
+
+    assert none() and none(service("db", Path("/elsewhere")), service("db-run-1", tmp_path, **{"com.docker.compose.oneoff": "True"}))
+    assert not none(service("db", tmp_path, "exited"))
+    assert not none(command="docker ps")  # it does not say that the project has a compose file
+    assert not none(down=True)
+
+
+def test_the_compose_file_of_another_folder_is_not_asked_about(tmp_path: Path):
+    """A repository of several programs, each with its own compose file: a command in one says nothing of the other."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    boxes = [service("web", tmp_path / "a"), service("old", tmp_path / "b", "exited", code=1), service("proxy", tmp_path, "exited", code=1)]
+    asks = running.asks("docker compose ps")
+    now = watch(Engines(boxes)).after_start(tmp_path, since=time.time(), asks=asks, cwd=tmp_path / "a")
+    assert [c.service for c in now.up] == ["web"] and [c.service for c, _ in now.fell] == ["proxy"]  # a file above is its own
 
 
 def publishes(*numbers: int) -> dict:

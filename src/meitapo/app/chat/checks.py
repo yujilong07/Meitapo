@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from meitapo import running
 from meitapo.agent import facts, guided, launch, sandbox, supervisor, toolchains, trial
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app import project_files
@@ -229,6 +230,13 @@ async def _check_and_debug(
                 return ended
             if not _failed(call):
                 return CheckResult(answer)
+            asks = running.asks(start)
+            if asks is not None and not asks.up and call.command is not None and call.command.exit_code == 0:
+                # It lists the containers as they were started: run again after a fix in a file, it would say that the
+                # fix did nothing. The model makes the change and starts them with it.
+                output = call.command.output
+                hint = await asyncio.to_thread(facts.settings, output, root)
+                return CheckResult(answer, "services", start, output, settings=hint)
             failed = call
         if failed is None and start and kind != "library":
             if _served_before(chat, start):

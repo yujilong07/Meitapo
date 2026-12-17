@@ -12,12 +12,15 @@ again, so a number the user saw and the system has given to something else is ne
   a folder of the project. The engine is asked in the fixed words of `_TEMPLATE`, which names the fields and
   leaves the environment out; no shell, never a word that came from outside. The output of a container is read
   only for a container the project's own list holds.
+- What a command's containers came to is watched after it (`after_start`): those it started, and the services it asks
+  about (`docker compose ps` leaves out the ones that ended; decisions 136, 139 and 141).
 - Looking never raises: what cannot be read is said (an engine that does not answer is `down`), the rest is shown.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import selectors
@@ -35,6 +38,7 @@ from urllib.parse import urlsplit
 import psutil
 from pydantic import BaseModel, ConfigDict
 
+from meitapo.agent import permissions
 from meitapo.errors import Refusal
 from meitapo.hardware.types import Note
 
@@ -58,6 +62,12 @@ LOG_LINES = 400
 LOG_LENGTH = 60_000
 COMPOSE_FOLDER = "com.docker.compose.project.working_dir"  # set by docker compose, and by podman-compose
 COMPOSE_SERVICE = "com.docker.compose.service"
+COMPOSE_FILES = "com.docker.compose.project.config_files"  # joined by commas
+COMPOSE_ONCE = "com.docker.compose.oneoff"  # "True" for a container of `compose run`
+COMPOSE_LENGTH = 1_000_000  # of a compose file that is read for the names of its services
+# What asks about the containers, or is to bring them up, after `docker`, `docker container` and `docker compose`.
+_ASKING = {"": ("ps",), "container": ("ls", "list", "ps"), "compose": ("ps", "up")}
+_STARTS_NONE = permissions.WIDE | {"cd", "sleep"}  # beside a look in one line
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 EVERY_ADDRESS = ("", "0.0.0.0", "::")
 
@@ -108,20 +118,43 @@ class Container(BaseModel):
     health: str  # "", healthy, unhealthy, starting
     listens: tuple[Listen, ...]
     started: float  # 0 when it never ran
+    ended: float = 0.0  # 0 when it has not ended since it was made
     exit_code: int = 0  # of one that does not run
+    error: str = ""  # why the engine could not start it, as the engine says it
     kept_out: tuple[str, ...] = ()  # where in it folders are mounted that SELinux keeps it from reading
 
 
+class Asks(BaseModel):
+    """What a command says of the project's services: `docker compose ps` asks how they are, `up` is to bring them up."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    up: bool
+    only: bool  # the line does nothing else: what it shows was there before it
+    file: bool  # it asks compose, which fails where there is no compose file
+    words: tuple[str, ...] = ()  # after `ps` or `up`: its options, and the services it names, if any
+    compose: str  # what compose is called with here: `docker compose -f dev.yml`
+
+
 class Started(BaseModel):
-    """The containers a command started, some seconds later."""
+    """The containers a command started or asks about, some seconds later."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     up: tuple[Container, ...] = ()
     finished: tuple[Container, ...] = ()  # ended by themselves with 0: a job that did its work
-    fell: tuple[tuple[Container, str], ...] = ()  # ended with an error, or start again and again; with their output
+    # Ended with an error, start again and again, or were never started; with their output.
+    fell: tuple[tuple[Container, str], ...] = ()
     silent: tuple[tuple[Container, str], ...] = ()  # run, but nothing answers on any port they publish; with their output
+    last: dict[str, float] = {}  # of those that do not work, by id: when each ended, or wrote its last line
+    started: tuple[str, ...] = ()  # the ids of those the command started; the others it only asks about
+    none: bool = False  # no service of a compose file here has a container, at work or not
     watched: float = AFTER_START  # seconds they were looked at
+
+    @property
+    def failed(self) -> bool:
+        """Something does not work. One that runs and wrote nothing may be there to work in (`sleep infinity`)."""
+        return bool(self.fell) or any(log.strip() for _, log in self.silent)
 
 
 class Engine(BaseModel):
@@ -297,6 +330,68 @@ def _belongs(raw: dict, root: str) -> bool:
     )  # fmt: skip
 
 
+def asks(command: str) -> Asks | None:
+    """What a line asks about the project's services or is to bring up; None when it does neither. Of several the last
+    says which services."""
+    line = [(words, _asked(words)) for words in permissions.pieces(command)]
+    found = [one for _, one in line if one is not None]
+    only = all((one and not one.up) or permissions.program(words[0]) in _STARTS_NONE for words, one in line)
+    return found[-1].model_copy(update={"up": any(one.up for one in found), "only": only}) if found else None
+
+
+def _asked(words: list[str]) -> Asks | None:
+    name, group, at = permissions.program(words[0]), "", 1
+    if name not in PROGRAMS:
+        return None
+    if name.endswith("-compose"):
+        group = "compose"
+    while at < len(words):
+        word = words[at]
+        if word in _ASKING[group]:
+            up, file = word == "up", group == "compose"
+            compose = shlex.join(words[:at] if file else [words[0], "compose"])
+            return Asks(up=up, only=not up, file=file, words=tuple(words[at + 1 :]), compose=compose)
+        if not group and word in _ASKING:
+            group, at = word, at + 1
+        elif word.startswith("-"):  # an option, and its value (`-f dev.yml`) unless that is the word looked for
+            value = "=" not in word and at + 1 < len(words) and words[at + 1] not in (*_ASKING, *_ASKING[group])
+            at += 2 if value else 1
+        else:
+            return None
+    return None
+
+
+def _is_service(raw: dict, where: str) -> bool:
+    """Whether a container is a service of a compose file that counts in the folder `where` (there, above it or below
+    it), as the file is now: not one made by `compose run`, nor one left of a service the file has no more. The folders
+    below the user's home are many projects, so the home itself has only its own."""
+    found = raw.get("labels")
+    labels = found if isinstance(found, dict) else {}
+    folder, service = str(labels.get(COMPOSE_FOLDER) or ""), str(labels.get(COMPOSE_SERVICE) or "")
+    if not folder or not service or str(labels.get(COMPOSE_ONCE)).lower() == "true":
+        return False
+    folder, home = os.path.realpath(folder), os.path.expanduser("~")
+    if not _within(where, folder) and (not _within(folder, where) or _within(home, where)):
+        return False
+    files = [os.path.join(folder, name) for name in str(labels.get(COMPOSE_FILES) or "").split(",") if name]
+    return not files or any(_names_service(path, service) for path in files)
+
+
+def _names_service(path: str, service: str) -> bool:
+    """Whether a compose file has a key of this name (comments aside). True when it cannot be told: the file is not
+    there, or it includes others."""
+    try:
+        if not os.path.isfile(path):
+            return True
+        with open(path, encoding="utf-8", errors="replace") as file:
+            text = file.read(COMPOSE_LENGTH)
+    except OSError:
+        return True
+    text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    key = rf"""(?<![\w.-])["']?{re.escape(service)}["']?\s*:(?=[\s{{]|$)"""
+    return re.search(rf"^include\s*:|{key}", text, re.MULTILINE) is not None
+
+
 def _enforcing() -> bool:
     try:
         return Path("/sys/fs/selinux/enforce").read_text().strip() == "1"
@@ -340,8 +435,9 @@ def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | No
         engine=engine, id=identity, name=name.lstrip("/"), image=str(raw.get("image") or ""),
         service=str(labels.get(COMPOSE_SERVICE) or ""), state=state, running=state in ("running", "restarting"),
         health=str(health.get("Status") or "") if isinstance(health, dict) else "",
-        listens=_published(raw.get("ports")), started=_epoch(said.get("StartedAt")),
-        exit_code=said["ExitCode"] if isinstance(said.get("ExitCode"), int) else 0, kept_out=_kept_out(raw),
+        listens=_published(raw.get("ports")), started=_epoch(said.get("StartedAt")), ended=_epoch(said.get("FinishedAt")),
+        exit_code=said["ExitCode"] if isinstance(said.get("ExitCode"), int) else 0,
+        error=str(said.get("Error") or "")[:DETAIL_LENGTH], kept_out=_kept_out(raw),
     )  # fmt: skip
 
 
@@ -410,6 +506,12 @@ class Watcher:
         return Running(programs=found, containers=tuple(containers), engines=tuple(engines), notes=(note,) if note else ())
 
     def _ask(self, name: Literal["docker", "podman"], binary: str, root: str) -> tuple[list[Container], Engine]:
+        """The containers of an engine that belong to the project."""
+        found, engine = self._inspect(name, binary)
+        return [one for raw in found if _belongs(raw, root) and (one := _container(name, raw)) is not None], engine
+
+    def _inspect(self, name: Literal["docker", "podman"], binary: str) -> tuple[list[dict], Engine]:
+        """Every container of an engine, as `_TEMPLATE` gives it."""
         try:
             listed = self._run([binary, "ps", "-aq", "--no-trunc"], LIST_TIMEOUT)
             if listed.returncode != 0:
@@ -425,43 +527,79 @@ class Watcher:
             return [], Engine(name=name, state="down", detail=str(exc)[:DETAIL_LENGTH])
         if inspected.returncode != 0 and not inspected.stdout.strip():
             return [], Engine(name=name, state="down", detail=_first_line(inspected.stderr))
-        ours: list[Container] = []
+        found: list[dict] = []
         for line in inspected.stdout.splitlines():
             try:
                 raw = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(raw, dict) and _belongs(raw, root) and (one := _container(name, raw)) is not None:
-                ours.append(one)
-        return ours, Engine(name=name, state="ok")
+            if isinstance(raw, dict):
+                found.append(raw)
+        return found, Engine(name=name, state="ok")
 
-    def after_start(self, folder: Path, since: float, wait: float = AFTER_START, step: float = 1.0) -> Started:
+    def after_start(
+        self, folder: Path, since: float, wait: float | None = None, step: float = 1.0, asks: Asks | None = None,
+        cwd: Path | None = None,
+    ) -> Started:  # fmt: skip
         """What became of the folder's containers started after `since` (seconds since 1970), once they were watched for
         `wait` seconds (less when none runs any more). One that runs and answers on none of its ports is watched on while
-        it goes on writing: it may be starting. Never raises: an engine that does not answer has none."""
-        root, began = os.path.realpath(folder), time.monotonic()
+        it goes on writing: it may be starting. With `asks`, also of the services the command asks about or is to bring
+        up, of the compose files that count in `cwd`; one that ran before is watched until it has run for as long.
+        Never raises: an engine that does not answer has none."""
+        wait, began = AFTER_START if wait is None else wait, time.monotonic()
+        if asks is not None and asks.only:
+            since = math.inf  # one that starts meanwhile is started by its restart policy
+        root, where = os.path.realpath(folder), os.path.realpath(cwd or folder)
         first: dict[str, float] = {}  # when each was first seen to have started: later again, it was restarted
         again: set[str] = set()
+
+        def age(c: Container) -> float:
+            return time.monotonic() - began if c.started >= since else time.time() - c.started
+
         while True:
-            mine = [c for name in ENGINES if (path := self._which(name)) for c in self._ask(name, path, root)[0]]  # type: ignore[arg-type]
-            mine = list({c.id: c for c in mine if c.started >= since}.values())  # `docker` may be podman by another name
-            again |= {c.id for c in mine if c.state == "restarting" or first.setdefault(c.id, c.started) != c.started}
-            late = time.monotonic() - began - wait
-            shut = [c for c in mine if late >= 0 and c.running and c.id not in again and _nobody_answers(c.listens)]
-            if not any(c.running for c in mine) or late >= UNTIL_ANSWERS:
-                break
-            if late >= 0 and all(time.time() - self._last_word(c) >= QUIET for c in shut):
+            mine, some = self._meant(root, where, since, asks)
+            again |= {
+                c.id for c in mine
+                if c.state == "restarting" or (c.started and first.setdefault(c.id, c.started) != c.started)
+            }  # fmt: skip
+            steady = [c for c in mine if c.running and c.id not in again]
+            young = any(age(c) < wait for c in steady)
+            shut = [] if young else [c for c in steady if _nobody_answers(c.listens)]
+            last = {c.id: self._last_word(c) for c in shut}
+            starting = any(age(c) < wait + UNTIL_ANSWERS and time.time() - last[c.id] < QUIET for c in shut)
+            watched = time.monotonic() - began
+            if not (young or starting) or watched >= wait + UNTIL_ANSWERS:
                 break
             time.sleep(step)
-        if not mine:
-            return Started()
-        fell = [c for c in mine if c.id in again or (not c.running and c.exit_code != 0)]
+        fell = [c for c in mine if c.id in again or (not c.running and (c.exit_code != 0 or not c.started))]
         left = [c for c in mine if c not in fell and c not in shut]
+        if not mine:
+            return Started(none=asks is not None and asks.file and not some)
         return Started(
-            up=tuple(c for c in left if c.running), finished=tuple(c for c in left if not c.running),
+            up=tuple(c for c in left if c.running or c.state == "paused"),
+            finished=tuple(c for c in left if c.state in ("exited", "stopped")),
             fell=tuple((c, self._end_of(folder, c)) for c in fell), silent=tuple((c, self._end_of(folder, c)) for c in shut),
-            watched=late + wait,
+            last=last | {c.id: c.ended for c in fell}, started=tuple(c.id for c in mine if c.started >= since), watched=watched,
         )  # fmt: skip
+
+    def _meant(self, root: str, where: str, since: float, asks: Asks | None) -> tuple[list[Container], bool]:
+        """The project's containers a command is about: those started since, and the services it asks about (the ones it
+        names, all when it names none). And whether any service here has a container, for all the engines say."""
+        found: dict[str, tuple[Container, bool]] = {}  # by id: `docker` may be podman by another name
+        some = False
+        for name in ENGINES:
+            if (path := self._which(name)) is None:
+                continue
+            boxes, engine = self._inspect(name, path)  # type: ignore[arg-type]
+            some = some or engine.state != "ok"
+            for raw in boxes:
+                asked = asks is not None and _is_service(raw, where)
+                some = some or asked
+                if _belongs(raw, root) and (one := _container(name, raw)) is not None:  # type: ignore[arg-type]
+                    found[one.id] = one, asked
+        named = {c.service for c, asked in found.values() if asked} & set(asks.words if asks else ())
+        mine = [c for c, asked in found.values() if c.started >= since or (asked and (not named or c.service in named))]
+        return mine, some
 
     def _last_word(self, container: Container) -> float:
         """When a container last wrote a line (seconds since 1970), or started if it wrote none or this is not known."""

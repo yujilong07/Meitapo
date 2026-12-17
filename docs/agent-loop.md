@@ -171,7 +171,9 @@ The same way in every language, never per framework:
   command runs in the project's folder, not in a copy (`works_outside`; decision 135). After a
   command that started containers its result says which run and which fell, with the end of their output
   (`running.Watcher.after_start`; decision 136); one that fell makes the step a failure, and so does one that runs while
-  nothing in it answers on its ports (decision 139). If the project is too large to
+  nothing in it answers on its ports (decision 139). A command that asks about the containers (`docker compose ps`,
+  `docker ps`) gets the same facts on the services of the project's compose file, which its list leaves out; a check that
+  only lists them does not pass when one does not work, and goes to the model at once (decision 141). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against
   the user's original files as a fallback.
 - A plan of text documents has nothing to run: a start command that names a `.txt`, `.md`,

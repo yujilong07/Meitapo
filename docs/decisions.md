@@ -3229,3 +3229,41 @@ the whole file"), and its report then said that the line was in the file.
 
 Not taken: a higher limit (the model is not told, and goes on the same way for longer); not counting a command that ran and
 failed (a small model tries one wrong command after another, each with a new error).
+
+## 141. A look at the containers says which services do not work (2026-12-17)
+
+`docker compose ps` lists what runs. A service that ended or was never started is not in the list, and one whose program died
+under a reloader is "Up". In three DeskFlow runs in a row (Qwen3.5 9B) it was the app's own last check, and it passed each
+time: twice with the worker dead and nothing answering in the app, once on an empty list. No report said that the app was down.
+
+- **The result of a look names what does not work** (`docker|podman|nerdctl [compose] ps`, `container ls`, `docker-compose ps`):
+  each service that ended with an error, starts again and again, was never started, or answers on none of its ports, how long
+  ago it ended, and the end of its output. When all work nothing is added. `running.asks` reads the words of the command;
+  a script that the line only writes to a file is not read as a command.
+- **An empty list says that no service has a container**, and the command that makes them. Only when compose itself was asked,
+  nothing is under its header, and no engine has a container of these services.
+- **`up` that starts nothing is told the same.** Everything runs already, the command exits 0, and the app in it may be dead.
+  "It started no container" is said too: a build that failed before a `| tail` looks the same.
+- **Only the project's own services count**: of a compose file in the command's folder, above it or below it (below the
+  user's home itself there are many projects, so not there), as the file is now. A container of `compose run` and one left of a
+  service that was renamed are not told about, and neither is one of a plain `docker run`. A command that names services
+  is told about those.
+- **Old words are said to be old.** A container that fell before the last change of a file has not run with it, and its output
+  would read as "the fix did not help". The result names the file and the command that starts that service with the
+  change (`up -d --build --force-recreate worker`), which works whatever was changed.
+- **For the model a look that shows a fault is no failed step**: it gave what it was asked for, and three of them in a row would
+  close the tools. **For the app's check it is a failure**, and the fault goes to the model at once (`services`), with no
+  diagnosis of the app's own: the list shows containers as they were started, so after a fix in a file it would say that
+  the same failure came back.
+- **Another task is not sent to repair the containers.** In a chat that asks for a repair every service that does not work counts,
+  and so does an empty list. Elsewhere only one that fell since the chat began: a service that died last week is said in the
+  check's output and fails nothing.
+
+The output of the project's own containers is given after a command that did not print it. It is read only, on the command's card, and
+the values of secret files are hidden in it, as in decision 136.
+
+Not covered: a service that has no container while others of the file have one, and containers of `docker run`.
+
+Not taken: running `ps -a` in place of `ps` (the command on the card is the one the user allowed, and the list says neither why
+nor that nothing answers); the app starting the services by itself to check a fix (it changes what runs on the user's computer;
+the model does it with a command the user allows).

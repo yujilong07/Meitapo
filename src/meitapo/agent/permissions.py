@@ -98,6 +98,9 @@ _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:@+-]*$")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _GLOB = re.compile(r"[*?\[]")
 _SEPARATORS = re.compile(r"&&|\|\||[;&|\n()`{}]|\$\(")
+# What a line writes rather than runs: a here-document's body, and a quoted text.
+_HERE_TEXT = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)??[ \t]*\2[ \t]*(?=\n|\Z)", re.DOTALL)
+_QUOTED_TEXT = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", re.DOTALL)
 # A `cd` changes the folder of the next part only between these (`cd x & y` runs cd in the
 # background, `cd x | y` in a subshell, `a || cd x; y` may skip it).
 _SEQUENCE = {"", "&&", ";", "\n"}
@@ -506,12 +509,21 @@ def commands_in(command: str) -> list[list[str]] | None:
     return [found for words in lexed for found in _commands_in(words)]
 
 
-def runs(command: str, programs: Collection[str]) -> bool:
-    """The line runs one of these programs. In a line the app cannot read, one of them starts a word."""
+def pieces(command: str) -> list[list[str]]:
+    """As `commands_in`; of a line the app cannot read, the words between its operators, without quotes and `$`. A text
+    of several lines in it (a script it writes to a file) is no command of the line."""
     found = commands_in(command)
-    if found is None:
-        return re.search(rf"(?:^|[\s;&|(])(?:{'|'.join(map(re.escape, programs))})(?=\s)", command) is not None
-    return any(program(words[0]) in programs for words in found)
+    if found is not None:
+        return found
+    command = _HERE_TEXT.sub(lambda text: text[3], command)
+    command = _QUOTED_TEXT.sub(lambda text: "''" if "\n" in text[0] else text[0], command)
+    plain = ([_plain(word) for word in piece.split()] for piece in _SEPARATORS.split(command))
+    return [one for words in plain for one in _commands_in([word for word in words if word])]
+
+
+def runs(command: str, programs: Collection[str]) -> bool:
+    """The line runs one of these programs."""
+    return any(program(words[0]) in programs for words in pieces(command))
 
 
 def _split(command: str) -> list[tuple[list[str], str]] | None:
