@@ -93,3 +93,13 @@ def _placeholder(value: str) -> bool:
         or "example" in low or "placeholder" in low or "sample" in low or "changeme" in plain
         or set(low) <= set("x*.-_#") or low in _NOT_A_VALUE
     )
+
+
+def secret_named(key: str) -> bool:
+    """The name says its value is a secret (`DB_PASSWORD`, `api-key`)."""
+    return re.search(_NAMES, key, re.I) is not None
+
+
+def is_placeholder(value: str) -> bool:
+    """The value stands for one, or points to where it is kept (`change-me`, `${TOKEN}`, a path)."""
+    return _placeholder(value)

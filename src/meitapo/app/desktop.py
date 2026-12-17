@@ -76,7 +76,6 @@ def ensure_interface() -> None:
 
 def run(*, window: bool = True, port: int | None = None, debug: bool = False) -> int:
     ensure_interface()
-    tomodel.configure(tomodel.Gate(data_dir() / "sent.jsonl", known=_known_secrets))  # what goes to the model: hidden, noted
     bus = EventBus()
     runtime = ModelRuntime(bus)
     language = system_language()
@@ -106,6 +105,9 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         name_chats=True,
         reviewer=runtime.review_session,
     )
+    # What goes to the model is hidden and noted: the app's own secrets, and the values in the projects' .env files.
+    project_secrets = tomodel.ProjectSecrets(lambda: [Path(project.path) for project in chats.projects.projects])
+    tomodel.configure(tomodel.Gate(data_dir() / "sent.jsonl", known=lambda: [*_known_secrets(), *project_secrets()]))
     reviews = ReviewService(bus, lambda: runtime.base_url, policy=_policy, changes=changes, language=language)
     explainer = Explainer(
         bus, lambda: runtime.base_url, lambda: (_model_name(runtime), runtime.context()),

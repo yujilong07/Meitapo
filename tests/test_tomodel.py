@@ -365,3 +365,51 @@ def test_the_notes_are_served_by_the_api_newest_first_and_need_the_token(tmp_pat
         some = client.get("/api/sent?only_protected=true&limit=1", headers={TOKEN_HEADER: "secret"}).json()["entries"]
         assert [e["kind"] for e in some] == ["withheld"]
         assert GITHUB not in client.get("/api/sent", headers={TOKEN_HEADER: "secret"}).text
+
+
+# -- the project's own secret files: their values are known secrets ----------------------------------------
+
+
+def test_the_secret_values_in_a_projects_env_files_are_known_wherever_a_program_prints_them(tmp_path: Path):
+    project = tmp_path / "shop"
+    (project / "api").mkdir(parents=True)
+    (project / ".env").write_text(
+        "# the database\nDB_PASSWORD=hunter2-real-pw\nexport API_TOKEN='tok-0123456789abc'\nPORT=8080\nDEBUG=true\n"
+        'SECRET_KEY="a key with spaces in it" # kept\nSHORT_TOKEN=abc\nAPP_NAME=Shop Of Things\nMAIL_PASSWORD=change-me\n'
+    )
+    (project / "api" / ".env.production").write_text("STRIPE_SECRET=live-value-987654321\n")
+    (project / ".env.example").write_text("DB_PASSWORD=sample-value-123456\n")  # a sample is not a secret
+    (project / "node_modules").mkdir()
+    (project / "node_modules" / ".env").write_text("TOKEN=not-the-projects-value\n")
+    known = tomodel.ProjectSecrets(lambda: [project])()
+    assert set(known) == {"hunter2-real-pw", "tok-0123456789abc", "a key with spaces in it", "live-value-987654321"}
+
+
+def test_a_value_from_the_projects_env_is_hidden_in_a_request_even_where_no_pattern_would_find_it(tmp_path: Path):
+    project = tmp_path / "shop"
+    project.mkdir()
+    (project / ".env").write_text("DB_PASSWORD=hunter2-real-pw\n")
+    g = tomodel.Gate(None, known=tomodel.ProjectSecrets(lambda: [project]))
+    sent = g.outgoing(payload({"role": "tool", "content": "FATAL: login failed for hunter2-real-pw on db"}), "step")
+    assert sent["messages"][0]["content"] == "FATAL: login failed for [hidden: secret] on db"
+
+
+def test_a_changed_env_is_read_again_and_a_folder_is_not_searched_at_every_request(tmp_path: Path):
+    import os
+
+    project = tmp_path / "shop"
+    project.mkdir()
+    env = project / ".env"
+    env.write_text("API_TOKEN=first-value-123456\n")
+    asked = []
+
+    def folders():
+        asked.append(1)
+        return [project]
+
+    secrets = tomodel.ProjectSecrets(folders, every=60)
+    assert secrets() == ["first-value-123456"] and secrets() == ["first-value-123456"] and len(asked) == 1
+    env.write_text("API_TOKEN=second-value-12345\n")
+    os.utime(env, (1, 1))  # a different time, as an edit has
+    fresh = tomodel.ProjectSecrets(folders, every=0)
+    assert fresh() == ["second-value-12345"]

@@ -2809,7 +2809,9 @@ to use it. It hides the obvious secrets in the text of every message (`redact.hi
 with a recognisable shape (GitHub, GitLab, Slack, Stripe, OpenAI/Anthropic, Google, AWS, npm, a JWT, an
 `Authorization:` header); a password in an address (`postgres://app:pw@host`); a value set to a name that says it is a
 secret (`DB_PASSWORD=...`, `"token": "..."`, `--password x`); and the values the app itself knows are secrets (the search
-key, the Jira token, the MCP servers' and this process's secret-named environment). The model sees `[hidden: token]`.
+key, the Jira token, the MCP servers' and this process's secret-named environment, and the secret-named values in the
+`.env` files of the user's projects, read by the app: `tomodel.ProjectSecrets`, searched again every five seconds, a file
+read again only when it changed, nothing kept beyond the process). The model sees `[hidden: token]`.
 A placeholder, a value that is a call or a lookup, a type and a path to a file stay (`change-me`, `${TOKEN}`,
 `password = get_password()`, `token: string`). The user's own words are hidden too: one rule, and what the user pastes
 is where a secret most often is; the price is that a value typed on purpose reaches the model as `[hidden: ...]`.
@@ -2833,6 +2835,5 @@ Not taken: hiding the answers of the web and of MCP servers separately (they com
 the gate); hiding what the model sends out (a search query, an MCP call: each is approved by the user, whose card shows
 it); keeping the text of every request (the chat has it, and a second copy would be a second place for a secret).
 
-Left open, and said on the panel: a secret that looks like nothing (a password in a sentence, a key in `config.json`);
-the values of a project's own `.env` are not yet among the known secrets (a program that prints one, on a system with
-no sandbox); a log's masking before the model explains it will come with that feature.
+Left open, and said on the panel: a secret that looks like nothing (a password in a sentence, a key in `config.json`)
+and is in no `.env` of a project; a log's masking before the model explains it will come with that feature.

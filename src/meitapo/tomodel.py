@@ -13,6 +13,7 @@ a request.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import Counter
@@ -20,7 +21,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from meitapo import redact
+from meitapo import redact, secretfiles
 
 LIMIT = 2_000_000  # bytes of one file; then it becomes the older one and a new one starts
 
@@ -124,3 +125,56 @@ def configure(gate: Gate) -> None:
     """The gate the app uses from now on (called once, at start)."""
     global _gate
     _gate = gate
+
+
+_ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(?P<value>.*?)\s*$")
+
+
+def env_values(text: str) -> list[str]:
+    """The values in the text of a `.env` file that are secrets: set to a secret-named variable, long enough to be one,
+    and not a placeholder. `KEY=value`, `export KEY="value"`, a comment after the value."""
+    found = []
+    for line in text.splitlines():
+        match = _ASSIGNMENT.match(line)
+        if match is None or not redact.secret_named(match["key"]):
+            continue
+        value = match["value"]
+        if value[:1] in "\"'":
+            end = value.find(value[0], 1)
+            value = value[1:end] if end > 0 else value[1:]
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+        if len(value) >= redact.MIN_KNOWN and not redact.is_placeholder(value):
+            found.append(value)
+    return found
+
+
+class ProjectSecrets:
+    """The secret values in the `.env` files of the user's projects (decision 120): the app reads them so that it
+    can hide them wherever a program prints one. Looked for again every `every` seconds, and a file is read again
+    only when it changed. Nothing here is kept beyond the process."""
+
+    def __init__(self, folders: Callable[[], Iterable[Path]], every: float = 5.0) -> None:
+        self._folders, self._every = folders, every
+        self._at = float("-inf")
+        self._files: list[Path] = []
+        self._read: dict[Path, tuple[tuple[int, int], list[str]]] = {}
+        self._lock = threading.Lock()
+
+    def __call__(self) -> list[str]:
+        with self._lock:
+            now = time.monotonic()
+            if now - self._at >= self._every:
+                self._at = now
+                self._files = secretfiles.find(Path(folder) for folder in self._folders())
+            values: list[str] = []
+            for file in self._files:
+                try:
+                    stat = file.stat()
+                    stamp = (stat.st_mtime_ns, stat.st_size)
+                    if file not in self._read or self._read[file][0] != stamp:
+                        self._read[file] = (stamp, env_values(file.read_text(encoding="utf-8", errors="replace")))
+                    values += self._read[file][1]
+                except OSError:
+                    continue
+            return list(dict.fromkeys(values))

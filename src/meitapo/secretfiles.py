@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 # Compared in lower case: `.ENV` holds what `.env` does, and some filesystems do not tell them apart.
@@ -67,3 +68,30 @@ def sample_for(path: Path) -> Path | None:
         if candidate != name and not holds_values(found) and found.is_file():
             return found
     return None
+
+
+# Where the search for a project's secret files does not go: dependencies, caches and what git keeps.
+SKIP_DIRS = frozenset(
+    (".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache", "target")
+)
+MAX_DEPTH = 8
+MAX_LOOKED_AT = 200_000  # entries, in all: a search of a huge tree stops here
+
+
+def find(places: Iterable[Path]) -> list[Path]:
+    """The files of secret values (`holds_values`) in the folders `places`, below them to a depth of 8, not in
+    dependencies or what git keeps. A file that is a broken link is not one."""
+    found: dict[Path, None] = {}
+    looked = 0
+    for place in places:
+        for folder, dirs, names in os.walk(place):
+            depth = len(Path(folder).relative_to(place).parts)
+            dirs[:] = [] if depth >= MAX_DEPTH else sorted(d for d in dirs if d not in SKIP_DIRS)
+            looked += len(names)
+            for name in names:
+                path = Path(folder) / name
+                if holds_values(name) and path not in found and path.is_file():
+                    found[path] = None
+            if looked > MAX_LOOKED_AT:
+                return list(found)
+    return list(found)

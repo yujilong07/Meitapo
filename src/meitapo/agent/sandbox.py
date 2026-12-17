@@ -50,10 +50,6 @@ CACHES = (".cache",)  # relative to the home folder: written by tools, never sec
 # the aliases run commands). `git config` and `git remote add` fail in a sandbox for it; git's own writes
 # (commits, branches, the index) are not affected.
 GIT_RUNS = ((".git", "hooks"), (".git", "config"))
-# Where the search for the project's secret files does not go: dependencies, caches and what git keeps.
-MASK_SKIP = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache", "target"}
-MASK_DEPTH = 8
-MASK_LOOKED_AT = 200_000  # entries, in all: a search of a huge tree stops here
 # Sockets of the session that hand out credentials, under $XDG_RUNTIME_DIR (the agent's keys, the keyring).
 RUNTIME_SECRETS = ("gnupg", "keyring", "gcr", "ssh-agent.socket")
 # An environment variable that looks like a secret is not passed to a command.
@@ -172,20 +168,7 @@ def protected(places: tuple[Path, ...]) -> tuple[Path, ...]:
 def masked(places: tuple[Path, ...]) -> dict[Path, Path]:
     """The secret files (`.env`, a key) in the folders a command may write, each with what a command sees in its
     place: the sample beside it, else /dev/null (empty). A file a command makes later is masked at the next one."""
-    found: dict[Path, Path] = {}
-    looked = 0
-    for place in places:
-        for folder, dirs, names in os.walk(place):
-            depth = len(Path(folder).relative_to(place).parts)
-            dirs[:] = [] if depth >= MASK_DEPTH else sorted(d for d in dirs if d not in MASK_SKIP)
-            looked += len(names)
-            for name in names:
-                path = Path(folder) / name
-                if secretfiles.holds_values(name) and path not in found and path.is_file():  # a broken link is not
-                    found[path] = secretfiles.sample_for(path) or Path(os.devnull)
-            if looked > MASK_LOOKED_AT:
-                return found
-    return found
+    return {path: secretfiles.sample_for(path) or Path(os.devnull) for path in secretfiles.find(places)}
 
 
 @dataclass(frozen=True)
