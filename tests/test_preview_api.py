@@ -797,11 +797,12 @@ def test_no_to_a_fixs_question_changes_nothing(api):
     ctx, project, shop, _ = api
     ask = call("ask_user", {"question": "Виправити через Request?", "options": ["Так", "Ні"]})
     wanted = json.dumps({"cause": "x", "action": "edit_file", "path": "serve.py", "old": "http.server", "new": "HTTP.server"})
+    gave_up = json.dumps({"cause": "x", "action": "give_up"})  # its judgement; an answer with no cause is asked again
     with client_of(ctx) as client:
         view = run_broken(client, project, shop)
         script = (shop / "serve.py").read_text()
         looked = call("read_file", {"path": "~/shop/serve.py"})
-        scripted_model(ctx, [sse(looked), sse(ask)] + [words("Гаразд, не змінюю.")] * 4, ["{}", wanted, wanted, "{}"])
+        scripted_model(ctx, [sse(looked), sse(ask)] + [words("Гаразд, не змінюю.")] * 4, [gave_up, wanted, wanted, "{}"])
         made = client.post(f"/api/previews/{view['id']}/fix", headers=HEADERS, json={"text": "Виправ: / дає 422"}).json()
         done(ctx, made["id"])
         assert ctx.chats.tasks.of_chat(made["id"])[-1].outcome == "asked"

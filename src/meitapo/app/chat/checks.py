@@ -322,7 +322,16 @@ async def _check_and_debug(
         if content is None and not (remedy.action == "run_command" and remedy.command):
             note.detail |= {"outcome": "no_fix"}
             self._publish_message(chat, note)
-            return CheckResult(answer, "no_fix", command, output, server=server, settings=hint)  # gave up, or it cannot be applied
+            # A give_up with its cause is the model's judgement. An answer that says nothing, or a fix that cannot
+            # be applied, is not: the first gets another round (as a refused fix does), the second ends it.
+            if why := _unusable(remedy):
+                refused += 1
+                if refused <= 1 and round_ < guided.FIX_ROUNDS - 1:
+                    tried.append(f"{attempt}: {why}")
+                    seen.discard(signature)
+                    answer = self._next_answer(chat)
+                    continue
+            return CheckResult(answer, "no_fix", command, output, server=server, settings=hint)
         path = _inside(folder, remedy.path)
         if content is not None:
             try:
@@ -478,6 +487,16 @@ def _shrunk(current: str | None, content: str) -> tuple[int, int] | None:
         return None
     before, after = (sum(1 for line in text.splitlines() if line.strip()) for text in (current, content))
     return (before, after) if before >= SHRINK_FROM and after * 2 < before else None
+
+
+def _unusable(remedy: guided.Remedy) -> str:
+    """Why an answer of the diagnosis gives nothing to apply when the model made no judgement ("" for
+        a give_up with its cause)."""
+    if remedy.action == "give_up":
+        return "" if remedy.cause.strip() else "it gave no cause and no action"
+    if remedy.action == "edit_file" and remedy.old.strip():
+        return f"the lines in `old` are not in {remedy.path} exactly once; copy them as the file has them"
+    return "it could not be applied"
 
 
 def _remedy_content(policy: Policy, folder: str, remedy: guided.Remedy) -> str | None:

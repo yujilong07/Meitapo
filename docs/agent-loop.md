@@ -117,6 +117,9 @@ questions are answered in words, as the model would answer them on its own.
   model changes the code and answers, and the app starts it again (decision 106).
 - **A fix is refused** when it changes nothing, changes the check that failed, or puts the
   files back as they were when the check failed (`reverts`).
+- **An answer with nothing to apply** (a `give_up` with no cause, an `edit_file` whose `old` lines the file does not
+  have) is asked again once, with that fact among what was tried (`_unusable`); the second ends the check. A `give_up`
+  with its cause is the model's judgement and ends it at once (decision 131).
 - **The check that failed is never changed to pass.** The lines a failure points at
   that check a result (`assert…`, `expect(…)`; `guided.failed_checks`) are kept: a fix
   that changes one is refused, in the app's repair (the first refused or no-op fix gets
@@ -173,7 +176,8 @@ The same way in every language, never per framework:
   commands only changed the environment is checked again, though no code file changed.
   `git add` that would commit a secret's file or caches no `.gitignore` names is not run (`agent/staging.py`); the model is told which.
   A command that failed on `read-only file system` in the sandbox is told where it may write. A command that printed where
-  its server listens and went quiet is stopped at once (`run_command(settle=...)`), not after the 120 s timeout.
+  its server listens and went quiet is stopped at once (`run_command(settle=...)`), not after the 120 s timeout; its
+  result shows the same command with a request to the server in it (`_REQUEST_EXAMPLE`).
 - The diagnosis sees the files the failure names first (the last named leading), then the
   command's, then the task's; its room follows the model's context, and a file that does
   not fit is cut between lines and said to be cut.

@@ -116,6 +116,13 @@ _ANNOUNCES = re.compile(
 )
 
 
+def announced_port(text: str) -> int | None:
+    """The port a server said it listens on ("Uvicorn running on http://0.0.0.0:8000"), or None."""
+    match = _ANNOUNCES.search(text)
+    port = re.search(r":(\d{2,5})\b", match.group(0)) if match else None
+    return int(port.group(1)) if port else None
+
+
 def announces_server(text: str) -> bool:
     """The output says a server started and where it listens ("Uvicorn running on http://127.0.0.1:8000"), not that it
     merely names an address (a request in a test's log, a link in a message)."""

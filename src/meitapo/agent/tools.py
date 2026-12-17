@@ -250,7 +250,7 @@ BREAKS_NOTE = (
 
 # A port left to be filled in, outside quotes: a server's `--port {port}`, not a search for the text itself
 # (`grep '{port}'`) and not the shell's `${port}`.
-_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""")
 _PORT_TO_FILL = re.compile(r"(?<!\$)\{port\}")
 
 
@@ -520,7 +520,7 @@ class Toolbox:
     def _run_command(self, command: str, cwd: str = "~") -> ToolResult:
         if not command.strip():
             raise ValueError("empty command")
-        if _PORT_TO_FILL.search(_QUOTED.sub("", command)):
+        if _PORT_TO_FILL.search(QUOTED.sub("", command)):
             raise ValueError(
                 "{port} is a placeholder Meitapo fills in when it starts a server to check it; run_command does not "
                 "fill it, and cannot leave a server running. Change the code, then reply in words: Meitapo starts the "

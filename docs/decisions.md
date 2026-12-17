@@ -3004,3 +3004,23 @@ each states a fact and the next step; none says "try again".
 Not taken: a list of known frameworks' traps (it never covers the next one); a refusal of `git add -A` as such (it is the
 usual way to commit, and with a `.gitignore` it is right); asking the user about each file (the model can fix it by itself
 with one more file); reading the real `.env` for its values (decision 119).
+
+## 131. A diagnosis that gave nothing is asked again; a stopped server's note shows the request (2026-12-17)
+
+Two things in a real run of the DeskFlow templates (Qwen3.5 9B, a page that answered 500) cost the whole task.
+
+- **The check ended on an answer that was none.** The diagnosis answered `{"cause": "", "action": "give_up"}`: no reason,
+  for a failure in the project's own template. It was one of six such answers in the saved runs (4 more were an
+  `edit_file` whose `old` lines the file does not have), and each ended the check at once and handed the page to the model's
+  own loop, which then invented Flask calls for seventeen steps. A `give_up` with no cause says nothing about whether the
+  failure can be fixed from here, so it is asked again once, as a refused fix is, with the fact among the attempts. The
+  same for an edit that cannot be applied. A `give_up` with its cause is the model's judgement and ends the check as before.
+  The cost of a wrong guess is one more diagnosis call.
+- **The note about a stopped server did not show how.** It said a request to the server must be made by the same command;
+  the model never wrote one. The note now shows the command with the request after it (`... & sleep 5; curl -s -i
+  http://127.0.0.1:PORT/; kill $!`), with the port the server printed. Only for one plain command: a command with a pipe or
+  a list of its own gets no example.
+
+Not taken: a tool that runs the app's check for the model. It would end the model's guessing at how to see its change, but it
+reverses decision 106 ("there is no tool for the check") and puts one more tool in every request. It is a question for the
+owner, not a part of this change.

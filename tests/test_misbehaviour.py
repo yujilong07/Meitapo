@@ -59,7 +59,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     runs the check's command itself, {port} and   refused at once: a placeholder, and no server can be
     all, or starts a server with run_command      left running; a server's failed check is handed
     (Qwen3.5 9B, a preview's fix)                 over without asking for it to be run
-    starts a server, takes it for still running   the result says it was stopped with its command
+    starts a server, takes it for still running   the result says it was stopped with its command,
+    (Qwen3.5 9B: 17 steps, no request to it)      and shows the same command with a request (curl)
     undoes its own fix, back to what failed       refused once, told why; the next fix is another
     (a file named "~/…" too)
     puts a file back after a command changed what  not refused: as the surroundings are now, the old
@@ -116,6 +117,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     command of its own                             ran the old line and failed the same way
     "fixes" a file by writing a short one over it   refused once, told what is thrown away; a fix
     (Qwen3.5 9B, DeskFlow: requirements, 36 -> 9)   that keeps the file's lines is applied
+    answers the diagnosis with no cause and give_up  asked again, told so; a second one ends the check
+    or with `old` lines the file does not have      (a give_up with its cause is its judgement)
+    (Qwen3.5 9B, DeskFlow: 6 of 81 answers)
     installs packages with pip and calls the        the result says the requirements file lacks
     project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
     cannot edit the line a masked secret is on      told the edit that works: the text before the
@@ -480,6 +484,64 @@ def test_a_fix_that_throws_away_most_of_a_file_is_refused(home: Path, tmp_path: 
     assert [d.detail.get("outcome", "") for d in diagnoses] == ["shrinks", ""]
     text = (home / "tool" / "main.py").read_text()
     assert "def f7()" in text and "print(total)" in text and "boom" not in text  # the file kept, one line fixed
+
+
+def _diagnosis(program: str) -> tuple[dict, dict]:
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    return plan, {"path": "main.py", "old": "", "new": "", "content": "", "command": ""}
+
+
+def test_a_diagnosis_that_says_nothing_is_asked_again(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the diagnosis answered {"cause": "", "action": "give_up"}, with no
+    reason, six times in the saved runs, twice for a failure in the project's own template. Each ended the
+    check at once and left the rest to the model's own loop. An answer with no cause and no action is not
+    a judgement that nothing can be done from here: the round is asked again, with that fact among what
+    was tried; a second one ends it (a give_up with a cause is the model's judgement and ends it)."""
+    program = "import sys\nsys.exit('boom')\n"
+    plan, rest = _diagnosis(program)
+    nothing = json.dumps({"cause": "", "action": "give_up", **rest})
+    edit = json.dumps({**rest, "cause": "It exits with boom.", "action": "edit_file", "old": "sys.exit('boom')", "new": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), program, nothing, edit],
+    )  # fmt: skip
+    diagnoses = [m for m in chat.messages if m.kind == "diagnosis"]
+    assert [d.detail.get("outcome", "") for d in diagnoses] == ["no_fix", ""]
+    assert kinds(chat, "handoff") == []
+    assert "print('ok')" in (home / "tool" / "main.py").read_text()
+    asked = [r["messages"][-1]["content"] for r in model.requests if "Already tried in this check" in r["messages"][-1]["content"]]
+    assert asked and "give_up" in asked[0]
+
+
+def test_a_diagnosis_that_says_nothing_twice_ends_the_check(home: Path, tmp_path: Path):
+    program = "import sys\nsys.exit('boom')\n"
+    plan, rest = _diagnosis(program)
+    nothing = json.dumps({"cause": "", "action": "give_up", **rest})
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Не вийшло.")], guided=[json.dumps(plan), program, nothing, nothing],
+    )  # fmt: skip
+    assert len([m for m in chat.messages if m.kind == "diagnosis"]) == 2
+    assert kinds(chat, "handoff") == ["no_fix"]
+
+
+def test_a_fix_with_lines_the_file_does_not_have_is_asked_again(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): an edit_file whose `old` lines are not in the file (four times in the
+    saved runs) ended the check as "cannot be applied", and the model's own loop took over. The first one gets
+    another round, told which file's lines were not found."""
+    program = "import sys\nsys.exit('boom')\n"
+    plan, rest = _diagnosis(program)
+    wrong = json.dumps({**rest, "cause": "It exits with boom.", "action": "edit_file", "old": "sys.exit('bang')", "new": "print('ok')"})
+    right = json.dumps({**rest, "cause": "It exits with boom.", "action": "edit_file", "old": "sys.exit('boom')", "new": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), program, wrong, right],
+    )  # fmt: skip
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == ["no_fix", ""]
+    assert kinds(chat, "handoff") == [] and "print('ok')" in (home / "tool" / "main.py").read_text()
+    asked = [r["messages"][-1]["content"] for r in model.requests if "Already tried in this check" in r["messages"][-1]["content"]]
+    assert asked and "edit_file main.py" in asked[0] and "sys.exit('bang')" not in asked[0].split("Already tried")[0]
 
 
 def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path, tmp_path: Path):
@@ -2278,6 +2340,19 @@ def test_takes_a_server_it_started_for_still_running(home: Path, tmp_path: Path,
     # Qwen3.5 9B (DeskFlow) started the server in one command and asked it in the next, nine times: a request to it
     # has to be made by the command that starts it.
     assert "same command" in result.output
+    # Qwen3.5 9B (DeskFlow), seventeen steps after the app handed a failing page to it: it never wrote that command.
+    # The note shows one for this server, with its address, so the request is a copy away.
+    assert "& sleep" in result.output and "curl" in result.output and "http://127.0.0.1:8000/" in result.output and "kill $!" in result.output
+
+
+def test_a_stopped_command_with_its_own_pipes_gets_no_example(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    real = chat_execution.run_command
+    monkeypatch.setattr(chat_execution, "run_command", lambda command, **kwargs: real(command, **{**kwargs, "timeout": 2}))
+    serve = "print('Uvicorn running on http://127.0.0.1:8000', flush=True); import time; time.sleep(30)"
+    started = call("run_command", {"command": f"{shlex.quote(sys.executable)} -c {shlex.quote(serve)} | cat", "cwd": "~/project"})
+    chat, _ = run_task(home, tmp_path, "запусти сервер і скажи, чи відповідає", [sse(started), words("Зупинився.")])
+    result = next(c for m in chat.messages for c in m.tool_calls if c.name == "run_command")
+    assert "same command" in result.output and "kill $!" not in result.output
 
 
 def test_undoes_its_own_fix_back_to_what_failed(home: Path, tmp_path: Path):
