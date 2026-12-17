@@ -3109,3 +3109,36 @@ command do not show it.
 
 Not taken: a longer limit for every program (each watcher and each prompt would cost two minutes); hiding the engine's socket from
 the trial (the check would fail with "cannot connect to the daemon", and the model would go and repair that).
+
+## 136. What a command's containers came to is part of its result (2026-12-17)
+
+`docker compose up -d --build` said "Started" for the four containers of DeskFlow and exited 0. Two were dead a second
+later: the worker's command was wrong and the app failed on an import. Qwen3.5 9B looked with `docker compose ps`, which
+leaves out the containers that ended, asked it three times and was stopped. Nothing in what it was shown said that
+two had fallen, or why.
+
+- **The app looks, for a few seconds, after a command of an engine ended with 0** (`running.Watcher.after_start`, 8 s): the
+  project's containers that started since the command began. The result then says which run, which ended with 0 (a job), and
+  which fell, with the end of their output. A container its restart policy starts again and again has fallen. When one
+  fell, the step is a failure, for the model's own command and for a repair's check alike.
+- **A command that started none costs one look** (under 0.1 s): `docker compose ps` and `logs` are not waited for.
+- **The last line names each that fell with the last thing it said.** A repair tells the same failure from the next one by that
+  line, so mending one container of two counts as progress.
+- **The diagnosis of such a failure is shown the files that describe containers first** (the compose file, the
+  Dockerfile). It was shown program files only, and the line to change was in none of them.
+
+- **What the computer does to the containers is told as a fact.** With all of this in front of it the model still spent eight
+  steps on the Dockerfile: the containers said "permission denied: /app" and "no module named 'app'". On Fedora SELinux
+  keeps a container, root too, from reading a folder of the user's home that is mounted in it, and no file of the
+  project shows that. The app reads it (the container is confined, the folder has a label of the home, SELinux enforces:
+  `Container.kept_out`) and names the mount and the form that is readable (`.:/app:z`), which other systems ignore.
+  Where any of the three is not known, nothing is claimed.
+
+Reading the output of the project's own containers after a command the user allowed is the same as reading what the command
+printed: no separate question is asked. It is on the command's card, and the values of secret files are hidden in it
+as in any result.
+
+Not covered: a container that falls after more than 8 s, and one started by a script or a make target (as in decision 135).
+
+Not taken: telling the model to run `ps -a` and `logs` (an instruction it may follow, where a fact is at hand); waiting for health
+checks (half a minute and more each, and many images have none).

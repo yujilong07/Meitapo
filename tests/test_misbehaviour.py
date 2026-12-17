@@ -124,6 +124,11 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     there (`docker compose ps`; Qwen3.5 9B)         takes the report with its tools
     names a container command as the check         run in the project's folder: tried in a copy, it
     (Qwen3.5 9B, DeskFlow)                         replaced the containers that ran
+    takes "Started" for running: looks at `ps`,    the result of the command says which containers
+    which leaves the dead containers out, and      fell and the end of their output; the step failed
+    goes round (Qwen3.5 9B, DeskFlow)
+    repairs the code for what the computer does    told that SELinux keeps the containers from
+    (Qwen3.5 9B on Fedora: "permission denied")    reading the mounted folder, and which mount can be
     names a check that takes longer than the       waited for while it is at work; cut off, the model is
     trial's time (a build, a test suite)           told it did not end, not that it passed
     edits a page's template in a repair, then is      the failing check is run again after any file the
@@ -245,6 +250,7 @@ import httpx
 import pytest
 from scripted import call, cut, run_task, sse, words
 
+from meitapo import running
 from meitapo.agent import guided, trial
 from meitapo.app import chat as chat_module
 from meitapo.app.chat import execution as chat_execution
@@ -728,6 +734,85 @@ def test_checks_containers_where_they_are(home: Path, tmp_path: Path):
     assert [(c.name, c.status) for c in ran] == [("run_command", "error"), ("run_command", "done")]
     assert all(str(tool) in c.output for c in ran)  # in the folder itself, not in a copy
     assert chat.messages[-1].content == "Тепер запускаються."
+
+
+class _Containers:
+    """What `running.Watcher.after_start` would see once a command of the engine has ended."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.asked: list[Path] = []
+
+    def after_start(self, folder: Path, since: float, **_: object) -> running.Started:
+        self.asked.append(folder)
+        worker = running.Container(
+            engine="podman", id="a" * 64, name="tool-worker-1", image="tool", service="worker", state="exited", running=False,
+            health="", listens=(), started=since + 1, exit_code=2,
+        )  # fmt: skip
+        db = worker.model_copy(update={"service": "db", "state": "running", "running": True, "exit_code": 0})
+        if "arq run" in (self.folder / "compose.yml").read_text():
+            return running.Started(up=(db,), fell=((worker, "Usage: arq WORKER\nError: unexpected argument\n"),))
+        return running.Started(up=(db, worker.model_copy(update={"state": "running", "running": True, "exit_code": 0})))
+
+
+def _engine(home: Path) -> tuple[Path, str]:
+    """A project with a compose file and an engine that starts whatever it says; its folder and the command."""
+    tool = home / "tool"
+    (tool / "bin").mkdir(parents=True)
+    (tool / "compose.yml").write_text("services:\n  worker:\n    command: arq run worker\n")
+    (tool / "bin" / "podman").write_text("#!/bin/sh\necho Container worker Started\n")
+    (tool / "bin" / "podman").chmod(0o755)
+    return tool, f"PATH={shlex.quote(str(tool / 'bin'))}:$PATH; podman compose up -d"
+
+
+def test_starts_containers_that_fall_at_once(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): `docker compose up -d` said "Started" for four containers and exited 0; two were
+    dead a second later. The model looked at `docker compose ps`, which leaves the dead ones out, and went round."""
+    tool, command = _engine(home)
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    fix = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "arq run worker", "new_text": "arq worker"})
+    chat, _ = run_task(
+        home, tmp_path, "запусти контейнери в ~/tool", [sse(up), sse(fix), sse(up), words("Працюють.")],
+        trusted=(("tool", "auto"),), containers=_Containers(tool),
+    )  # fmt: skip
+    first, again = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert first.status == "error" and "worker" in first.output and "Error: unexpected argument" in first.output
+    assert again.status == "done" and "unexpected argument" not in again.output
+
+
+def test_is_told_when_the_system_keeps_a_container_from_the_project(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow, Fedora): SELinux kept the containers from reading the mounted project. They said
+    "permission denied" and "no module named 'app'", and the model rewrote the Dockerfile eight times."""
+    tool, command = _engine(home)
+
+    class Kept(_Containers):
+        def after_start(self, folder: Path, since: float, **more: object) -> running.Started:
+            came = super().after_start(folder, since, **more)
+            return came.model_copy(update={"fell": tuple((c.model_copy(update={"kept_out": ("/app",)}), log) for c, log in came.fell)})
+
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    chat, _ = run_task(
+        home, tmp_path, "запусти контейнери в ~/tool", [sse(up), words("Теку не видно.")], trusted=(("tool", "auto"),),
+        containers=Kept(tool),
+    )  # fmt: skip
+    (ran,) = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert "SELinux" in ran.output and "/app in worker" in ran.output and ":/app:z" in ran.output
+    assert ran.output.rstrip().splitlines()[-1].startswith("Not running: worker")  # what a repair compares stays last
+
+
+def test_repairs_containers_that_fall_at_once(home: Path, tmp_path: Path):
+    """The check of a repair sees it too, and the diagnosis is shown the file the containers are described in."""
+    tool, command = _engine(home)
+    edit = json.dumps({"cause": "arq has no run", "action": "edit_file", "path": "compose.yml", "old": "arq run worker",
+                       "new": "arq worker", "content": "", "command": ""})  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "У ~/tool контейнери не запускаються. Виправ.", steps=[words("Тепер працюють.")],
+        guided=[json.dumps({"command": command}), edit], trusted=(("tool", "auto"),), containers=_Containers(tool),
+    )  # fmt: skip
+    ran = [c.status for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert ran == ["error", "done"]
+    assert [m.detail["files"] for m in chat.messages if m.kind == "diagnosis"] == ["compose.yml"]
+    assert chat.messages[-1].content == "Тепер працюють."
 
 
 def test_a_check_that_did_not_end_is_not_a_pass(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

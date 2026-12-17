@@ -11,8 +11,8 @@ from contextlib import AbstractContextManager, suppress
 from pathlib import Path, PurePath
 from typing import Any
 
-from meitapo import secretfiles
-from meitapo.agent import facts, guided, toolchains
+from meitapo import running, secretfiles
+from meitapo.agent import facts, guided, permissions, toolchains
 from meitapo.agent.loops import newest_sentences
 from meitapo.agent.tools import LANGUAGES
 from meitapo.app.chat.calls import _CODE, _TOOL_WORD
@@ -100,15 +100,19 @@ def _listing(root: Path) -> list[str]:
         return []
 
 
+_RECIPES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", "Dockerfile", "Containerfile")
+
+
 def _diagnosis_files(root: Path, written: dict[str, str], output: str, command: str) -> dict[str, str]:
     """What the model sees when diagnosing, as it is on disk now, the most telling first (only the first may
     fit): the files the failure names, the last named first; the ones the command names (`app.main:app` is
     app/main.py); those this task wrote; then the other code files (a failing test names only itself, while
-    the bug is in the code it tests)."""
+    the bug is in the code it tests). For a command that starts containers, the files that describe them come first."""
     code = [path.relative_to(root).as_posix() for path in facts.code_files(root)]
     named = {relative: _named_at(output, relative, root) for relative in code}
     entries = [r for r in code if _named_at(command, r, root) >= 0 or (r.endswith(".py") and _module_in(command, r))]
-    paths = sorted((r for r in code if named[r] >= 0), key=lambda r: -named[r]) + entries + list(written) + code
+    recipes = [name for name in _RECIPES if (root / name).is_file()] if permissions.runs(command, running.PROGRAMS) else []
+    paths = recipes + sorted((r for r in code if named[r] >= 0), key=lambda r: -named[r]) + entries + list(written) + code
     files = {}
     for relative in list(dict.fromkeys(paths))[:8]:
         text = _read_text(root / relative) if not relative.startswith(("/", "~")) else None

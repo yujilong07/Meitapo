@@ -36,6 +36,7 @@ from meitapo.app.reviewer import Helper
 from meitapo.app.tasks import Step, Task, TaskStore
 from meitapo.files import write_whole
 from meitapo.paths import data_dir
+from meitapo.running import Watcher
 
 
 log = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ class ChatService:
         name_chats: bool = False,
         reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None,
         sandbox_probe: Callable[[], sandbox.Probe] | None = None,
+        containers: Watcher | None = None,
     ) -> None:
         self.bus = bus
         self._base_url = base_url  # the model server, or None while it is not ready
@@ -77,6 +79,7 @@ class ChatService:
         # when it is needed (tests replace it).
         self._probe_sandbox = sandbox_probe or (lambda: sandbox.probe())
         self._sandbox_found: sandbox.Probe | None = None  # probed once, at the first command
+        self._containers = containers  # looks at what a command's containers came to; None: not looked at
         self.root = root or data_dir() / "chats"
         self._client_factory = client_factory or (lambda: httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None)))
         self._policy = policy  # None: no tools at all

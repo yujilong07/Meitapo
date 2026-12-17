@@ -24,6 +24,7 @@ from meitapo.agent.workspace import Policy, Workspace
 from meitapo.app.chat import Chat, ChatService, Decision, Message
 from meitapo.app.events import EventBus
 from meitapo.app.reviewer import Helper
+from meitapo.running import Watcher
 
 
 def sse(*deltas: dict) -> bytes:
@@ -102,7 +103,7 @@ def run_task(
     mcp_hub: McpHub | None = None, kept_tools: list[tuple[str, str]] | None = None,
     reviewer: Callable[[], AbstractContextManager[Helper | None]] | None = None, contracts: Iterable[str] = (),
     hooks: Iterable[Hook] = (), usages: Iterable[str] = (),
-    sandbox_probe: Callable[[], sandbox.Probe] | None = None,
+    sandbox_probe: Callable[[], sandbox.Probe] | None = None, containers: Watcher | None = None,
 ) -> tuple[Chat, Model]:  # fmt: skip
     """`earlier`: messages already in the chat; `about`: what the app says about the model;
     `chat`: makes the chat to send in (a project's), else a new chat of its own;
@@ -113,7 +114,8 @@ def run_task(
     `reviewer`: a stronger model's review session (app/reviewer.py); `contracts`: the
     task contracts the model gives (JSON), in order; `hooks`: the user's (agent/hooks.py);
     `usages`: the usage scripts the model writes for a library it built, in order; `sandbox_probe`:
-    whether commands run in a sandbox (agent/sandbox.py; the tests' default is none)."""
+    whether commands run in a sandbox (agent/sandbox.py; the tests' default is none); `containers`:
+    looks at the project's containers (running.py; the tests' default looks at none)."""
     model = Model(steps, guided, contracts, usages)
     rules = rules if rules is not None else []
     policy = Policy(
@@ -130,7 +132,7 @@ def run_task(
         about=lambda: about, user_instructions=lambda: instructions, context=lambda: context,
         supervise=supervise, command_rules=lambda: rules, keep_rules=rules.extend, mcp_hub=mcp_hub,
         keep_mcp_tool=lambda server, tool: (kept_tools if kept_tools is not None else []).append((server, tool)),
-        reviewer=reviewer, hooks=lambda: tuple(hooks), sandbox_probe=sandbox_probe,
+        reviewer=reviewer, hooks=lambda: tuple(hooks), sandbox_probe=sandbox_probe, containers=containers,
     )  # fmt: skip
 
     async def scenario() -> Chat:

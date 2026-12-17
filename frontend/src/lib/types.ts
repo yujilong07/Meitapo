@@ -770,6 +770,8 @@ export interface RunContainer {
   health: "" | "healthy" | "unhealthy" | "starting";
   listens: RunListen[];
   started: number; // 0: it never ran
+  exit_code: number; // of one that does not run
+  kept_out: string[]; // where folders are mounted that SELinux keeps it from reading
 }
 
 export interface RunEngine {

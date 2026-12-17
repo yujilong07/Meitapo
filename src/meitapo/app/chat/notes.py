@@ -186,6 +186,15 @@ READ_ONLY = (
 )
 
 
+# A fact about the computer that no file of the project shows (Fedora, RHEL): without it "permission denied" and "no
+# module named" read as faults of the code.
+KEPT_OUT = (
+    "\nSELinux on this computer keeps the containers from reading folders mounted in them: {where}. What they say about a "
+    "file or a module they cannot open there comes from that. A mount that ends in `:z` is readable: in the compose file, "
+    "`.:{example}:z` in place of `.:{example}`."
+)
+
+
 REPEATED_WRITE = (
     "Not written again: this exact change was already applied above, so {path} holds it now and writing "
     "it again would change nothing. Writing is not blocked: a change with other content is applied as "

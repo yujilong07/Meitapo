@@ -47,7 +47,7 @@ import fnmatch
 import glob
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -504,6 +504,14 @@ def commands_in(command: str) -> list[list[str]] | None:
     if lexed is None:
         return None
     return [found for words in lexed for found in _commands_in(words)]
+
+
+def runs(command: str, programs: Collection[str]) -> bool:
+    """The line runs one of these programs. In a line the app cannot read, one of them starts a word."""
+    found = commands_in(command)
+    if found is None:
+        return re.search(rf"(?:^|[\s;&|(])(?:{'|'.join(map(re.escape, programs))})(?=\s)", command) is not None
+    return any(program(words[0]) in programs for words in found)
 
 
 def _split(command: str) -> list[tuple[list[str], str]] | None:

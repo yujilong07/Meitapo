@@ -86,7 +86,6 @@ _OUTSIDE = (
     "docker", "docker-compose", "podman", "podman-compose", "nerdctl", "kubectl", "helm", "minikube", "vagrant",
     "systemctl", "terraform", "tofu",
 )  # fmt: skip
-_SAYS_OUTSIDE = re.compile(rf"(?:^|[\s;&|(])(?:{'|'.join(_OUTSIDE)})(?=\s)")  # in a line the rules cannot read
 _NOT_ROUTES = re.compile(r"^/(usr|home|tmp|etc|dev|bin|var|opt|proc|sys|static|assets)\b|//|\.\w{2,4}$")
 _PARAMETER = re.compile(r"<(?:\w+(?:\([^)]*\))?:)?\w+>|\{\w+(?::\w+)?\}|:\w+")
 
@@ -132,10 +131,7 @@ class TrialResult:
 def works_outside(command: str) -> bool:
     """The command's work is done by a service outside the project's folder, so a copy of the folder holds none of
     it: `docker compose up` in a copy replaced the project's running containers with ones mounted on the copy."""
-    found = permissions.commands_in(command)
-    if found is None:
-        return _SAYS_OUTSIDE.search(command) is not None
-    return any(permissions.program(words[0]) in _OUTSIDE for words in found)
+    return permissions.runs(command, _OUTSIDE)
 
 
 def _wait(

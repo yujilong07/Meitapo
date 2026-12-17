@@ -136,3 +136,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 133. A repair is checked again after any file it changed (2026-12-17)
 - 134. A check that passes before anything was changed does not end a repair (2026-12-17)
 - 135. A check says what it saw: commands of a container engine run in place, and a program at work is waited for (2026-12-17)
+- 136. What a command's containers came to is part of its result (2026-12-17)
