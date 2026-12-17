@@ -131,6 +131,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     takes "Started" for running: looks at `ps`,    the result of the command says which containers
     which leaves the dead containers out, and      fell and the end of their output; the step failed
     goes round (Qwen3.5 9B, DeskFlow)
+    takes a container that runs for one that         told that nothing answers on its port, with the end
+    works (Qwen3.5 9B, DeskFlow: the app died on    of its output; the step failed when it wrote any
+    an import, its reloader ran on)
     repairs the code for what the computer does    told that SELinux keeps the containers from
     (Qwen3.5 9B on Fedora: "permission denied")    reading the mounted folder, and which mount can be
     names a check that takes longer than the       waited for while it is at work; cut off, the model is
@@ -836,6 +839,31 @@ def test_is_told_when_the_system_keeps_a_container_from_the_project(home: Path, 
     (ran,) = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
     assert "SELinux" in ran.output and "/app in worker" in ran.output and ":/app:z" in ran.output
     assert ran.output.rstrip().splitlines()[-1].startswith("Not running: worker")  # what a repair compares stays last
+
+
+@pytest.mark.parametrize(("log", "status"), [("ImportError: email-validator is not installed\n", "error"), ("", "done")])
+def test_takes_a_container_that_runs_for_one_that_works(home: Path, tmp_path: Path, log: str, status: str):
+    """Seen with Qwen3.5 9B (DeskFlow): told "Running: app, postgres, redis" it worked on the fourth container for four
+    minutes. The app had died on an import; what ran was the part of its server that waits for a change of the code. One
+    that says nothing may wait for its user (a container to work in): that is told, and is no failure."""
+    tool, command = _engine(home)
+
+    class Silent(_Containers):
+        def after_start(self, folder: Path, since: float, **more: object) -> running.Started:
+            (db, worker) = (came := super().after_start(folder, since, **more)).up
+            port = running.Listen(port=8000, url="http://127.0.0.1:8000", public=True)
+            app = worker.model_copy(update={"service": "app", "listens": (port,)})
+            return came.model_copy(update={"up": (db,), "silent": ((app, log),)})
+
+    (tool / "compose.yml").write_text("services: {}\n")
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    chat, _ = run_task(
+        home, tmp_path, "запусти контейнери в ~/tool", [sse(up), words("Додаток не відповідає.")], trusted=(("tool", "auto"),),
+        containers=Silent(tool),
+    )  # fmt: skip
+    (ran,) = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert ran.status == status
+    assert "Running: db." in ran.output and "8000" in ran.output and log in ran.output
 
 
 def test_repairs_containers_that_fall_at_once(home: Path, tmp_path: Path):

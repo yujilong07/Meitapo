@@ -191,7 +191,7 @@ READ_ONLY = (
 KEPT_OUT = (
     "\nSELinux on this computer keeps the containers from reading folders mounted in them: {where}. What they say about a "
     "file or a module they cannot open there comes from that. A mount that ends in `:z` is readable: in the compose file, "
-    "`.:{example}:z` in place of `.:{example}`."
+    "`.:{example}:z` in place of `.:{example}`. A line that names no folder of the computer (`- {example}/cache`) stays as it is."
 )
 
 

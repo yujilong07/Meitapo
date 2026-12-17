@@ -20,14 +20,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
+import socket
 import subprocess
 import time
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
 import psutil
 from pydantic import BaseModel, ConfigDict
@@ -38,6 +41,9 @@ from meitapo.hardware.types import Note
 ENGINES = ("docker", "podman")
 PROGRAMS = (*ENGINES, "docker-compose", "podman-compose", "nerdctl")  # the commands that start containers
 AFTER_START = 8.0  # seconds a container is watched once it started: one that cannot work dies in the first few
+UNTIL_ANSWERS = 60.0  # seconds one that nothing answers in is watched on, while it goes on writing what it does
+QUIET = 8.0  # seconds without a word from one that nothing answers in: it is not starting any more
+HANG_UP = 0.5  # seconds: an engine's proxy drops a connection nobody in the container takes within milliseconds
 LIST_TIMEOUT = 10.0  # seconds: an engine that is up answers at once; one that hangs is down
 INSPECT_TIMEOUT = 20.0
 LOG_TIMEOUT = 20.0
@@ -114,6 +120,8 @@ class Started(BaseModel):
     up: tuple[Container, ...] = ()
     finished: tuple[Container, ...] = ()  # ended by themselves with 0: a job that did its work
     fell: tuple[tuple[Container, str], ...] = ()  # ended with an error, or start again and again; with their output
+    silent: tuple[tuple[Container, str], ...] = ()  # run, but nothing answers on any port they publish; with their output
+    watched: float = AFTER_START  # seconds they were looked at
 
 
 class Engine(BaseModel):
@@ -337,6 +345,41 @@ def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | No
     )  # fmt: skip
 
 
+def _nobody_answers(listens: tuple[Listen, ...]) -> bool:
+    """Whether each of the ports refuses a connection or drops it at once: nothing listens behind it. The connection is
+    opened and nothing is sent. False when there is no port, and when it is not known (no answer in time)."""
+    waiting, refused = selectors.DefaultSelector(), 0
+    try:
+        for one in listens:
+            place = urlsplit(one.url)
+            try:
+                waiting.register(socket.create_connection((place.hostname or "", one.port), HANG_UP), selectors.EVENT_READ)
+            except (ConnectionRefusedError, ConnectionResetError):
+                refused += 1
+            except OSError:
+                return False
+        deadline = time.monotonic() + HANG_UP
+        while waiting.get_map() and (left := deadline - time.monotonic()) > 0:
+            for key, _ in waiting.select(left):
+                link = key.fileobj
+                assert isinstance(link, socket.socket)
+                try:
+                    if link.recv(1):
+                        return False  # it spoke first, as a mail server or MySQL does
+                except ConnectionResetError:
+                    pass
+                except OSError:
+                    return False
+                refused += 1
+                waiting.unregister(link)
+                link.close()
+        return 0 < len(listens) == refused
+    finally:
+        for key in list(waiting.get_map().values()):
+            key.fileobj.close()  # type: ignore[union-attr]
+        waiting.close()
+
+
 def _first_line(text: str) -> str:
     line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     return line[:DETAIL_LENGTH]
@@ -394,23 +437,41 @@ class Watcher:
 
     def after_start(self, folder: Path, since: float, wait: float = AFTER_START, step: float = 1.0) -> Started:
         """What became of the folder's containers started after `since` (seconds since 1970), once they were watched for
-        `wait` seconds (less when none runs any more). Never raises: an engine that does not answer has none."""
-        root, deadline = os.path.realpath(folder), time.monotonic() + wait
+        `wait` seconds (less when none runs any more). One that runs and answers on none of its ports is watched on while
+        it goes on writing: it may be starting. Never raises: an engine that does not answer has none."""
+        root, began = os.path.realpath(folder), time.monotonic()
         first: dict[str, float] = {}  # when each was first seen to have started: later again, it was restarted
         again: set[str] = set()
         while True:
             mine = [c for name in ENGINES if (path := self._which(name)) for c in self._ask(name, path, root)[0]]  # type: ignore[arg-type]
             mine = list({c.id: c for c in mine if c.started >= since}.values())  # `docker` may be podman by another name
             again |= {c.id for c in mine if c.state == "restarting" or first.setdefault(c.id, c.started) != c.started}
-            if not any(c.running for c in mine) or time.monotonic() >= deadline:
+            late = time.monotonic() - began - wait
+            shut = [c for c in mine if late >= 0 and c.running and c.id not in again and _nobody_answers(c.listens)]
+            if not any(c.running for c in mine) or late >= UNTIL_ANSWERS:
+                break
+            if late >= 0 and all(time.time() - self._last_word(c) >= QUIET for c in shut):
                 break
             time.sleep(step)
+        if not mine:
+            return Started()
         fell = [c for c in mine if c.id in again or (not c.running and c.exit_code != 0)]
-        left = [c for c in mine if c not in fell]
+        left = [c for c in mine if c not in fell and c not in shut]
         return Started(
             up=tuple(c for c in left if c.running), finished=tuple(c for c in left if not c.running),
-            fell=tuple((c, self._end_of(folder, c)) for c in fell),
+            fell=tuple((c, self._end_of(folder, c)) for c in fell), silent=tuple((c, self._end_of(folder, c)) for c in shut),
+            watched=late + wait,
         )  # fmt: skip
+
+    def _last_word(self, container: Container) -> float:
+        """When a container last wrote a line (seconds since 1970), or started if it wrote none or this is not known."""
+        binary = self._which(container.engine)
+        try:
+            done = self._run([binary or "", "logs", "--timestamps", "--tail", "1", container.id], LOG_TIMEOUT, True)
+        except (OSError, subprocess.SubprocessError):
+            return container.started
+        words = done.stdout.split(None, 1) if done.returncode == 0 else []
+        return max(_epoch(words[0]) if words else 0.0, container.started)
 
     def _end_of(self, folder: Path, container: Container) -> str:
         try:
