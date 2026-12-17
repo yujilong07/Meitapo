@@ -81,6 +81,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
     last_error = ""  # what the last failed call gave, for the note that ends the attempts
     stuck = ""  # why the model must finish now (a STUCK_REASONS code)
     changed: list[Path] = []  # files the task changed since the last check
+    ran = False  # the model ran a command since the last check: the environment may have changed
     handoffs = 0  # unsolved checks handed back to the model
     acted = False  # the model made a tool call of its own in this task
     worked = False  # it changed a file or ran a command
@@ -295,7 +296,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     # is done, not the words. Qwen3 1.7B fixed py-average (PASS), wrote "the
                     # next step is to confirm the fix", was sent back to make a step, and
                     # rewrote the program and its check. Passed: it goes on to the review.
-                    verified, changed, checked = await self._verify(chat, answer, request, changed, repro), [], True
+                    verified, changed, checked = await self._verify(chat, answer, request, changed, repro, ran), [], True
                 fixed = checked and verified is not None and not verified.problem
                 goes_on = reply is not None and reply.goes_on and not fixed
                 if goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
@@ -307,7 +308,8 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     continue
                 read = answer
                 if not checked:
-                    verified = await self._verify(chat, answer, request, changed, repro)
+                    verified = await self._verify(chat, answer, request, changed, repro, ran)
+                ran = False
                 changed = []  # checked: only later changes need another check
                 if verified is not None and self._missed(chat, verified) and not final:
                     continue
@@ -440,6 +442,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     or (call.mcp is not None and call.mcp.status == "done")
                 )
                 worked = worked or did
+                ran = ran or (call.command is not None and call.command.status == "done" and call.status == "done")
                 failures = failures + 1 if call.status == "error" else 0
                 last_failed = call.status == "error"
                 if not last_failed:

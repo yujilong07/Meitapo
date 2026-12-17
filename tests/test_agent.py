@@ -1037,6 +1037,28 @@ def test_the_reply_language_is_named_at_the_end_of_each_message():
     assert language_reminder(None, "як?") == ""
 
 
+def test_a_package_pip_installs_is_added_to_the_requirements_file(tmp_path: Path):
+    """pip does not record what it installs: the dependencies Meitapo adds to a project's environment must also be
+    in its requirements file, or the next install (a container's build) lacks them (DeskFlow: jinja2 and
+    pydantic's e-mail extra were never listed). npm, cargo and go record their own."""
+    from meitapo.agent.toolchains import detect, with_package
+
+    python = detect(["app.py", "requirements.txt"])
+    assert python is not None and not python.records
+    (tmp_path / "requirements.txt").write_text("# web\nfastapi==0.109.0\nSQLAlchemy[asyncio]>=2.0\npython_dotenv\n")
+    assert with_package(python, tmp_path, "jinja2") == (
+        "# web\nfastapi==0.109.0\nSQLAlchemy[asyncio]>=2.0\npython_dotenv\njinja2\n"
+    )
+    for listed in ("fastapi", "FastAPI", "sqlalchemy", "python-dotenv"):  # already there, by any spelling
+        assert with_package(python, tmp_path, listed) is None
+    (tmp_path / "requirements.txt").write_text("fastapi")  # no line break at the end
+    assert with_package(python, tmp_path, "jinja2") == "fastapi\njinja2\n"
+    (tmp_path / "requirements.txt").unlink()
+    assert with_package(python, tmp_path, "jinja2") is None  # no requirements file: none is made for it
+    node = detect(["index.js"])
+    assert node is not None and node.records and with_package(node, tmp_path, "express") is None
+
+
 # -- checking any project: toolchains, trial runs, facts -------------------------------------
 
 

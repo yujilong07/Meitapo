@@ -12,6 +12,8 @@ import os
 import re
 from pathlib import Path
 
+from meitapo import secretfiles
+
 CODE_SUFFIXES = {
     ".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".rs", ".rb", ".php", ".java",
     ".kt", ".cs", ".swift", ".c", ".h", ".cpp", ".hpp", ".lua", ".dart",
@@ -89,6 +91,60 @@ def definitions(output: str, root: Path) -> str:
         ]
         found.append(f"- {name}: defined in {', '.join(places[:3])}" if places else f"- {name}: not defined in the project")
     return "Where the names in the error are defined:\n" + "\n".join(found) + "\n"
+
+
+# A setting read from the environment, by the ways programs do it: `os.getenv("X")`, `os.environ["X"]`,
+# `environ.get('X')`, `process.env.X`, `process.env['X']`, `os.Getenv("X")`, `env::var("X")`, `ENV["X"]`,
+# `System.getenv("X")`. The name is upper case with a word or more: a program's own constant is not one.
+_ENV_NAME = r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Z]{3,}[A-Z0-9]*"
+_SETTING_READ = re.compile(
+    rf"(?:getenv|Getenv|environ(?:\.get|\.fetch)?|env::var|ENV(?:\.fetch)?|process\.env)\s*[\[(]\s*['\"]({_ENV_NAME})['\"]"
+    rf"|process\.env\.({_ENV_NAME})\b"
+)
+MAX_SETTINGS = 8
+MAX_VALUE = 120  # characters of a sample's value that are shown
+
+
+def settings(output: str, root: Path) -> str:
+    """The settings the code reads from the environment, in the files a failure names, with the values the project's
+    sample file gives (`.env.example`), for the model. Where a value is set is not in the code: a small model, told the
+    engine would not start, changed the code and the packages and never looked at the URL the engine was given.
+    The real `.env` is never read (decision 119); the sample is what is meant to be shared."""
+    text = output.replace("\\", "/")
+    reads: dict[str, str] = {}
+    for path in code_files(root):
+        relative = path.relative_to(root).as_posix()
+        if relative not in text:
+            continue
+        for match in _SETTING_READ.finditer(_read(path)):
+            reads.setdefault(match.group(1) or match.group(2), relative)
+    if not reads:
+        return ""
+    sample = secretfiles.sample_for(root / ".env")
+    given = _sample_values(sample) if sample is not None else {}
+    lines = []
+    for name, relative in list(reads.items())[:MAX_SETTINGS]:
+        value = given.get(name)
+        shown = f"{value[:MAX_VALUE]}" if value is not None else "no value in the sample"
+        lines.append(f"- {name} (read in {relative}): {shown}")
+    where = (
+        f"the project's sample {sample.name} gives the values; the real file is not shown to you and may differ"
+        if sample is not None
+        else "the project has no sample of the values; the real file is not shown to you"
+    )
+    return f"Settings the failing code reads from the environment ({where}):\n" + "\n".join(lines) + "\n"
+
+
+def _sample_values(sample: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in _read(sample).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        name = name.strip().removeprefix("export ").strip()
+        values.setdefault(name, value.strip().strip("'\""))
+    return values
 
 
 def _import_name(relative: str) -> str:

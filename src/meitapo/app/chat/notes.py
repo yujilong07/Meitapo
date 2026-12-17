@@ -322,7 +322,7 @@ MAX_HANDOFFS = 2  # times an unsolved check goes back to the model per task
 
 HANDOFF = (
     "[Meitapo] Note from the app: the automatic check could not finish the job ({reason}). The last "
-    "check was `{command}`:\n{output}\nWork it out yourself with the tools: read the files the error "
+    "check was `{command}`:\n{output}\n{settings}Work it out yourself with the tools: read the files the error "
     "names, run commands to test ideas, fix the cause with edit_file, then run `{command}` again. When it "
     "passes, reply in words; if you cannot fix it, say what is left, or call ask_user."
 )
@@ -333,7 +333,7 @@ HANDOFF = (
 # that hung until the time was up, and tried to call the check.
 HANDOFF_SERVER = (
     "[Meitapo] Note from the app: the automatic check could not finish the job ({reason}). The check starts the "
-    "program (`{command}`) and uses it as its user would:\n{output}\nWork it out with the tools: read the files "
+    "program (`{command}`) and uses it as its user would:\n{output}\n{settings}Work it out with the tools: read the files "
     "the error names and fix the cause with edit_file. Do not start the program yourself: run_command cannot "
     "leave a server running, and there is no tool for the check. When the code is changed, reply in words: "
     "Meitapo then starts it and checks again. If you cannot fix it, say what is left, or call ask_user."
@@ -347,7 +347,9 @@ HANDOFF_REASONS = {
     "no_change": "the proposed fix would not change anything",
     "check_edit": "the proposed fix changed the check that failed instead of the code it checks",
     "reverts": "the proposed fix only undid an earlier one",
+    "shrinks": "the proposed fix would have thrown away most of a file",
 }
+SHRINK_FROM = 10  # lines with text: a file shorter than this is rewritten freely
 
 
 NUDGE = (

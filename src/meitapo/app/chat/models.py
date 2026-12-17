@@ -142,6 +142,7 @@ class CheckResult:
     output: str = ""
     reached: frozenset[str] | None = None  # the requests a passing trial made; None: no trial passed
     server: bool = False  # the failure is of a server the check started
+    settings: str = ""  # the settings the failing code reads, with the project's sample values (agent/facts.py)
 
 
 class Chat(BaseModel):

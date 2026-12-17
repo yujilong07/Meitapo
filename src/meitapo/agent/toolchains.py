@@ -40,6 +40,7 @@ class Toolchain(BaseModel):
     usage: str = ""  # a library's usage script, written by the model from the request
     use: str = ""  # runs it: {file}
     kind: Kind | None = None
+    records: bool = True  # `install` writes the package into the manifest itself (npm, cargo, go; not pip)
 
 
 @cache
@@ -153,6 +154,26 @@ def _ours(root: Path, name: str) -> bool:
     if (root / name).exists() or any(root.glob(f"{name}.*")):
         return True
     return any(path.stem == name or name in path.relative_to(root).parts[:-1] for path in facts.code_files(root))
+
+
+def with_package(chain: Toolchain, root: Path, package: str) -> str | None:
+    """The manifest's text with `package` added, for a toolchain whose install does not record it (pip), or None:
+    it records itself, the project has no manifest (none is made for one package), or the package is listed."""
+    if chain.records or not chain.manifest:
+        return None
+    try:
+        text = (root / chain.manifest).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if _normal(package) in {_normal(line) for line in text.splitlines()}:
+        return None
+    return text + ("" if not text or text.endswith("\n") else "\n") + package + "\n"
+
+
+def _normal(requirement: str) -> str:
+    """The name in a requirements line, as pip compares it: `Flask_SQLAlchemy[x]>=2` -> `flask-sqlalchemy`."""
+    name = re.split(r"[\s\[<>=!~;@#]", requirement.strip(), maxsplit=1)[0]
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def install_command(chain: Toolchain, root: Path, package: str) -> str:

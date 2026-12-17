@@ -20,6 +20,8 @@
 #           found there run from it (so `uvicorn`, `pip`, `python` use the project's)
 # start     how to start the program when the plan gives no usable command; {port}
 # kind      what the program is when the plan does not say: server, program, library
+# records   whether `install` writes the package into the manifest itself (default yes); where it
+#           does not (pip), Meitapo adds the package to the manifest after installing it
 #
 # In commands, {python} is the project's interpreter when it has one, else python3.
 
@@ -31,6 +33,7 @@ setup = "python3 -m venv .venv && .venv/bin/python -m pip install --quiet -r req
 install = "python3 -m venv .venv && .venv/bin/python -m pip install --quiet {package}"
 missing = ["No module named '?([\\w.]+)'?"]
 bin = ".venv/bin"
+records = false  # pip install does not write the manifest
 load = '{python} -c "import {modules}"'
 usage = "usage_check.py"
 use = "{python} -O {file}"  # -O: asserts off (Qwen3.5 9B wrote them though told not to)

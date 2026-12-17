@@ -428,6 +428,72 @@ def test_fixes_with_a_change_that_changes_nothing(home: Path, tmp_path: Path):
     assert chat.messages[-1].content == "Програма завершується з помилкою boom."
 
 
+def test_the_handoff_names_the_settings_the_failing_code_reads(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the server would not start, and the cause was the URL in `.env`, which the
+    model never saw: it installed packages one after another, and rewrote the project's requirements. The handoff
+    now tells which settings the failing file reads, with the values of the project's sample."""
+    program = "import os\nurl = os.getenv('DB_URL')\nraise RuntimeError('cannot connect to ' + str(url))\n"
+    (home / "tool").mkdir()
+    (home / "tool" / ".env.example").write_text("DB_URL=postgresql://deskflow@localhost/db\n")
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    same = {"cause": "It cannot connect.", "action": "edit_file", "path": "main.py", "old": "",
+            "new": program, "content": "", "command": ""}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Не вдалося підключитись.")],
+        guided=[json.dumps(plan), program, json.dumps(same), json.dumps(same)],
+    )  # fmt: skip
+    handoff = next(m for m in chat.messages if m.kind == "handoff")
+    assert "DB_URL" in handoff.content and "postgresql://deskflow@localhost/db" in handoff.content
+    assert model.stepped[0]["messages"][-1]["content"] == handoff.content
+
+
+def test_a_fix_that_throws_away_most_of_a_file_is_refused(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): to fix a server that would not start, the diagnosis wrote a whole new
+    requirements.txt of nine lines over the project's thirty-six (pinned versions and the comments gone), then a
+    newer framework broke every page. A fix that would replace most of a file with a little is refused, told how
+    many lines would go; the next round edits the lines that are wrong."""
+    defs = "".join(f"def f{n}():\n    return {n}\n\n" for n in range(8))
+    program = f"import sys\n\n{defs}total = f1() + f2()\nsys.exit('boom')\n"
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    rewrite = {"cause": "Start over.", "action": "create_file", "path": "main.py", "old": "",
+               "new": "", "content": "print('ok')\n", "command": ""}  # fmt: skip
+    edit = {"cause": "It exits with boom.", "action": "edit_file", "path": "main.py", "old": "sys.exit('boom')",
+            "new": "print(total)", "content": "", "command": ""}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps(plan), program, json.dumps(rewrite), json.dumps(edit)],
+    )  # fmt: skip
+    diagnoses = [m for m in chat.messages if m.kind == "diagnosis"]
+    assert [d.detail.get("outcome", "") for d in diagnoses] == ["shrinks", ""]
+    text = (home / "tool" / "main.py").read_text()
+    assert "def f7()" in text and "print(total)" in text and "boom" not in text  # the file kept, one line fixed
+
+
+def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): after the app handed the failing server to it, it only installed and
+    removed packages, changed no file, and answered "the server can start now": nothing started it, because the
+    app checked only a task that changed code. A repair whose check is known is checked again at its end when the
+    model ran a command, files changed or not."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("import os, sys\nsys.exit(0 if os.path.exists('ready.flag') else 'not ready')\n")
+    command = f"{shlex.quote(sys.executable)} main.py"
+    fix = call("run_command", {"command": "touch ready.flag", "cwd": "~/tool"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool програма падає. Виправ.",
+        steps=[sse(fix), words("Готово: прапорець створено.")],
+        guided=[json.dumps({"command": command}), _GIVE_UP],
+        trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
+    assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's command
+    assert kinds(chat, "stuck") == []
+
+
 def test_leaks_think_tags(home: Path, tmp_path: Path):
     chat, _ = run_task(home, tmp_path, "привіт", [words("Готово.</think>\n\n")])
     assert chat.messages[-1].content == "Готово."
