@@ -4,7 +4,7 @@
 // follow each other form one timeline. Words, plans, the supervisor's verdict and the
 // summary of a request are blocks of their own.
 
-import type { Chat, Message, PlanStep, Task, ToolCall } from "./types";
+import type { Chat, CommandView, Message, PlanStep, Task, ToolCall } from "./types";
 
 export type Row =
   | { kind: "call"; key: string; call: ToolCall }
@@ -19,6 +19,7 @@ export type Block =
   | { kind: "plan"; key: string; steps: PlanStep[]; carried: boolean }
   | { kind: "supervisor"; key: string; message: Message }
   | { kind: "hint"; key: string; message: Message } // how to run the program
+  | { kind: "outcome"; key: string; outcome: Outcome } // what the commands of a request last showed
   | { kind: "changes"; key: string; calls: ToolCall[] } // the files a request changed
   | { kind: "sources"; key: string; urls: string[] } // the pages a request read
   | { kind: "meta"; key: string; message: Message } // speed, tokens, copy
@@ -37,6 +38,43 @@ export function planOf(text: string | undefined): PlanStep[] | null {
   } catch {
     return null;
   }
+}
+
+/** A command whose last run ended with an error. */
+export interface FailedCommand {
+  command: string;
+  code: number | null; // null: it did not end, it was stopped (a server, a timeout)
+  tail: string; // the last line it printed
+}
+
+export interface Outcome {
+  commands: number; // different commands that ended (not rejected, not stopped by the user)
+  failed: FailedCommand[]; // the latest SHOWN_FAILED of those whose last run ended with an error, oldest first
+  more: number; // failed ones not listed
+}
+
+const SHOWN_FAILED = 4;
+const TAIL_CHARS = 140;
+
+/** What a request's commands last showed, from their cards: the facts under words that may say more than the
+ * commands did (a small model ended a task with "the server works" after three servers that were stopped).
+ * null when no command's last run ended with an error. The same command text is one command: its last run counts. */
+export function outcomeOf(calls: ToolCall[]): Outcome | null {
+  const last = new Map<string, CommandView>();
+  for (const c of calls) {
+    const v = c.command;
+    if (!v || !["done", "timeout"].includes(v.status)) continue;
+    last.delete(v.command); // its latest run goes last
+    last.set(v.command, v);
+  }
+  const failed = [...last.values()].filter((v) => v.status === "timeout" || (v.exit_code !== null && v.exit_code !== 0));
+  if (!failed.length) return null;
+  const shown = failed.slice(-SHOWN_FAILED).map((v) => ({
+    command: v.command,
+    code: v.status === "timeout" ? null : v.exit_code,
+    tail: (v.output.split("\n").map((l) => l.trim()).filter(Boolean).at(-1) ?? "").slice(0, TAIL_CHARS),
+  }));
+  return { commands: last.size, failed: shown, more: failed.length - shown.length };
 }
 
 /** A step that ended in a way the user should see. */
@@ -74,10 +112,12 @@ export function blocks(chat: Chat, queued: Task[], busy: boolean): Block[] {
     const calls = request.flatMap((m) => m.tool_calls);
     const changed = calls.filter((c) => c.change && (c.change.status === "applied" || c.change.status === "undone"));
     const first = request[0]?.id ?? "start";
+    const final = request.findLast((m) => m.role === "assistant");
+    const outcome = outcomeOf(calls);
+    if (outcome && final && final.status !== "streaming") block({ kind: "outcome", key: `outcome:${first}`, outcome });
     if (changed.length >= 2) block({ kind: "changes", key: `changes:${first}`, calls: changed });
     const urls = [...new Set(calls.filter((c) => c.name === "read_page" && c.status === "done").map((c) => c.web?.target ?? ""))];
     if (urls.filter(Boolean).length) block({ kind: "sources", key: `sources:${first}`, urls: urls.filter(Boolean) });
-    const final = request.findLast((m) => m.role === "assistant");
     if (final?.stats && final.status !== "streaming" && final.content.trim() && !final.repeat)
       block({ kind: "meta", key: `meta:${final.id}`, message: final });
   };

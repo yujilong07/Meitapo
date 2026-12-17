@@ -3004,3 +3004,22 @@ each states a fact and the next step; none says "try again".
 Not taken: a list of known frameworks' traps (it never covers the next one); a refusal of `git add -A` as such (it is the
 usual way to commit, and with a `.gitignore` it is right); asking the user about each file (the model can fix it by itself
 with one more file); reading the real `.env` for its values (decision 119).
+
+## 130. The words that end a request are shown with what its commands last showed (2026-12-17)
+
+A small model ended a task with "the server works, the containers are up" after three servers that were stopped, a build that
+exited 1 and a `curl` that could not connect. The review (decision 55) does not look at such an end: a task that ended
+because it was stuck reports instead, and the report is the model's words alone. The owner asked for the facts to stand
+next to the words.
+
+Under a request's closing words the window shows a card, "What the commands showed": the commands whose last run ended with
+an error, each with its code (or "did not end, stopped") and the last line it printed, four at most, the rest counted. It is
+built from the cards the window already has (`outcomeOf` in `lib/feed.ts`), so the core sends nothing new and the model reads
+nothing new. A command is one command by its text: the last run of it counts, so a command that failed and passed on a later
+run is not listed, and neither is one the user stopped or refused. A request whose commands all passed has no card.
+
+Not taken: a verdict ("the work failed"): the card says what the last runs were, and the reader judges; a note to the model
+(it would be one more thing to over-read, and the model has the results already); counting a different command that did the
+same work (`pip install x` then `.venv/bin/pip install x`) as the same: that is a guess, and the card says "the last run of
+this command"; a review of the words at a stuck end (one more round of the same model, and the end that is stuck is
+the one where it is least able to judge).
