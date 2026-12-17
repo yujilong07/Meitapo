@@ -189,7 +189,8 @@ The same way in every language, never per framework:
 - What a repair is given as facts (found on the 9B model's DeskFlow runs, not framework code):
   the settings the failing code reads (`facts.settings`: env reads in the files the failure names, with the values of
   the project's sample `.env.example`, never the real `.env`, and with what the compose file gives the containers, which
-  a container's own failure says first); that pip does not record what it installs
+  a container's own failure says first, with what it ran and the line of the compose file whose `command:` that is,
+  decision 143); that pip does not record what it installs
   (`toolchains.unrecorded`: the result of a command says the requirements file lacks the package); and, for a
   line that holds a masked secret, the edit may hold its `[hidden: ...]` stand-in: the app puts the secret back (decision 138). A guided fix that
   would throw most of a file away (`SHRINK_FROM` lines or more, under half kept) is refused once. A repair whose

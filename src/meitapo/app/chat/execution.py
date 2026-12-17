@@ -7,6 +7,7 @@ import builtins
 import json
 import os
 import re
+import shlex
 import threading
 import time
 from collections.abc import Iterable
@@ -176,6 +177,7 @@ def _plain(command: str) -> bool:
 
 
 FELL_CHARS = 2000  # of the output of the containers that fell, shared among them: a diagnosis reads the last 3000
+RAN_CHARS = 200  # of the command that one ran
 
 
 async def _containers_after(
@@ -241,12 +243,18 @@ def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[st
             how = "was never started"
         elif container.id not in came.started and container.ended:
             ago = f", {_ago(time.time() - container.ended)}"
+        ran = ""
+        if container.ran:
+            file, line = facts.composed_command(root, container.service, container.ran)
+            whose = f" (`command:` in {file}, line {line}; it is used in place of a CMD in a Dockerfile)" if file else ""
+            verb = "It ran" if container.started else "Its command is"
+            ran = f" {verb} `{shlex.join(container.ran)[:RAN_CHARS]}`{whose}."
         said = " It wrote nothing." if container.started else ""
         if lines:
             said = f" The end of its output:\n{ends[container.id]}"
         elif container.error:
             said = f" The engine says: {container.error}"
-        text += f"\n--- {name} {how}{ago}.{said}"
+        text += f"\n--- {name} {how}{ago}.{ran}{said}"
         last.setdefault(state, []).append(f"{name} ({(lines[-1] if lines else container.error or how)[:200]})")
     if settings := facts.settings("\n".join(ends.values()), root, contained=True):
         text += f"\n{settings.rstrip()}"

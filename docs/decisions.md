@@ -3295,3 +3295,19 @@ its own code.
 
 Not taken: leaving the library's lines out (the last ones say what it wanted, here the file of the driver it chose); a larger
 limit (each step pays for it on a weak computer, and a longer trace is cut again).
+
+## 143. A container that does not work: what it ran is told, with the line that says so (2026-12-17)
+
+In a DeskFlow run (Qwen3.5 9B) the worker ended seven times with word for word the same error. The model had written a Dockerfile for
+it and changed the `CMD` there five times, while the container ran the `command:` of docker-compose.yml, which is used in
+place of a `CMD`. It read its Dockerfile again, found it right, wrote that "this could be a caching issue", and built all
+images anew (64 s).
+
+- **The result says what the container ran**: its program and arguments, as the engine started it.
+- **And which line of the compose file that is**, when the service's `command:` has the same words, with the fact that a
+  `CMD` in a Dockerfile is not used then. When they differ nothing is claimed: the image's own command ran, or the file was
+  changed since.
+- **The window is not sent it.** Arguments may hold a password, and nothing there shows them. In what the model is sent the
+  values of secret files and the known shapes are hidden, as in any result (decision 120).
+
+Not covered: a command that the compose file fills in (`--port ${PORT}`): what ran is told, its line is not.

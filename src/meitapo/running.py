@@ -36,7 +36,7 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 import psutil
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meitapo.agent import permissions
 from meitapo.errors import Refusal
@@ -76,7 +76,7 @@ EVERY_ADDRESS = ("", "0.0.0.0", "::")
 _TEMPLATE = (
     '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"state":{{json .State}},'
     '"labels":{{json .Config.Labels}},"mounts":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}},'
-    '"label":{{json .ProcessLabel}}}'
+    '"label":{{json .ProcessLabel}},"ran":[{{json .Path}},{{json .Args}}]}'
 )
 _USERS_OWN = re.compile(r"_home(?:_dir)?_t$|^user_tmp_t$")  # labels no confined container reads
 _ID = re.compile(r"[0-9a-f]{64}")
@@ -122,6 +122,7 @@ class Container(BaseModel):
     exit_code: int = 0  # of one that does not run
     error: str = ""  # why the engine could not start it, as the engine says it
     kept_out: tuple[str, ...] = ()  # where in it folders are mounted that SELinux keeps it from reading
+    ran: tuple[str, ...] = Field(default=(), exclude=True)  # its program and arguments; not for the window, a password may be there
 
 
 class Asks(BaseModel):
@@ -421,6 +422,13 @@ def _kept_out(raw: dict) -> tuple[str, ...]:
     )  # fmt: skip
 
 
+def _ran(raw: dict) -> tuple[str, ...]:
+    """The program a container runs and its arguments: the image's entrypoint, and what the compose file or the image says."""
+    said = raw.get("ran")
+    program, arguments = said if isinstance(said, list) and len(said) == 2 else ("", None)
+    return tuple(str(word) for word in (program, *(arguments if isinstance(arguments, list) else ())) if word)
+
+
 def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | None:
     identity, name = raw.get("id"), raw.get("name")
     if not isinstance(identity, str) or not _ID.fullmatch(identity) or not isinstance(name, str):
@@ -437,7 +445,7 @@ def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | No
         health=str(health.get("Status") or "") if isinstance(health, dict) else "",
         listens=_published(raw.get("ports")), started=_epoch(said.get("StartedAt")), ended=_epoch(said.get("FinishedAt")),
         exit_code=said["ExitCode"] if isinstance(said.get("ExitCode"), int) else 0,
-        error=str(said.get("Error") or "")[:DETAIL_LENGTH], kept_out=_kept_out(raw),
+        error=str(said.get("Error") or "")[:DETAIL_LENGTH], kept_out=_kept_out(raw), ran=_ran(raw),
     )  # fmt: skip
 
 
