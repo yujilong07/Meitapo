@@ -23,6 +23,7 @@ from meitapo.app.pulls import PullWatcher
 from meitapo.app.runtime import ModelRuntime
 from meitapo.errors import Refusal
 from meitapo.review.service import ReviewService
+from meitapo.running import Watcher
 
 T = TypeVar("T")
 
@@ -47,6 +48,7 @@ class AppContext:
     pulls: PullWatcher | None = None  # the pull requests Meitapo merges when they are ready (app/pulls.py)
     previews: PreviewService | None = None  # the previews of what the model built, running (app/preview.py)
     explainer: Explainer | None = None  # commits explained by the model (app/explainer.py)
+    running: Watcher | None = None  # what runs for a project: programs, containers (running.py, decision 118)
     # The system's notification (title, body, key, kind, sound -> shown); None where it is not wanted (tests).
     notify: Callable[[str, str, str, Kind, bool], bool] | None = None
     # Shows a project's folder in the file manager (app/folders.py); None where there is no desktop (tests).

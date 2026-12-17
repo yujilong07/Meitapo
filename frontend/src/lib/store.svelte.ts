@@ -38,6 +38,7 @@ import type {
   Review,
   ReviewMode,
   ReviewSummary,
+  RunningNow,
   RuntimeState,
   Settings,
   Share,
@@ -56,6 +57,7 @@ export type Overlay =
   | { kind: "pull"; task?: string; feature?: string } // a pull request drafted from a task or a feature
   | { kind: "preview"; project: string } // the preview of what the model built in a project
   | { kind: "history"; project: string } // a project's git history
+  | { kind: "running"; project: string } // what runs for a project: programs, containers, previews
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -628,6 +630,16 @@ export async function gitHistory(
 /** What one commit changed; "" for what is not committed yet. */
 export async function gitDetail(projectId: string, hash: string): Promise<GitDetail> {
   return api<GitDetail>(hash ? `/projects/${projectId}/commits/${hash}` : `/projects/${projectId}/history/working`);
+}
+
+/** What runs for a project: the programs that listen from its folder, its containers and Meitapo's own previews. */
+export async function runningNow(projectId: string): Promise<RunningNow> {
+  return api<RunningNow>(`/projects/${projectId}/running`);
+}
+
+/** The end of a project's container's output. */
+export async function containerLog(projectId: string, engine: string, id: string): Promise<string> {
+  return (await api<{ log: string }>(`/projects/${projectId}/running/containers/${engine}/${id}/log`)).log;
 }
 
 /** The pull requests of the project's repository on GitHub, for its history. */

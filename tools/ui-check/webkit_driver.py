@@ -40,6 +40,7 @@ from meitapo.app.explainer import Explainer  # noqa: E402
 from meitapo.app.runtime import ModelRuntime, Phase  # noqa: E402
 from meitapo.app.server import AppContext, create_app, new_token  # noqa: E402
 from meitapo.review.service import Review, ReviewService  # noqa: E402
+from meitapo.running import Watcher  # noqa: E402
 from meitapo.engines.server import free_port  # noqa: E402
 
 # WebView.run_javascript is deprecated in WebKit2 4.1 but is the call that exists there.
@@ -85,7 +86,7 @@ def start_core(
     github: GithubService | None = None, jira: JiraService | None = None,
     pulls: Callable[[EventBus], PullWatcher] | None = None,
     previews: Callable[[EventBus], PreviewService] | None = None, size: int = 13,
-    explainer: Callable[[EventBus], Explainer] | None = None,
+    explainer: Callable[[EventBus], Explainer] | None = None, running: Watcher | None = None,
 ) -> Core:
     """A core with a home folder under `root`, serving the built interface; the widths are saved
     in its settings, as the interface's own edges keep them; `size`: the interface size setting (13 is the size it is
@@ -95,7 +96,7 @@ def start_core(
     `pulls`: makes the pull request watcher from the core's event bus (none by default; its thread is never started
     here: a check calls `core.pulls.tick()` when it wants a look, so nothing happens by itself);
     `previews`: makes the preview service from the core's event bus (none by default); `explainer`: the same for
-    what explains commits."""
+    what explains commits; `running`: what looks at the programs and containers of a project."""
     if not (STATIC_DIR / "index.html").exists():
         raise SystemExit("the interface is not built: run `npm --prefix frontend run build` first")
     home = root / "home"
@@ -123,7 +124,7 @@ def start_core(
             bus=bus, runtime=runtime, chats=chats, token=core.token, port=core.port, static_dir=STATIC_DIR,
             settings_path=settings, open_folder=core.opened.append, github=github or GithubService(), reviews=reviews,
             jira=jira or JiraService(account=lambda: account_of(load_settings(settings).jira)), pulls=core.pulls,
-            previews=core.previews, explainer=explainer(bus) if explainer else None,
+            previews=core.previews, explainer=explainer(bus) if explainer else None, running=running,
         )  # fmt: skip
     )
     core.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=core.port, log_level="warning"))

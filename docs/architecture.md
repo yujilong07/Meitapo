@@ -37,6 +37,9 @@ the internet except model downloads and, when the user approves it, web search.
    │                      decision 115)
    ├──► secretfiles.py (which files hold secrets, by name: never committed by the app, their diffs never
    │                    given to the model; decision 116)
+   ├──► running.py (what runs for a project: programs that listen from its folder, found through the system's
+   │                socket table, and its docker and podman containers, asked in fixed words with no environment;
+   │                read only; app/routes/running.py serves it; decision 118)
    ├──► app/jira.py (issues in Jira Cloud through its REST API, with the token from the settings;
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or

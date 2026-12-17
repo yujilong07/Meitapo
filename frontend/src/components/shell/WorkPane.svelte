@@ -1,6 +1,7 @@
 <!-- The open task: its title, where it lives, the stages of its latest request, and its
      conversation or review. With nothing open, a new conversation in the chosen place. -->
 <script lang="ts">
+  import Activity from "@lucide/svelte/icons/activity";
   import Check from "@lucide/svelte/icons/check";
   import CircleDot from "@lucide/svelte/icons/circle-dot";
   import GitPullRequest from "@lucide/svelte/icons/git-pull-request";
@@ -109,6 +110,7 @@
       items.push({ icon: GitPullRequest, label: t("task.menu.pull"), run: () => (app.overlay = { kind: "pull", task: task.id }) });
     }
     if (project) items.push({ icon: GitGraph, label: t("task.menu.history"), run: () => (app.overlay = { kind: "history", project: project.id }) });
+    if (project) items.push({ icon: Activity, label: t("task.menu.running"), run: () => (app.overlay = { kind: "running", project: project.id }) });
     if (project) items.push({ icon: MonitorPlay, label: t("task.menu.preview"), run: () => (app.overlay = { kind: "preview", project: project.id }) });
     if (project) items.push({ icon: FolderOpen, label: t("project.open"), run: () => openProjectFolder(project.id).catch(notify) });
     if (feature)

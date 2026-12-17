@@ -35,6 +35,7 @@ from meitapo.engines.server import DEFAULT_HOST, free_port
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.tools import system_language
 from meitapo.review.service import ReviewService
+from meitapo.running import Watcher
 from meitapo.agent import permissions
 from meitapo.agent.mcp import McpHub
 from meitapo.agent.permissions import CommandRule
@@ -119,7 +120,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
             mcp=hub, market=ModelMarket(runtime, bus), notify=notifier, open_folder=open_in_file_manager,
-            github=github, pulls=pulls, previews=previews, explainer=explainer,
+            github=github, pulls=pulls, previews=previews, explainer=explainer, running=Watcher(),
             jira=JiraService(account=lambda: account_of(load_settings().jira)),
         )  # fmt: skip
     )

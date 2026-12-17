@@ -723,3 +723,48 @@ export type AppEvent = (
   | { type: "pulls"; pulls: PullWatch[] }
   | { type: "previews"; previews: PreviewView[] }
 ) & { seq?: number };
+
+/** A port something listens on, and the address that reaches it from this computer. */
+export interface RunListen {
+  port: number;
+  url: string;
+  public: boolean; // open to the network, not only to this computer
+}
+
+/** A program of the user's that listens on a port and lives in the project's folder. */
+export interface RunProgram {
+  pid: number;
+  name: string;
+  command: string;
+  folder: string; // where in the project: "." or "web"
+  listens: RunListen[];
+  started: number;
+}
+
+export interface RunContainer {
+  engine: "docker" | "podman";
+  id: string;
+  name: string;
+  image: string;
+  service: string;
+  state: string; // running, exited, paused, ...
+  running: boolean;
+  health: "" | "healthy" | "unhealthy" | "starting";
+  listens: RunListen[];
+  started: number; // 0: it never ran
+}
+
+export interface RunEngine {
+  name: "docker" | "podman";
+  state: "ok" | "down";
+  detail: string; // what the engine said, when it is down
+}
+
+/** What runs for a project (decision 118). */
+export interface RunningNow {
+  programs: RunProgram[];
+  containers: RunContainer[];
+  engines: RunEngine[];
+  notes: { code: string; message: string }[];
+  previews: PreviewView[];
+}

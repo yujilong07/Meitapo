@@ -63,6 +63,10 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_history.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_running.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -107,6 +111,12 @@ when every check passes.
   one task it makes, the fix checked with the same command (a stub model), the task list's highlight on the opened row and
   no notice after a restart. The folder is under /var/tmp: a sandbox hides /tmp from
   the command.
+- `check_running.py`: what runs for a project: two real programs that listen on a port (one open to the network, one in
+  a folder below) and a preview of Meitapo's own, with the engine's containers scripted (running and healthy, over, an
+  engine that does not answer): the groups, a program's command, folder and address (opened in a page of its own), what is
+  said of one not started by Meitapo, a container's output without colour codes, following while it runs and read once when
+  it is over, no blinking when the list is read again, a refresh and the interval, nothing read once the panel is closed, a
+  project with nothing, and the panel at size 15 in Ukrainian, dark, teal.
 - `check_issue.py`: a GitHub issue from a feature: the menu item, the draft the model wrote from the
   feature's title and description, and one review finding (a seeded review; a stub model server answers over HTTP), the repository and gh's line in the sheet, nothing created before create,
   an empty title keeps create disabled, the body reaches gh on stdin (a fake gh; nothing reaches GitHub),
@@ -128,6 +138,7 @@ when every check passes.
   arrow keys (not from the commit's pane), search, one file, one branch, that an open history reads nothing by
   itself, a commit that cannot be read, a folder without git, and the header and the panes at size 15 in Ukrainian,
   dark, teal.
+- `check_running.py`: the panel of what runs for a project (decision 118): real listening programs, scripted docker.
 - `webkit_driver.py`: starts the core, opens the window, and has the helpers the scripts share
   (evaluate, wait, click, type, snapshot, the report of checks).
 - `check_panes.py`, `check_projects.py`: the scenarios.

@@ -2732,3 +2732,35 @@ The list is asked of GitHub when the history opens and on "Read again", as a git
 own: the repository is the user's and nothing is written. Not on each return to the window. A gh that is not there is
 not installed for a look. Not taken: every commit of a pull request (gh reads them one request a pull request, or
 too much at once).
+
+## 118. A panel shows what runs for a project: its programs and containers, read only (2026-12-17)
+
+A project's menu, "What's running…", opens a panel over the window. It lists the previews Meitapo started, the user's own
+programs that listen on a port and live in the project's folder, and the project's docker and podman containers; the
+chosen one shows its address (opened in the system's browser) and, for a container and a preview, its output. Nothing
+here starts or stops anything: that is the next step, and it will be the user's press.
+
+A program is found by what listens (the system's table of sockets), then by where it lives: its working folder, its
+executable, or an absolute path in its command is inside the project. A container belongs to the project when a compose
+file in the folder started it (its label) or it mounts a folder of the project. A container's output is read only for
+one the project's own list holds, by an id of 64 hex digits, so no word that came from outside reaches the engine.
+
+Secrets: a process's environment is never read, and a container's is left out by the question itself: the engine is asked
+for named fields (a template), not for the whole record. The template takes `.State` whole and reads the health in
+Python: a real docker fails a template that names `.State.Health` for a container with no health check, which no scripted
+test showed. A command line is shown to the user as it is, with the project's paths short and the home as `~`; nothing
+here goes to the model.
+
+Not taken: a panel of everything the machine runs (a `ps` that has nothing to do with the project); a request to each
+port to tell a web page from a database (it sends bytes to a service nobody asked about: "Open" is offered for every
+port, and the user knows what it is); the engine's whole record read in Python (the environment, with its passwords,
+would pass through Meitapo). Meitapo's own processes are left out of the programs: a preview is listed as a preview.
+A program that listens nowhere (a worker) is not found; a program the user started is shown without output, since Meitapo
+does not see what it prints, and says so.
+
+The list is read when the panel opens, every five seconds while it is on screen, and when the window is focused; the
+output of the one chosen every three seconds while it runs, once when it is over. A closed panel reads nothing.
+
+Next: stop and start by the user's press; the model explaining a log on request. A log can hold a secret under any name,
+so what is given to the model will be only on a press and with the obvious ones (tokens, passwords, addresses with a
+login) masked, and the risk that is left said, as in decision 116.

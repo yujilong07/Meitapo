@@ -1,6 +1,7 @@
 <!-- Search (Ctrl K): tasks, projects and actions by a few letters; arrows choose, Enter
      opens, Escape closes. -->
 <script lang="ts">
+  import Activity from "@lucide/svelte/icons/activity";
   import Bell from "@lucide/svelte/icons/bell";
   import Cpu from "@lucide/svelte/icons/cpu";
   import Folder from "@lucide/svelte/icons/folder";
@@ -36,6 +37,7 @@
       { group, icon: FolderPlus, label: t("project.new"), run: () => (app.overlay = { kind: "project" }) },
       { group, icon: GitCompare, label: t("project.menu.review"), run: () => (app.overlay = { kind: "review", folder: project?.path ?? "" }) },
       ...(project ? [{ group, icon: GitGraph, label: t("project.menu.history"), run: () => (app.overlay = { kind: "history", project: project.id }) }] : []),
+      ...(project ? [{ group, icon: Activity, label: t("project.menu.running"), run: () => (app.overlay = { kind: "running", project: project.id }) }] : []),
       { group, icon: Cpu, label: t("status.model.change"), run: onChangeModel },
       { group, icon: Settings, label: t("settings.open"), run: () => (app.overlay = { kind: "settings" }) },
       { group, icon: Shield, label: t("palette.rules"), run: () => (app.overlay = { kind: "settings", section: "access" }) },

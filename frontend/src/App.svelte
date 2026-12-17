@@ -5,6 +5,7 @@
   import NewReview from "./components/NewReview.svelte";
   import ProjectMemory from "./components/ProjectMemory.svelte";
   import GitHistory from "./components/history/GitHistory.svelte";
+  import Running from "./components/running/Running.svelte";
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
   import ModelStore from "./components/ModelStore.svelte";
@@ -139,6 +140,12 @@
     {@const project = app.projects.find((p) => p.id === id)}
     {#if project}
       <div class="layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}><GitHistory {project} onclose={close} /></div>
+    {/if}
+  {:else if app.overlay?.kind === "running"}
+    {@const id = app.overlay.project}
+    {@const project = app.projects.find((p) => p.id === id)}
+    {#if project}
+      <div class="layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}><Running {project} onclose={close} /></div>
     {/if}
   {:else if app.overlay?.kind === "palette"}
     <Palette onclose={close} onChangeModel={changeModel} />

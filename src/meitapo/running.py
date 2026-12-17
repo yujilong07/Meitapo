@@ -1,0 +1,356 @@
+"""What runs for a project (decision 118): the programs of the user's own that listen on a port from the
+project's folder, and the containers that belong to it (docker and podman). Read only: nothing here starts,
+stops or changes anything.
+
+- A program is found by what it listens on (the system's table of sockets, which a user sees for their own
+  programs), then by where it lives: its working folder, its executable, or a path in its command is inside the
+  project. Its environment is never read (it holds passwords), and Meitapo's own processes are left out (a
+  preview it started has its own list).
+- A container belongs to the project when it was started by a compose file in the folder (its label) or mounts
+  a folder of the project. The engine is asked in the fixed words of `_TEMPLATE`, which names the fields and
+  leaves the environment out; no shell, never a word that came from outside. The output of a container is read
+  only for a container the project's own list holds.
+- Looking never raises: what cannot be read is said (an engine that does not answer is `down`), the rest is shown.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from collections.abc import Callable, Collection
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, Protocol
+
+import psutil
+from pydantic import BaseModel, ConfigDict
+
+from meitapo.errors import Refusal
+from meitapo.hardware.types import Note
+
+ENGINES = ("docker", "podman")
+LIST_TIMEOUT = 10.0  # seconds: an engine that is up answers at once; one that hangs is down
+INSPECT_TIMEOUT = 20.0
+LOG_TIMEOUT = 20.0
+MOST_CONTAINERS = 300  # looked at on one machine
+COMMAND_LENGTH = 300  # characters of a program's command that are shown
+DETAIL_LENGTH = 300
+LOG_LINES = 400
+LOG_LENGTH = 60_000
+COMPOSE_FOLDER = "com.docker.compose.project.working_dir"  # set by docker compose, and by podman-compose
+COMPOSE_SERVICE = "com.docker.compose.service"
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+EVERY_ADDRESS = ("", "0.0.0.0", "::")
+
+# The fields of a container that are read, and nothing else: its environment holds secrets. The state is taken
+# whole, since a container with no health check has no `Health` to name (the engine fails a template that does).
+_TEMPLATE = (
+    '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"state":{{json .State}},'
+    '"labels":{{json .Config.Labels}},"mounts":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}}}'
+)
+_ID = re.compile(r"[0-9a-f]{64}")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_TIME = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$")
+
+
+class Listen(BaseModel):
+    """A port something listens on, and the address that reaches it from this computer."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    port: int
+    url: str
+    public: bool  # open to the network, not only to this computer
+
+
+class Program(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    pid: int
+    name: str
+    command: str
+    folder: str  # where it lives in the project: "." or "web"
+    listens: tuple[Listen, ...]
+    started: float  # seconds since 1970
+
+
+class Container(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    engine: Literal["docker", "podman"]
+    id: str
+    name: str
+    image: str
+    service: str  # its name in the compose file; "" when it has none
+    state: str  # running, exited, paused, restarting, created, ...
+    running: bool
+    health: str  # "", healthy, unhealthy, starting
+    listens: tuple[Listen, ...]
+    started: float  # 0 when it never ran
+
+
+class Engine(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: Literal["docker", "podman"]
+    state: Literal["ok", "down"]
+    detail: str = ""  # what it said when it is down
+
+
+class Running(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    programs: tuple[Program, ...] = ()
+    containers: tuple[Container, ...] = ()
+    engines: tuple[Engine, ...] = ()  # the ones that are installed
+    notes: tuple[Note, ...] = ()
+
+
+class Runner(Protocol):
+    def __call__(self, argv: list[str], timeout: float, merge: bool = False) -> subprocess.CompletedProcess[str]: ...
+
+
+def run(argv: list[str], timeout: float, merge: bool = False) -> subprocess.CompletedProcess[str]:
+    """Runs a program without a shell and without a terminal. Raises OSError or subprocess.TimeoutExpired.
+    `merge`: its error output comes in the same text, in the order it was written (a container's log)."""
+    return subprocess.run(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
+        env={**os.environ, "LC_ALL": "C"}, start_new_session=os.name == "posix",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )  # fmt: skip
+
+
+# -- programs ------------------------------------------------------------------------------------------
+
+
+def own_tree() -> set[int]:
+    """Meitapo and everything it started: its previews, trial runs and model server."""
+    found = {os.getpid()}
+    try:
+        found |= {child.pid for child in psutil.Process().children(recursive=True)}
+    except psutil.Error:
+        pass
+    return found
+
+
+def _within(path: str, root: str) -> bool:
+    real = os.path.realpath(path)
+    return real == root or real.startswith(root + os.sep)
+
+
+def _where(root: str, cwd: str, exe: str, args: list[str]) -> str | None:
+    """Where in the project a program lives, or None when it is not the project's: its working folder, its
+    executable (a project's own virtualenv), or an absolute path in its command."""
+    places = [cwd, exe]
+    for arg in args:
+        places += [part for part in (arg, arg.partition("=")[2]) if part and os.path.isabs(part)]
+    for place in places:
+        if not place or not os.path.isabs(place) or not _within(place, root):
+            continue
+        real = os.path.realpath(place)
+        folder = real if os.path.isdir(real) else os.path.dirname(real)
+        return os.path.relpath(folder, root) if folder != root else "."
+    return None
+
+
+def _short(arg: str, roots: tuple[str, ...], home: str) -> str:
+    """A path of the project as it is read from the project's folder, and one of the user's home as `~`."""
+    for bases, mark in ((roots, ""), ((home,), "~")):
+        for base in bases:
+            if arg == base:
+                return mark or "."
+            if base and arg.startswith(base + os.sep):
+                return (mark + os.sep if mark else "") + arg[len(base) + 1 :]
+    return arg
+
+
+def _address(host: str) -> tuple[str, bool]:
+    """The address that reaches a listener from this computer, and whether the network reaches it too."""
+    if host in LOOPBACK:
+        return ("[::1]" if host == "::1" else "127.0.0.1"), False
+    if host in EVERY_ADDRESS or host == "::ffff:0.0.0.0":
+        return "127.0.0.1", True
+    return (f"[{host}]" if ":" in host else host), True
+
+
+def _listen(host: str, port: int) -> Listen:
+    shown, public = _address(host)
+    return Listen(port=port, url=f"http://{shown}:{port}", public=public)
+
+
+def _merged(found: list[Listen]) -> tuple[Listen, ...]:
+    """One entry for a port that is open on both IPv4 and IPv6; open to the network if either is."""
+    by_port: dict[int, Listen] = {}
+    for one in found:
+        seen = by_port.get(one.port)
+        if seen is None or (one.public and not seen.public):
+            by_port[one.port] = one
+    return tuple(sorted(by_port.values(), key=lambda one: one.port))
+
+
+def programs(folder: Path, skip: Collection[int] = ()) -> tuple[tuple[Program, ...], Note | None]:
+    """The programs listening on a port that live in the folder, not counting the processes in `skip`."""
+    root = os.path.realpath(folder)
+    roots, home = (root, os.path.abspath(folder)), os.path.expanduser("~")
+    try:
+        table = psutil.net_connections("inet")
+    except (psutil.Error, OSError):
+        return (), Note(code="running.no_programs", message="The system would not list what listens on a port")
+    listening: dict[int, list[Listen]] = {}
+    for one in table:
+        if one.status == psutil.CONN_LISTEN and one.pid is not None and one.pid not in skip and one.laddr:
+            listening.setdefault(one.pid, []).append(_listen(str(one.laddr.ip), int(one.laddr.port)))
+    found: list[Program] = []
+    for pid, listens in listening.items():
+        try:
+            process = psutil.Process(pid)
+            with process.oneshot():
+                args, name, started = process.cmdline(), process.name(), process.create_time()
+                where = _where(root, process.cwd(), process.exe(), args)
+        except (psutil.Error, OSError):
+            continue  # another user's, or gone since the table was read
+        if where is None:
+            continue
+        command = shlex.join(_short(arg, roots, home) for arg in args) if args else name
+        if len(command) > COMMAND_LENGTH:
+            command = command[: COMMAND_LENGTH - 1] + "…"
+        found.append(Program(pid=pid, name=name, command=command, folder=where, listens=_merged(listens), started=started))
+    return tuple(sorted(found, key=lambda p: (p.folder, p.listens[0].port))), None
+
+
+# -- containers ----------------------------------------------------------------------------------------
+
+
+def _epoch(text: object) -> float:
+    """An engine's time (`2026-12-17T10:00:00.123456789Z`) in seconds since 1970; 0 for the one that means never."""
+    match = _TIME.match(text) if isinstance(text, str) else None
+    if match is None:
+        return 0.0
+    moment, fraction, zone = match.groups()
+    try:
+        when = datetime.fromisoformat(f"{moment}.{(fraction or '0')[:6].ljust(6, '0')}{'+00:00' if zone == 'Z' else zone}")
+    except ValueError:
+        return 0.0
+    return max(when.astimezone(UTC).timestamp(), 0.0)
+
+
+def _published(ports: object) -> tuple[Listen, ...]:
+    found: list[Listen] = []
+    if not isinstance(ports, dict):
+        return ()
+    for key, bindings in ports.items():
+        if not str(key).endswith("/tcp") or not isinstance(bindings, list):
+            continue
+        for binding in bindings:
+            number = str(binding.get("HostPort") or "") if isinstance(binding, dict) else ""
+            if number.isdigit() and 0 < int(number) < 65536:
+                found.append(_listen(str(binding.get("HostIp") or ""), int(number)))
+    return _merged(found)
+
+
+def _belongs(raw: dict, root: str) -> bool:
+    labels = raw.get("labels")
+    folder = labels.get(COMPOSE_FOLDER) if isinstance(labels, dict) else None
+    if isinstance(folder, str) and folder and _within(folder, root):
+        return True
+    mounts = raw.get("mounts")
+    return isinstance(mounts, list) and any(
+        isinstance(m, dict) and m.get("Type") == "bind" and isinstance(m.get("Source"), str) and m["Source"]
+        and _within(m["Source"], root)
+        for m in mounts
+    )  # fmt: skip
+
+
+def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | None:
+    identity, name = raw.get("id"), raw.get("name")
+    if not isinstance(identity, str) or not _ID.fullmatch(identity) or not isinstance(name, str):
+        return None
+    found = raw.get("labels")
+    labels: dict = found if isinstance(found, dict) else {}
+    said = raw.get("state")
+    said = said if isinstance(said, dict) else {}
+    state = str(said.get("Status") or "")
+    health = said.get("Health")
+    return Container(
+        engine=engine, id=identity, name=name.lstrip("/"), image=str(raw.get("image") or ""),
+        service=str(labels.get(COMPOSE_SERVICE) or ""), state=state, running=state in ("running", "restarting"),
+        health=str(health.get("Status") or "") if isinstance(health, dict) else "",
+        listens=_published(raw.get("ports")), started=_epoch(said.get("StartedAt")),
+    )  # fmt: skip
+
+
+def _first_line(text: str) -> str:
+    line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return line[:DETAIL_LENGTH]
+
+
+class Watcher:
+    """Looks at what runs for a project. `runner` and `which` are the seams the tests use: no engine is needed."""
+
+    def __init__(self, runner: Runner = run, which: Callable[[str], str | None] = shutil.which) -> None:
+        self._run = runner
+        self._which = which
+
+    def look(self, folder: Path, skip: Collection[int] | None = None) -> Running:
+        root = os.path.realpath(folder)
+        found, note = programs(folder, own_tree() if skip is None else skip)
+        containers: list[Container] = []
+        engines: list[Engine] = []
+        for name in ENGINES:
+            binary = self._which(name)
+            if binary is None:
+                continue
+            ours, engine = self._ask(name, binary, root)  # type: ignore[arg-type]
+            containers += ours
+            engines.append(engine)
+        return Running(programs=found, containers=tuple(containers), engines=tuple(engines), notes=(note,) if note else ())
+
+    def _ask(self, name: Literal["docker", "podman"], binary: str, root: str) -> tuple[list[Container], Engine]:
+        try:
+            listed = self._run([binary, "ps", "-aq", "--no-trunc"], LIST_TIMEOUT)
+            if listed.returncode != 0:
+                return [], Engine(name=name, state="down", detail=_first_line(listed.stderr))
+            ids = [line for line in listed.stdout.split() if _ID.fullmatch(line)][:MOST_CONTAINERS]
+            if not ids:
+                return [], Engine(name=name, state="ok")
+            argv = [binary, "container", "inspect", "--format", _TEMPLATE, *ids]
+            inspected = self._run(argv, INSPECT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return [], Engine(name=name, state="down", detail="did not answer")
+        except OSError as exc:
+            return [], Engine(name=name, state="down", detail=str(exc)[:DETAIL_LENGTH])
+        if inspected.returncode != 0 and not inspected.stdout.strip():
+            return [], Engine(name=name, state="down", detail=_first_line(inspected.stderr))
+        ours: list[Container] = []
+        for line in inspected.stdout.splitlines():
+            try:
+                raw = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(raw, dict) and _belongs(raw, root) and (one := _container(name, raw)) is not None:
+                ours.append(one)
+        return ours, Engine(name=name, state="ok")
+
+    def log(self, folder: Path, engine: str, container_id: str) -> str:
+        """The end of a container's output, for a container the project's own list holds. A Refusal otherwise."""
+        binary = self._which(engine) if engine in ENGINES else None
+        if binary is None or not _ID.fullmatch(container_id):
+            raise Refusal("no such container here", "running.not_here")
+        ours, _ = self._ask(engine, binary, os.path.realpath(folder))  # type: ignore[arg-type]
+        if container_id not in {c.id for c in ours}:
+            raise Refusal("no such container here", "running.not_here")
+        try:
+            done = self._run([binary, "logs", "--tail", str(LOG_LINES), container_id], LOG_TIMEOUT, True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refusal("the engine would not give the output", "running.log_failed", detail=str(exc)[:DETAIL_LENGTH]) from exc
+        if done.returncode != 0:
+            raise Refusal("the engine would not give the output", "running.log_failed", detail=_first_line(done.stdout))
+        text = "".join(_ANSI.sub("", done.stdout).splitlines(keepends=True)[-LOG_LINES:])
+        if len(text) > LOG_LENGTH:
+            text = text[-LOG_LENGTH:].partition("\n")[2]  # from a whole line
+        return text
