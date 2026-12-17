@@ -13,7 +13,7 @@ again, so a number the user saw and the system has given to something else is ne
   leaves the environment out; no shell, never a word that came from outside. The output of a container is read
   only for a container the project's own list holds.
 - What a command's containers came to is watched after it (`after_start`): those it started, and the services it asks
-  about (`docker compose ps` leaves out the ones that ended; decisions 136, 139 and 141). A command that was to run inside
+  about (`docker compose ps` leaves out the ones that ended; decisions 136, 139, 141 and 145). A command that was to run inside
   one that does not run is told so (`shut_out`, decision 144).
 - Looking never raises: what cannot be read is said (an engine that does not answer is `down`), the rest is shown.
 """
@@ -128,6 +128,7 @@ class Container(BaseModel):
     error: str = ""  # why the engine could not start it, as the engine says it
     kept_out: tuple[str, ...] = ()  # where in it folders are mounted that SELinux keeps it from reading
     ran: tuple[str, ...] = Field(default=(), exclude=True)  # its program and arguments; not for the window, a password may be there
+    says: str = Field(default="", exclude=True)  # what its health check said when it last failed; not for the window either
 
 
 class Asks(BaseModel):
@@ -163,7 +164,8 @@ class Started(BaseModel):
     # Ended with an error, start again and again, or were never started; with their output.
     fell: tuple[tuple[Container, str], ...] = ()
     silent: tuple[tuple[Container, str], ...] = ()  # run, but nothing answers on any port they publish; with their output
-    last: dict[str, float] = {}  # of those that do not work, by id: when each ended, or wrote its last line
+    unwell: tuple[tuple[Container, str], ...] = ()  # run, but their health check fails; with what it said last
+    last: dict[str, float] = {}  # of those that do not work, by id: when each ended, wrote its last line, or (unwell) was started
     started: tuple[str, ...] = ()  # the ids of those the command started; the others it only asks about
     none: bool = False  # no service of a compose file here has a container, at work or not
     watched: float = AFTER_START  # seconds they were looked at
@@ -171,7 +173,7 @@ class Started(BaseModel):
     @property
     def failed(self) -> bool:
         """Something does not work. One that runs and wrote nothing may be there to work in (`sleep infinity`)."""
-        return bool(self.fell) or any(log.strip() for _, log in self.silent)
+        return bool(self.fell or self.unwell) or any(log.strip() for _, log in self.silent)
 
 
 class Engine(BaseModel):
@@ -473,6 +475,13 @@ def _ran(raw: dict) -> tuple[str, ...]:
     return tuple(str(word) for word in (program, *(arguments if isinstance(arguments, list) else ())) if word)
 
 
+def _says(health: object) -> str:
+    """What a container's health check said when it last failed."""
+    log = health.get("Log") if isinstance(health, dict) else None
+    failed = [one for one in log if isinstance(one, dict) and one.get("ExitCode")] if isinstance(log, list) else []
+    return _ANSI.sub("", str(failed[-1].get("Output") or "")) if failed else ""
+
+
 def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | None:
     identity, name = raw.get("id"), raw.get("name")
     if not isinstance(identity, str) or not _ID.fullmatch(identity) or not isinstance(name, str):
@@ -489,7 +498,7 @@ def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | No
         health=str(health.get("Status") or "") if isinstance(health, dict) else "",
         listens=_published(raw.get("ports")), started=_epoch(said.get("StartedAt")), ended=_epoch(said.get("FinishedAt")),
         exit_code=said["ExitCode"] if isinstance(said.get("ExitCode"), int) else 0,
-        error=str(said.get("Error") or "")[:DETAIL_LENGTH], kept_out=_kept_out(raw), ran=_ran(raw),
+        error=str(said.get("Error") or "")[:DETAIL_LENGTH], kept_out=_kept_out(raw), ran=_ran(raw), says=_says(health),
     )  # fmt: skip
 
 
@@ -624,14 +633,16 @@ class Watcher:
                 break
             time.sleep(step)
         fell = [c for c in mine if c.id in again or (not c.running and (c.exit_code != 0 or not c.started))]
-        left = [c for c in mine if c not in fell and c not in shut]
+        unwell = [c for c in steady if c.health == "unhealthy" and c not in shut]
+        left = [c for c in mine if c not in fell and c not in shut and c not in unwell]
         if not mine:
             return Started(none=asks is not None and asks.file and not some)
         return Started(
             up=tuple(c for c in left if c.running or c.state == "paused"),
             finished=tuple(c for c in left if c.state in ("exited", "stopped")),
             fell=tuple((c, self._end_of(folder, c)) for c in fell), silent=tuple((c, self._end_of(folder, c)) for c in shut),
-            last=last | {c.id: c.ended for c in fell}, started=tuple(c.id for c in mine if c.started >= since), watched=watched,
+            unwell=tuple((c, c.says) for c in unwell), started=tuple(c.id for c in mine if c.started >= since), watched=watched,
+            last=last | {c.id: c.ended for c in fell} | {c.id: c.started for c in unwell},
         )  # fmt: skip
 
     def _meant(self, root: str, where: str, since: float, asks: Asks | None) -> tuple[list[Container], bool]:

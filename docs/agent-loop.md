@@ -173,7 +173,8 @@ The same way in every language, never per framework:
   (`running.Watcher.after_start`; decision 136); one that fell makes the step a failure, and so does one that runs while
   nothing in it answers on its ports (decision 139). A command that asks about the containers (`docker compose ps`,
   `docker ps`) gets the same facts on the services of the project's compose file, which its list leaves out; a check that
-  only lists them does not pass when one does not work, and goes to the model at once (decision 141). A command that was to
+  only lists them does not pass when one does not work, and goes to the model at once (decision 141). A service that the engine
+  calls `unhealthy` does not work, and the result gives what its health check said (decision 145). A command that was to
   run inside a container that does not run (`docker compose exec`) is told why, with the command that runs it in a new one
   (`running.Watcher.shut_out`; decision 144). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against

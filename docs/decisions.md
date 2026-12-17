@@ -3330,3 +3330,19 @@ answer of compose is `service "deskflow-worker" is not running`. The last repeat
   open (`<command>`): a wrong guess at its words would be another command.
 
 Rejected: the same advice in every report on the services. Few of those reports need it, and the model pays for each.
+
+## 145. A service whose health check fails does not work (2026-12-17)
+
+At the end of a DeskFlow run (Qwen3.5 9B) `docker compose ps` showed `app ... (unhealthy)`. Meitapo's own line under it said
+"Running: app", and the model reported that the app works. The health check in the Dockerfile calls `requests`, which the
+image does not have. The window already marked that container as not well.
+
+- **`unhealthy` is not at work**, like a container in which nothing answers (decision 139): a last check that lists the services
+  does not pass with one, and the repair goes on.
+- **The result gives what the check said** (`No module named 'requests'`), not the program's own output, which shows nothing
+  wrong, and where a container has such a check from: `healthcheck:` in the compose file or `HEALTHCHECK` in the Dockerfile.
+- **Only the engine's verdict counts.** While it is `starting` the check may fail because the program is not up yet, so nothing
+  is said. Docker needs up to a minute and a half for a verdict with the settings of that project (a check every 30 s,
+  three tries), and a command's result does not wait for it.
+
+Not covered: a task that ends before the verdict. Its last check passes with the service still `starting`.

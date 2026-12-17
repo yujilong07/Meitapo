@@ -152,6 +152,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     that has ended (Qwen3.5 9B, DeskFlow)          that runs the same in a new container of its image
     (the app) installs on the computer a package   not for a container: the diagnosis sees the compose
     that a container lacks                         file, the manifest and the project's file it names
+    reports a service as working that the list     not at work: the result gives the words of the health
+    shows `(unhealthy)` (Qwen3.5 9B, DeskFlow)     check that fails, and a last check does not pass
     looks at containers after an edit that they    told that what they wrote is from before the change,
     have not run with (Qwen3.5 9B, DeskFlow)       with the command that starts them again
     repairs the code for what the computer does    told that SELinux keeps the containers from
@@ -938,6 +940,38 @@ def test_a_list_of_what_runs_is_no_passed_check(home: Path, tmp_path: Path):
     ran = [(c.app, c.status) for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
     assert ran == [(True, "error")] * 3 and chat.messages[-1].content == "worker не працює."
     assert [m.detail["reason"] for m in chat.messages if m.kind == "stuck"] == ["check_failed"]
+
+
+def test_reports_a_service_whose_health_check_fails_as_working(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): "App works", with `(unhealthy)` beside it in the list. The check in its Dockerfile
+    needs a package that the image has not. The last check says so, in the words of the health check."""
+    tool, command = _engine(home)
+    said = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'requests'\n"
+
+    class Unwell(_Containers):
+        def _started(self, since: float) -> running.Started:
+            came = super()._started(since)
+            if came.fell:
+                return came
+            app = came.up[1].model_copy(update={"service": "app", "health": "unhealthy"})
+            well = "requests" in (self.folder / "Dockerfile").read_text()
+            return came.model_copy(update={"up": (*came.up, app)} if well else {"unwell": ((app, said),), "last": {app.id: since}})
+
+    (tool / "Dockerfile").write_text("FROM python\nRUN pip install fastapi\n")
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    fix = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "arq run worker", "new_text": "arq worker"})
+    add = call("edit_file", {"path": "~/tool/Dockerfile", "old_text": "fastapi", "new_text": "fastapi requests"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool контейнери не запускаються. Виправ.",
+        [sse(fix), sse(up), words("Усе працює."), sse(add), sse(up), words("Готово."), words("Тепер працюють.")],
+        guided=[json.dumps({"command": command.replace("up -d", "ps")})], trusted=(("tool", "auto"),), containers=Unwell(tool),
+    )  # fmt: skip
+    ran = [(c.app, c.status, c.output) for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert [(app, status) for app, status, _ in ran] == [(True, "error"), (False, "error"), (True, "error"), (False, "done"), (True, "done")]
+    last = ran[2][2]
+    assert "app runs, but its health check" in last and "No module named 'requests'" in last and "HEALTHCHECK" in last
+    assert last.rstrip().splitlines()[-1] == "Unhealthy: app (ModuleNotFoundError: No module named 'requests')"
+    assert chat.messages[-1].content == "Тепер працюють." and kinds(chat, "stuck") == []
 
 
 def test_an_empty_list_of_what_runs_is_no_passed_repair(home: Path, tmp_path: Path):
