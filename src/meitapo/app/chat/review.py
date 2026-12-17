@@ -207,7 +207,9 @@ async def _verify(
     policy = self._policy_for(chat.id)
     base_url = self._base_url()
     code = [p for p in dict.fromkeys(changed) if p.suffix in facts.CODE_SUFFIXES or p.name in _manifests()]
-    again = repro is not None and ran  # the same check, on what the commands changed
+    # The same check, on what the commands or the edits changed: in a repair the failing check says whether a file
+    # of any kind (a template, a compose file) fixed it; only a first check of a new change needs a language.
+    again = repro is not None and (ran or any(p.is_relative_to(repro[0]) for p in changed))
     if policy is None or base_url is None or not (code or again):
         return None
     root: Path | None

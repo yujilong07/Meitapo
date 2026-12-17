@@ -3047,3 +3047,17 @@ be applied.
 Not taken: raising `FIX_ROUNDS` (a constant tuned on a laptop, and it would lengthen every unsolvable failure, not only
 installs); asking the model to name all missing packages at once (one action per answer keeps its output checkable);
 reading `# psycopg2-binary must NOT be installed` out of the requirements file (a rule for one file's comment style).
+
+## 133. A repair is checked again after any file it changed (2026-12-17)
+
+A page answered 500; the model's one edit, in a Jinja template (`base.html`), was the right one. It then failed to start the
+server itself (`run_command` cannot leave one running), was stopped as stuck, and the app never ran its own check on the page:
+`_verify` runs for files of a programming language and for manifests, and a template is neither. The task ended with the
+user not knowing that the page worked. The same holds for a compose file, a SQL file, a stylesheet.
+
+In a repair (a failing check is known) any file changed under the check's folder is now a reason to run that check
+again; `ran` (a command that changed the environment) already was. A task that is not a repair keeps the language rule:
+it has no check to run on a template, and guessing one from an HTML file would turn a page's text into a build.
+
+Not taken: adding `.html`, `.yml`, `.sql` to `CODE_SUFFIXES` (it also feeds the review, which reads code, and the
+outline of names the model is shown).

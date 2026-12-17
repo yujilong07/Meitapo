@@ -120,6 +120,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     answers the diagnosis with no cause and give_up  asked again, told so; a second one ends the check
     or with `old` lines the file does not have      (a give_up with its cause is its judgement)
     (Qwen3.5 9B, DeskFlow: 6 of 81 answers)
+    fixes a page by editing its template, then is     the failing check is run again after any file the
+    stopped as stuck (Qwen3.5 9B, DeskFlow)         repair changed, a template or compose file too
     installs what a project lacks one package per    an install gives its round back (six at most);
     round (Qwen3.5 9B, DeskFlow: 3 of 4 rounds)     the packages it installed are written into the
                                                    requirements file, an extra (`pydantic[email]`) too
@@ -648,6 +650,28 @@ def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path,
     checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
     assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's command
     assert kinds(chat, "stuck") == []
+
+
+def test_a_repair_that_only_changed_a_template_is_checked_again(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the page answered 500 and the model's one edit, in `base.html`, was the right
+    one; it could not run the server itself, was stopped as stuck, and the app never ran its own check on the page:
+    only files of a language count as code, and a template is none. In a repair whose check is known, any file the
+    model changed in the project is a reason to run that check again."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("import sys\nsys.exit('broken' in open('page.html').read() and 'the page is broken')\n")
+    (tool / "page.html").write_text("<p>broken</p>\n")
+    command = f"{shlex.quote(sys.executable)} main.py"
+    fix = call("edit_file", {"path": "~/tool/page.html", "old_text": "broken", "new_text": "fine"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool програма падає. Виправ.",
+        steps=[sse(fix), words("Готово: сторінку виправлено.")],
+        guided=[json.dumps({"command": command}), _GIVE_UP],
+        trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
+    assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's edit
+    assert kinds(chat, "stuck") == [] and kinds(chat, "handoff") == ["no_fix"]
 
 
 def test_a_pip_install_that_the_requirements_file_lacks_is_told_to_the_model(home: Path, tmp_path: Path):

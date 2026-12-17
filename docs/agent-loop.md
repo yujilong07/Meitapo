@@ -109,7 +109,9 @@ questions are answered in words, as the model would answer them on its own.
 - **The app's own work ends as the model's does** (decision 72): a build or a repair
   that passes its check goes through the user's end hooks and the supervisor; what they
   find goes to the model's loop as a note.
-- **Code changed inside a project** is checked before the final words (`_verify`).
+- **Code changed inside a project** is checked before the final words (`_verify`). In a repair, whose failing check is
+  known, a change to any file of the project (a template, a compose file) is checked too: only the first check of a new
+  change needs the file to be a language's (decision 133).
 - **A check the app cannot fix** (same failure again, a second refused fix, out of
   rounds) is handed back to the model's tool loop with the failure (`HANDOFF`,
   `MAX_HANDOFFS`). A server's failure comes without a command to run (`HANDOFF_SERVER`):

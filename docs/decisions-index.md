@@ -133,3 +133,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 128. What a repair is told as facts: settings, what pip left out, the edit around a masked secret, what `git add` would commit (2026-12-17)
 - 131. A diagnosis that gave nothing is asked again; a stopped server's note shows the request (2026-12-17)
 - 132. The diagnosis's steps are finished by the app: edits around secrets, installs recorded, installs not counted (2026-12-17)
+- 133. A repair is checked again after any file it changed (2026-12-17)
