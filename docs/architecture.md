@@ -50,8 +50,9 @@ the internet except model downloads and, when the user approves it, web search.
    │                 jira/api.py holds the rules and the requests; decision 95)
    ├──► app/notifier.py (the system's notification when the window asks: a task ended or
    │                     waits while the window is not in front; decision 71)
-   ├──► app/chat.py  (chats, the task queue, the agent loop; tasks in app/tasks.py,
-   │                  projects and their features in app/projects.py)
+   ├──► app/chat/    (chats, the task queue, the agent loop: service.py is ChatService, the loop's pieces are the
+   │                  modules beside it; tasks in app/tasks.py, projects and their features in app/projects.py;
+   │                  decision 126)
    │       ├── app/project_files.py a project's memory and skills, read and saved by the user
    │       └── app/folders.py      opens a project's folder in the file manager (a desktop action)
    │       ├── agent/tools.py      the model's tools (files, commands, web)

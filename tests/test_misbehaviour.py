@@ -216,8 +216,10 @@ import httpx
 import pytest
 from scripted import call, cut, run_task, sse, words
 
-from meitapo.agent import trial
+from meitapo.agent import guided, trial
 from meitapo.app import chat as chat_module
+from meitapo.app.chat import execution as chat_execution
+from meitapo.app.chat import turn as chat_turn
 from meitapo.app.chat import Message, ToolCall
 from meitapo.app.events import EventBus
 from meitapo.app.explainer import Explainer
@@ -306,7 +308,7 @@ def test_fails_step_after_step(home: Path, tmp_path: Path):
 
 
 def test_never_finishes(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(chat_module, "MAX_STEPS", 4)
+    monkeypatch.setattr(chat_turn, "MAX_STEPS", 4)  # where the loop reads it
     reads = [sse(call("read_file", {"path": path})) for path in ("~/project/notes.txt", "~/project/src/app.py")]
     chat, model = run_task(
         home, tmp_path, "що в проекті?",
@@ -1279,7 +1281,7 @@ def test_a_specification_that_mentions_errors_is_not_a_repair(home: Path, tmp_pa
     assert kinds(chat, "push") == []
     assert (chat.messages[-1].kind, chat.messages[-1].content) == ("question", asked)
     # A repair said where requests say it, after pasted text, is still a repair.
-    assert chat_module.guided.wants_repair("x = 1\n" * 200 + "Traceback ... ValueError\nВиправ це")
+    assert guided.wants_repair("x = 1\n" * 200 + "Traceback ... ValueError\nВиправ це")
 
 
 def _project_chat(folder: str):
@@ -2120,8 +2122,8 @@ def test_runs_the_checks_command_itself_after_the_app_hands_it_back(home: Path, 
 
 
 def test_takes_a_server_it_started_for_still_running(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    real = chat_module.run_command
-    monkeypatch.setattr(chat_module, "run_command", lambda command, **kwargs: real(command, **{**kwargs, "timeout": 2}))
+    real = chat_execution.run_command
+    monkeypatch.setattr(chat_execution, "run_command", lambda command, **kwargs: real(command, **{**kwargs, "timeout": 2}))
     serve = "print('Uvicorn running on http://127.0.0.1:8000', flush=True); import time; time.sleep(30)"
     started = call("run_command", {"command": f"{shlex.quote(sys.executable)} -c {shlex.quote(serve)}", "cwd": "~/project"})
     chat, _ = run_task(home, tmp_path, "запусти сервер і скажи, чи відповідає", [sse(started), words("Зупинився.")])

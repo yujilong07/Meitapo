@@ -6,7 +6,7 @@ repeat themselves, ask the user what they could look up, or declare success with
 trying. So the app leads builds and repairs, and checks what the model does; plain
 questions are answered in words, as the model would answer them on its own.
 
-## The loop (`app/chat.py` `_turn`)
+## The loop (`app/chat/turn.py` `_turn`)
 
 - **A step is a tool call or words** (`tool_choice: auto`, decision 18). Words are the
   answer, in one request. The control actions are `ask_user` and `build_project`

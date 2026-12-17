@@ -12,7 +12,7 @@ folder" requests:
          holds the files written so far (so imports and names agree)
       -> exact checks (syntax, classic mistakes) -> repair from the error, ≤ 2 times
       -> the user approves each file as a diff
-      -> check, the same way for every language (app/chat.py drives it): install
+      -> check, the same way for every language (app/chat/ drives it): install
          the dependencies and run the static check of its toolchain
          (agent/toolchains.py), then a trial run that starts the program as its
          user would and uses it (agent/trial.py)
