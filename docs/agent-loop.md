@@ -170,7 +170,8 @@ The same way in every language, never per framework:
   waited for, up to 120 s; cut off there, it neither passed nor failed (`unfinished`). A container engine's
   command runs in the project's folder, not in a copy (`works_outside`; decision 135). After a
   command that started containers its result says which run and which fell, with the end of their output
-  (`running.Watcher.after_start`; decision 136); one that fell makes the step a failure. If the project is too large to
+  (`running.Watcher.after_start`; decision 136); one that fell makes the step a failure, and so does one that runs while
+  nothing in it answers on its ports (decision 139). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against
   the user's original files as a fallback.
 - A plan of text documents has nothing to run: a start command that names a `.txt`, `.md`,

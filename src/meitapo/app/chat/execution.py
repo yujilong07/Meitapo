@@ -183,21 +183,28 @@ def _came_to(came: running.Started) -> str:
         return ", ".join(sorted(c.service or c.name for c in some))
 
     text = ""
-    if came.up or came.finished or came.fell:
-        text = f"\n[Meitapo] The containers it started, {running.AFTER_START:.0f} s later. Running: {names(came.up) or 'none'}."
+    bad = len(came.fell) + len(came.silent)
+    if came.up or came.finished or bad:
+        text = f"\n[Meitapo] The containers it started, {came.watched:.0f} s later. Running: {names(came.up) or 'none'}."
     if came.finished:
         text += f" Ended with exit code 0: {names(came.finished)}."
-    last = []
-    for container, log in came.fell:
+    last: dict[str, list[str]] = {}
+    for container, log in (*came.fell, *came.silent):
         name, lines = container.service or container.name, [line.strip() for line in log.splitlines() if line.strip()]
-        how = "starts again and again" if container.running else f"ended with exit code {container.exit_code}"
-        text += f"\n--- {name} {how}. The end of its output:\n{_clip_start(log.strip(), FELL_CHARS // len(came.fell))}"
-        last.append(f"{name} ({lines[-1][:200] if lines else how})")
-    shut = [c for c in (*came.up, *(c for c, _ in came.fell)) if c.kept_out]
+        how, state = f"ended with exit code {container.exit_code}", "Not running"
+        if (container, log) in came.silent:
+            ports = ", ".join(str(one.port) for one in container.listens)
+            how, state = f"runs, but nothing in it answers on port {ports}", "Not answering"
+        elif container.running:
+            how = "starts again and again"
+        said = f" The end of its output:\n{_clip_start(log.strip(), FELL_CHARS // bad)}" if lines else " It wrote nothing."
+        text += f"\n--- {name} {how}.{said}"
+        last.setdefault(state, []).append(f"{name} ({lines[-1][:200] if lines else how})")
+    shut = [c for c in (*came.up, *(c for c, _ in (*came.fell, *came.silent))) if c.kept_out]
     if shut:
         where = "; ".join(f"{', '.join(c.kept_out)} in {c.service or c.name}" for c in shut)
         text += KEPT_OUT.format(where=where, example=shut[0].kept_out[0])
-    return text + (f"\nNot running: {'; '.join(last)}" if last else "")
+    return text + ("\n" + ". ".join(f"{state}: {'; '.join(names)}" for state, names in last.items()) if last else "")
 
 
 def _clip_start(text: str, limit: int) -> str:
@@ -478,7 +485,8 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         if code == 0 and self._containers is not None and permissions.runs(original_command, running.PROGRAMS):
             folder = project_root if command.cwd.is_relative_to(project_root) else command.cwd
             came = await asyncio.to_thread(self._containers.after_start, folder, began - 1)
-            fell = bool(came.fell)
+            # One that wrote nothing may be there to work in (`sleep infinity`): told, and no failure.
+            fell = bool(came.fell) or any(log.strip() for _, log in came.silent)
             output += _came_to(came)
             call.command = call.command.model_copy(update={"output": output})
         summary = "timed out and was stopped" if code is None else f"exit code {code}"

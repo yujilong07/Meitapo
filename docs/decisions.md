@@ -3188,3 +3188,29 @@ sees the real change and approves it. A whole file written with stand-ins is sti
 
 Not taken: not hiding placeholder-like passwords (`deskflow:deskflow`); the owner left that as it is until it is a problem for
 a user, and with this it is none for an edit.
+
+## 139. A container that runs but does not answer is not said to run (2026-12-17)
+
+After decision 136 the result of `docker compose up -d` told Qwen3.5 9B "Running: app, postgres, redis", and it worked on the
+fourth container for four minutes. The app had died on an import a second after its start. `uvicorn --reload` is two
+processes: the one that waits for a change of the code lives on, and a container lives as long as its first process. Nodemon,
+Flask's reloader and a shell script that starts a server do the same. Our own note said more than was known.
+
+- **A container that publishes ports is asked whether anything answers there** (`running._nobody_answers`). The app opens a
+  connection on this computer and sends nothing. When nobody listens inside, the engine's proxy drops it within
+  milliseconds, or it is refused; a server keeps it open or speaks first. One answering port of several is enough. No port,
+  or no clear answer: nothing is claimed.
+- **One that is still starting is waited for**: while it goes on writing what it does, up to 60 s. It is reported after 8 s
+  without a word.
+- **The result says that it runs, that nothing in it answers on its port, and the end of its output**, and the step is a failure,
+  also in a repair's check. One that wrote nothing at all (`sleep infinity`, a container to work in) is reported the same way and
+  is no failure.
+
+Not covered: a server that dies after it opened its port while its parent holds it, and one that answers with errors (the
+request of a check shows that); a container without published ports.
+
+Not taken: looking for error words in the output of every container (each framework writes its own, and a healthy server
+logs errors too); the image's health check (many have none, and the one of DeskFlow was itself broken).
+
+The same run put `:z` (decision 136) on a volume that has no folder of the computer (`/app/.venv:z`), which the engine refuses,
+then took it off both. The note now says that such a line stays as it is.

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -158,6 +160,7 @@ class Engines:
         self.have = {"docker": docker, "podman": podman}
         self.down: dict[str, str] = {}
         self.log = "line one\nline two\n"
+        self.last_said = "2026-12-17T10:00:02Z"  # when the last line of it was written
         self.refuse_action = ""  # what the engine says when it will not start or stop
         self.asked: list[list[str]] = []
 
@@ -176,6 +179,8 @@ class Engines:
             wanted = [a for a in argv if len(a) == 64 and all(h in "0123456789abcdef" for h in a)]
             return subprocess.CompletedProcess(argv, 0, "".join(json.dumps(c) + "\n" for c in mine if c["id"] in wanted), "")
         if argv[1] == "logs":
+            if "--timestamps" in argv:
+                return subprocess.CompletedProcess(argv, 0, f"{self.last_said} line two\n" if self.log else "", "")
             return subprocess.CompletedProcess(argv, 0, self.log, "")
         if argv[1] in ("start", "stop", "restart"):
             return subprocess.CompletedProcess(argv, 1 if self.refuse_action else 0, argv[2] + "\n", self.refuse_action)
@@ -244,6 +249,59 @@ def test_a_command_that_started_no_container_is_not_waited_for(tmp_path: Path):
     began = time.monotonic()
     seen = watch(engines).after_start(tmp_path, since=running._epoch("2026-12-17T10:00:00Z"), wait=30)
     assert time.monotonic() - began < 5 and seen == running.Started()
+
+
+@pytest.fixture
+def ports() -> Iterator[dict[str, int]]:
+    """Ports of this computer as an engine publishes them: `served` has a server that waits for a request; behind `shut`
+    nothing listens in the container, and the engine's own proxy takes the connection and drops it; `refused` is the same
+    with an engine that has no proxy."""
+    served, shut, refused = socket.create_server(("127.0.0.1", 0)), socket.create_server(("127.0.0.1", 0)), socket.socket()
+    refused.bind(("127.0.0.1", 0))
+
+    def drop() -> None:
+        while True:
+            try:
+                shut.accept()[0].close()
+            except OSError:
+                return
+
+    threading.Thread(target=drop, daemon=True).start()
+    yield {name: s.getsockname()[1] for name, s in (("served", served), ("shut", shut), ("refused", refused))}
+    for one in (served, shut, refused):
+        one.close()
+
+
+def publishes(*numbers: int) -> dict:
+    return {f"{n}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(n)}] for n in numbers}
+
+
+@pytest.mark.parametrize(
+    ("published", "silent"), [(["served"], False), (["shut"], True), (["refused"], True), (["shut", "served"], False), ([], False)]
+)
+def test_says_which_container_runs_and_does_not_answer(tmp_path: Path, ports: dict[str, int], published: list[str], silent: bool):
+    """A container lives as long as its first process: `uvicorn --reload` outlives the app that died on an import."""
+    app = box("app", labels={COMPOSE: str(tmp_path)}, ports=publishes(*(ports[name] for name in published)))
+    engines = Engines([app])
+    seen = watch(engines).after_start(tmp_path, since=running._epoch("2026-12-17T10:00:00Z"), wait=0.1, step=0.05)
+    assert [c.name for c in seen.up] == ([] if silent else ["app"]) and seen.fell == ()
+    assert [(c.name, log) for c, log in seen.silent] == ([("app", engines.log)] if silent else [])
+
+
+def test_one_that_is_still_starting_is_waited_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A database that makes its files, a program that compiles: it writes what it does, and answers later."""
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    engines = Engines([box("db", labels={COMPOSE: str(tmp_path)}, ports=publishes(held.getsockname()[1]))])
+    engines.last_said = "2999-01-01T00:00:00Z"  # it goes on writing
+    threading.Timer(0.5, held.listen).start()
+    seen = watch(engines).after_start(tmp_path, since=running._epoch("2026-12-17T10:00:00Z"), wait=0.1, step=0.05)
+    assert [c.name for c in seen.up] == ["db"] and seen.silent == () and seen.watched >= 0.4
+    held.close()
+
+    monkeypatch.setattr(running, "UNTIL_ANSWERS", 0.3)  # not for ever
+    seen = watch(engines).after_start(tmp_path, since=running._epoch("2026-12-17T10:00:00Z"), wait=0.1, step=0.05)
+    assert [c.name for c, _ in seen.silent] == ["db"]
 
 
 
