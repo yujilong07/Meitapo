@@ -44,6 +44,30 @@ def test_a_setting_the_failing_file_reads_comes_with_the_sample_value(tmp_path: 
     assert "DATABASE_URL" in found and "app/database.py" in found
     assert "postgresql://deskflow:deskflow@localhost:5432/deskflow" in found
     assert ".env.example" in found
+    assert "change a value in .env.example" in found  # the real .env is the user's; the sample is what a check runs with
+
+
+def test_a_value_that_differs_from_the_default_in_the_code_says_which_wins(tmp_path: Path):
+    """The code's own default was right (`postgresql+asyncpg://`), the sample's value overrode it (`postgresql://`),
+    and Qwen3.5 9B (DeskFlow) read the default as the setting: it edited the line that was already correct. Both are
+    given, with the one the program gets."""
+    root = project(tmp_path)
+    found = facts.settings(trace(root, "app/database.py"), root)
+    assert "default in the code: postgresql+asyncpg://user:pass@localhost/deskflow" in found
+    assert "used only when the setting is not given" in found
+    (root / ".env.example").write_text("DATABASE_URL=postgresql+asyncpg://user:pass@localhost/deskflow\n")
+    same = facts.settings(trace(root, "app/database.py"), root)
+    assert "default in the code" not in same  # one value: nothing to tell apart
+
+
+def test_a_setting_with_no_value_in_the_sample_still_gives_the_default(tmp_path: Path):
+    root = project(tmp_path)
+    (root / ".env.example").write_text("REDIS_URL=redis://localhost\n")
+    found = facts.settings(trace(root, "app/database.py"), root)
+    assert "no value in the sample" in found and "default in the code: postgresql+asyncpg://" in found
+    (root / "app" / "main.py").write_text("const url = process.env.API_URL || 'http://localhost:9000';\n")
+    js = facts.settings("main.py\n  File app/main.py line 1", root)
+    assert "default in the code: http://localhost:9000" in js
 
 
 def test_a_setting_only_other_files_read_is_left_out(tmp_path: Path):

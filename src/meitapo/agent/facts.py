@@ -101,8 +101,11 @@ _SETTING_READ = re.compile(
     rf"(?:getenv|Getenv|environ(?:\.get|\.fetch)?|env::var|ENV(?:\.fetch)?|process\.env)\s*[\[(]\s*['\"]({_ENV_NAME})['\"]"
     rf"|process\.env\.({_ENV_NAME})\b"
 )
+# What follows a read, when the code gives the setting a value of its own: `, "x"` (getenv, environ.get), `|| 'x'`,
+# `?? 'x'` (JS), `or "x"` (Python).
+_DEFAULT = re.compile(r"\s*(?:,|\|\||\?\?|\bor\b)\s*['\"]([^'\"\n]*)['\"]")
 MAX_SETTINGS = 8
-MAX_VALUE = 120  # characters of a sample's value that are shown
+MAX_VALUE = 120  # characters of a value that are shown
 
 
 def settings(output: str, root: Path) -> str:
@@ -112,12 +115,18 @@ def settings(output: str, root: Path) -> str:
     The real `.env` is never read (decision 119); the sample is what is meant to be shared."""
     text = output.replace("\\", "/")
     reads: dict[str, str] = {}
+    defaults: dict[str, str] = {}  # the value the code itself falls back to
     for path in code_files(root):
         relative = path.relative_to(root).as_posix()
         if relative not in text:
             continue
-        for match in _SETTING_READ.finditer(_read(path)):
-            reads.setdefault(match.group(1) or match.group(2), relative)
+        source = _read(path)
+        for match in _SETTING_READ.finditer(source):
+            name = match.group(1) or match.group(2)
+            reads.setdefault(name, relative)
+            given_default = _DEFAULT.match(source, match.end())
+            if given_default and given_default.group(1):
+                defaults.setdefault(name, given_default.group(1))
     if not reads:
         return ""
     sample = secretfiles.sample_for(root / ".env")
@@ -126,9 +135,14 @@ def settings(output: str, root: Path) -> str:
     for name, relative in list(reads.items())[:MAX_SETTINGS]:
         value = given.get(name)
         shown = f"{value[:MAX_VALUE]}" if value is not None else "no value in the sample"
+        fallback = defaults.get(name)
+        if fallback is not None and fallback != value:
+            shown += f"; default in the code: {fallback[:MAX_VALUE]} (used only when the setting is not given)"
         lines.append(f"- {name} (read in {relative}): {shown}")
     where = (
-        f"the project's sample {sample.name} gives the values; the real file is not shown to you and may differ"
+        f"the project's sample {sample.name} gives the values and is what a check runs with; the real file is the "
+        f"user's, not shown to you, and may differ: change a value in {sample.name}, and say in your answer which "
+        "line the user changes in the real file"
         if sample is not None
         else "the project has no sample of the values; the real file is not shown to you"
     )
