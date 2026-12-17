@@ -140,6 +140,11 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     in it), in its last check too                  words; a check that only lists them does not pass
     (the app) passes a repair's last check on an   an empty list says that no service has a container; it
     empty list of containers                       fails a repair, and no other task
+    installs the package that a wrong address      the end of an output keeps the project's own lines,
+    asks for, takes it out, installs it again      and a container's failure says what the compose file
+    (Qwen3.5 9B, DeskFlow: psycopg2)               gives the settings that those lines read
+    (the app) installs on the computer a package   not for a container: the diagnosis sees the compose
+    that a container lacks                         file, the manifest and the project's file it names
     looks at containers after an edit that they    told that what they wrote is from before the change,
     have not run with (Qwen3.5 9B, DeskFlow)       with the command that starts them again
     repairs the code for what the computer does    told that SELinux keeps the containers from
@@ -1037,6 +1042,78 @@ def test_repairs_containers_that_fall_at_once(home: Path, tmp_path: Path):
     ran = [c.status for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
     assert ran == ["error", "done"]
     assert [m.detail["files"] for m in chat.messages if m.kind == "diagnosis"] == ["compose.yml"]
+    assert chat.messages[-1].content == "Тепер працюють."
+
+
+def _deep_trace(where: str) -> str:
+    """The output of a server that fell inside a library, called from the project's app/database.py in the folder `where`."""
+    library = '  File "/usr/local/lib/python3.12/site-packages/sqlalchemy/engine/create.py", line 599, in create_engine\n    dbapi = load()\n'
+    return (
+        f'Traceback (most recent call last):\n{library}  File "{where}/app/database.py", line 4, in init_db\n'
+        f"    engine = create_async_engine(URL)\n{library * 40}ModuleNotFoundError: No module named 'psycopg2'\n"
+    )
+
+
+def _deskflow(home: Path) -> tuple[Path, str, _Containers]:
+    """A project whose compose file gives its app an address for a driver it has not installed, as the app's own file reads
+    it; the command that starts it, and its container, which falls until that address is another."""
+    tool, command = _engine(home)
+    (tool / "app").mkdir()
+    (tool / "app" / "database.py").write_text(
+        'import os\n\nURL = os.getenv("DATABASE_URL", "postgresql+asyncpg://localhost/desk")\nengine = create_async_engine(URL)\n'
+    )
+    (tool / "compose.yml").write_text("services:\n  app:\n    environment:\n      - DATABASE_URL=postgresql://postgres/desk\n")
+
+    class App(_Containers):
+        def _started(self, since: float) -> running.Started:
+            app = running.Container(
+                engine="podman", id="b" * 64, name="tool-app-1", image="tool", service="app", state="exited", running=False,
+                health="", listens=(), started=since, ended=since + 1, exit_code=1,
+            )  # fmt: skip
+            if "=postgresql://" in (tool / "compose.yml").read_text():
+                return running.Started(fell=((app, _deep_trace("/app")),), last={app.id: app.ended}, started=(app.id,))
+            return running.Started(up=(app.model_copy(update={"state": "running", "running": True}),), started=(app.id,))
+
+    return tool, command, App(tool)
+
+
+def test_installs_the_package_a_wrong_address_asks_for(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow), in two runs: the app's container ended with "No module named 'psycopg2'", the model
+    added the package, was told that an async driver is needed, and took it out again. The line of app/database.py that gave
+    the address was above the cut of the output, and the address itself stood in the compose file, not where the code
+    reads it. The result keeps the project's own line and says what the compose file gives."""
+    tool, command, containers = _deskflow(home)
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    fix = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "=postgresql://", "new_text": "=postgresql+asyncpg://"})
+    chat, _ = run_task(
+        home, tmp_path, "запусти контейнери в ~/tool", [sse(up), sse(fix), sse(up), words("Працюють.")],
+        trusted=(("tool", "auto"),), containers=containers,
+    )  # fmt: skip
+    first, again = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert first.status == "error" and again.status == "done" and "DATABASE_URL" not in again.output
+    assert 'database.py", line 4, in init_db\n    engine = create_async_engine(URL)' in first.output
+    assert "DATABASE_URL (read in app/database.py): compose.yml gives the containers postgresql://postgres/desk (line 4)" in first.output
+    assert first.output.splitlines()[-1].startswith("Not running: app (ModuleNotFoundError")  # what a check compares
+
+
+def test_the_diagnosis_of_a_container_starts_from_the_projects_own_file(home: Path, tmp_path: Path):
+    """The app's check of the same project: the file the container's output names (`/app/app/database.py`) comes right after the
+    compose file, and the request holds its line and the address the container got."""
+    tool, command, containers = _deskflow(home)
+    for name in "abcdefgh":  # others that come first by name
+        (tool / "app" / f"{name}.py").write_text("x = 1\n")
+    edit = json.dumps({"cause": "the address names no async driver", "action": "edit_file", "path": "compose.yml",
+                       "old": "=postgresql://", "new": "=postgresql+asyncpg://", "content": "", "command": ""})  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "У ~/tool контейнери не запускаються. Виправ.", steps=[words("Тепер працюють.")],
+        guided=[json.dumps({"command": command}), edit], trusted=(("tool", "auto"),), containers=containers,
+    )  # fmt: skip
+    (note,) = [m for m in chat.messages if m.kind == "diagnosis"]
+    assert note.detail["files"].split(", ")[:2] == ["compose.yml", "app/database.py"]
+    assert "compose.yml gives the containers postgresql://postgres/desk" in note.detail["facts"]
+    asked = next(r for r in map(json.dumps, model.requests) if "You debug a small project" in r)
+    assert "engine = create_async_engine(URL)" in asked.partition("Project files:")[0]
+    assert not any("install" in c.arguments for m in chat.messages for c in m.tool_calls)  # here it would change nothing there
     assert chat.messages[-1].content == "Тепер працюють."
 
 

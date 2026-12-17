@@ -664,7 +664,7 @@ def run_command(
     if code is None or (stop is not None and stop.is_set()):
         _stop_group(process)
         reader.join(5)  # a program that left the group may keep the output open
-    return code, _tail(bytes(kept), cut)
+    return code, _end(bytes(kept), cut, command.cwd)
 
 
 def _stop_group(process: subprocess.Popen[bytes]) -> None:
@@ -688,11 +688,21 @@ def _found(matches: list[str], more: bool = False) -> dict[str, int]:
     return {**counts, "more": 1} if more else counts
 
 
+_CUT = "[… earlier output cut]\n"
+
+
 def _tail(data: bytes, cut: bool) -> str:
+    """The end of an output that still comes: asked for again and again, so nothing is looked up for it."""
     text = data.decode(errors="replace")
-    if cut or len(text) > OUTPUT_LIMIT:
-        text = "[… earlier output cut]\n" + text[-OUTPUT_LIMIT:]
-    return text
+    return _CUT + text[-OUTPUT_LIMIT:] if cut or len(text) > OUTPUT_LIMIT else text
+
+
+def _end(data: bytes, cut: bool, root: Path) -> str:
+    """The end of a finished command's output, with the lines that name the project's own files (facts.end_of)."""
+    text = data.decode(errors="replace")
+    if not cut and len(text) <= OUTPUT_LIMIT:
+        return text
+    return _CUT + facts.end_of(text, OUTPUT_LIMIT, root).removeprefix("[…]\n") + "\n" * text.endswith("\n")
 
 
 def _size(path: Path) -> str:

@@ -142,3 +142,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 139. A container that runs but does not answer is not said to run (2026-12-17)
 - 140. Failures in a row are told once before the tools close (2026-12-17)
 - 141. A look at the containers says which services do not work (2026-12-17)
+- 142. The end of an output keeps the project's own lines, and a container's failure says what it was given (2026-12-17)

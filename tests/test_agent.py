@@ -334,6 +334,26 @@ def test_a_command_shows_its_output_while_it_runs_and_keeps_the_end(home: Path):
     assert len(output) < OUTPUT_LIMIT + 30
 
 
+def test_a_long_output_keeps_the_projects_own_lines(home: Path):
+    """What the model sees of a command, and what a trial reports: the end, and the lines above it that name the project's
+    own files. A library's frames alone do not say what to change."""
+    from meitapo.agent import trial
+
+    project = home / "project"
+    (project / "shop").mkdir(parents=True, exist_ok=True)
+    (project / "shop" / "db.py").write_text(
+        "library = '  File \"/usr/lib/python3/site-packages/orm/load.py\", line 9, in load\\n    return fn(*args)\\n'\n"
+        "print('  File \"' + __file__ + '\", line 7, in connect\\n    engine = create(URL)\\n' + library * 90 + 'LoadError: no driver')\n"
+        "raise SystemExit(1)\n"
+    )
+    command = f"{shlex.quote(sys.executable)} shop/db.py"
+    code, output = run_command(Command(command=command, cwd=project, shown_cwd="~/project"))
+    assert code == 1 and output.startswith("[… earlier output cut]\n") and output.endswith("LoadError: no driver\n")
+    assert 'shop/db.py", line 7, in connect\n    engine = create(URL)\n[…]\n' in output and len(output) < OUTPUT_LIMIT + 30
+    tried = trial.trial(command, project, "program")
+    assert 'shop/db.py", line 7, in connect' in tried.output and tried.output.endswith("LoadError: no driver")
+
+
 def test_reads_and_searches_say_what_they_found_in_numbers(home: Path, tmp_path: Path):
     """The window shows "240 рядків", "11 збігів у 2 файлах" from numbers, not from the
     English the model reads."""
@@ -734,6 +754,20 @@ def test_the_diagnosis_sees_the_sample_of_the_settings_the_failing_code_reads(tm
     assert _with_sample(tmp_path, files)[".env.example"].startswith("DATABASE_URL=")
     (tmp_path / ".env.example").unlink()
     assert _with_sample(tmp_path, files) == files  # no sample: nothing to add
+
+
+def test_the_diagnosis_of_containers_sees_what_makes_them(tmp_path: Path):
+    """The compose file, the Dockerfile and the manifest of the packages that the image installs, then the file a path inside
+    the container names. For a program run here the manifest says nothing that its installer did not."""
+    from meitapo.app.chat import _diagnosis_files
+
+    (tmp_path / "app").mkdir()
+    for name in ("app/a.py", "app/db.py", "compose.yml", "Dockerfile", "requirements.txt"):
+        (tmp_path / name).write_text("x = 1\n")
+    output = '  File "/app/app/db.py", line 1, in <module>\nModuleNotFoundError: No module named \'jinja2\'\n'
+    files = _diagnosis_files(tmp_path, {}, output, "docker compose up -d --build", "requirements.txt")
+    assert list(files) == ["compose.yml", "Dockerfile", "requirements.txt", "app/db.py", "app/a.py"]
+    assert list(_diagnosis_files(tmp_path, {}, output, "uvicorn app.db:app", "requirements.txt")) == ["app/db.py", "app/a.py"]
 
 
 def test_a_librarys_file_name_does_not_bring_the_projects_file_of_that_name_first(tmp_path: Path):

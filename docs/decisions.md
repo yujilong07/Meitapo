@@ -3267,3 +3267,31 @@ Not covered: a service that has no container while others of the file have one, 
 Not taken: running `ps -a` in place of `ps` (the command on the card is the one the user allowed, and the list says neither why
 nor that nothing answers); the app starting the services by itself to check a fix (it changes what runs on the user's computer;
 the model does it with a command the user allows).
+
+## 142. The end of an output keeps the project's own lines, and a container's failure says what it was given (2026-12-17)
+
+An output is cut to its end, where errors are: 4000 characters of a command, 3000 of a trial and in a diagnosis, 2000 for
+the containers that fell. A trace ends inside a library, and the project's own call stands above it. In two DeskFlow runs
+(Qwen3.5 9B) 6 of the 9 outputs of the app's container that the model was given named no file of the project. One was "No module
+named 'psycopg2'": the model added the package, was told that an async driver is needed, took it out, and came round to it again.
+The line of `app/database.py` that gave the library its address had been cut, and the address itself stood in docker-compose.yml.
+
+- **One cut for every output** (`facts.end_of`). Half of the room is the end's. Then come the lines that name a line of the
+  project's own files, the last ones first, with the code that a Python trace shows below them, and the end gets what is left. The marks
+  Python draws under the code go first (a seventh of that log). What is left out is marked `[…]`. The same
+  trace written again (a container that restarts) is kept once.
+- **A file is the project's by the end of its path**: `/app/app/main.py` in a container is `app/main.py`. Not where a library or the
+  language is installed (`site-packages`, `node_modules`, `/usr/lib`). A name alone, as a JVM writes it, counts when one code
+  file of the project has it. The files to show in a diagnosis and the settings that the failing code reads are found the same
+  way; a container's paths did not match before.
+- **A container's failure says what the compose file gives it**: for each setting that the failing code reads, the value and its
+  lines in the compose file, then the code's own default. The sample (`.env.example`) is told for what the compose file
+  leaves out.
+- **A package that a container lacks is not installed on the computer.** The app's exact fix did that, and then went on to
+  diagnose pip. The diagnosis sees the manifest that the image installs, after the compose file and the Dockerfile.
+
+Not covered: a compiler's first error when hundreds follow it, and a library kept inside the project (`vendor/`), which counts as
+its own code.
+
+Not taken: leaving the library's lines out (the last ones say what it wanted, here the file of the driver it chose); a larger
+limit (each step pays for it on a weak computer, and a longer trace is cut again).
