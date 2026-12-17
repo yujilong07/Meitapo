@@ -47,6 +47,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
                                                    UI never shows a blank
     ends with only reasoning (gpt-oss calls        asked once more in words
     `answer` again in its own format)
+    a step comes out empty (its call was lost;     one more step with the tools open, told what the
+    Qwen3 1.7B said "the tools are closed")        step lacked; never "tools are closed"
     re-runs a check after a fix (not a misdeed)    allowed: the files changed in between
     never runs the failing command in a repair     the app runs it and leads the debugging
     names the failing command piped into head     the pipe is dropped: the check's own status
@@ -454,6 +456,34 @@ def test_ends_saying_nothing(home: Path, tmp_path: Path):
     assert kinds(chat, "push") == ["words_only"]  # one more chance, then the UI says so
     assert len(model.stepped) == 3
     assert chat.messages[-1].kind == "no_answer"
+
+
+def test_a_step_with_nothing_in_it_is_not_the_end_of_the_work(home: Path, tmp_path: Path):
+    """Seen with Qwen3 1.7B (a pasted DeskFlow task): a step came out empty (its call, written in a form
+    the server could not read, was lost). The app took it for the end of the work, closed the tools and
+    told the model so; the model told the user that the tools were closed and asked for a new session, and
+    said it again to the next message. An empty step now costs one more step, with the tools open."""
+    steps = [
+        words(""), sse(call("read_file", {"path": "~/project/notes.txt"})), sse(call("answer", {})),
+        words("У notes.txt дві стрічки."),
+    ]  # fmt: skip
+    chat, model = run_task(home, tmp_path, "поглянь на ~/project/notes.txt і розкажи, що там", steps)
+    assert kinds(chat, "push") == ["empty_step"]
+    assert [r["tool_choice"] for r in model.stepped[:3]] == ["auto", "auto", "auto"]  # the tools stayed open
+    note = model.stepped[1]["messages"][-1]
+    assert note["role"] == "user" and note["content"].startswith("[Meitapo] Note from the app:")
+    assert chat.messages[-1].content == "У notes.txt дві стрічки." and chat.messages[-1].kind != "no_answer"
+
+
+def test_the_note_for_last_words_does_not_say_the_tools_are_gone(home: Path, tmp_path: Path):
+    """Only this step is words (tool_choice none). A small model repeats the note to the user ("the tools are
+    closed", "open a new session") and into the next turns, so the note says what the reply lacked."""
+    steps = [sse(call("answer", {})), words(""), words("Готово.")]
+    chat, model = run_task(home, tmp_path, "що в проекті?", steps)
+    assert kinds(chat, "push") == ["words_only"]
+    note = model.stepped[2]["messages"][-1]["content"].lower()
+    assert note.startswith("[meitapo] note from the app:")
+    assert not any(word in note for word in ("closed", "unavailable", "not available", "no tools", "session"))
 
 
 def test_ends_with_only_reasoning_in_its_last_words(home: Path, tmp_path: Path):

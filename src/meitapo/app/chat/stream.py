@@ -229,6 +229,8 @@ async def _stream(
     finally:
         flush(force=True)
         if answer.content:
+            if any(name == "answer" for _, _, name, _ in _written_calls(structured.without_thoughts(answer.content))):
+                answer.detail = {**answer.detail, "wrote": "answer"}  # an `answer` call as text: the work is over
             answer.content = _clean(answer.content)
         self._save(chat)
         self._publish_message(chat, answer)
