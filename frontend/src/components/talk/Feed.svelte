@@ -18,6 +18,7 @@
   import type { Message } from "../../lib/types";
   import Composer from "../Composer.svelte";
   import CallRow from "./CallRow.svelte";
+  import Outcome from "./Outcome.svelte";
   import Plan from "./Plan.svelte";
   import StepRow from "./StepRow.svelte";
   import Supervisor from "./Supervisor.svelte";
@@ -167,6 +168,8 @@
               <code>cd {d.folder} && {d.command}</code>
               {#if d.url}<span class="open">{t("message.run_hint.open")} <code class="inline">{d.url}</code></span>{/if}
             </div>
+          {:else if b.kind === "outcome"}
+            <Outcome outcome={b.outcome} />
           {:else if b.kind === "changes"}
             <div class="card changes">
               <div class="h">
