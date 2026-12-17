@@ -98,6 +98,13 @@ the internet except model downloads and, when the user approves it, web search.
 | `eval/` | real-model scenarios | confined auto-decider; judged only from outside |
 | `frontend/` | Svelte 5 runes + TypeScript | all UI text via `lib/i18n.ts`; model output via DOMPurify |
 
+Which layer may import which is a test, not a habit (`tests/test_layers.py`, decision 122): the machine (hardware, catalog,
+calibration, download, planner, models, engines, and the leaf modules they share) knows nothing above it; `agent` knows no
+window, API or command line; the services (review, github, history, explain, jira, running, settings) know no window or
+command line; `app` holds the chats, the API and the window's server, and only `app/desktop.py` imports the native
+window; only `cli` imports the app. A lower layer never imports a higher one, so the machine's core never jumps straight
+into the window. Two imports that break it today are listed in the test as debt.
+
 ## Where state lives
 
 `~/.local/share/meitapo` (or `$MEITAPO_HOME`): `settings.json` (main model, speed,

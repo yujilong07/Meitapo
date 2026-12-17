@@ -2858,3 +2858,16 @@ Not taken: the UI checks in CI (they need a window; a virtual display and WebKit
 of work); mutation testing on every push (too slow; it will run on a schedule when it exists).
 
 Nothing has run on GitHub yet: the branch has not been pushed. The first push will show what the clean runner finds.
+
+## 122. The layers of the core are a test (2026-12-17)
+
+The owner wants the structure read in order, from the machine's core up to the window, and wants a change in one layer
+unable to reach into a distant one without anyone noticing. `tests/test_layers.py` reads every import of the source (lazy
+ones too), gives each part of the core a layer, and fails when a lower layer imports a higher one, when a new part has no
+layer, when anything but `cli` imports the command line, and when anything but `app/desktop.py` imports the native
+window. Two breaks that exist today (`review.service` takes the app's event bus; `agent.issue_draft` takes the sizes of an
+issue from `github.cli`) are named in the test: it fails for a third, and for a line that stays after its break is fixed.
+
+Not taken: a tool such as import-linter (one more dependency for what thirty lines of `ast` do, and its configuration
+would live apart from the reason); layers inside `app/` (the chats' 4,000 lines are the next thing to split, and their
+boundaries will be set by that work, not guessed first).
