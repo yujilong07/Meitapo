@@ -417,6 +417,25 @@ def test_a_look_says_which_services_do_not_work(tmp_path: Path, ports: dict[str,
     assert [c.service for c in named.up] == ["db"] and not named.failed and not named.fell
 
 
+def test_a_service_whose_health_check_fails_is_not_at_work(tmp_path: Path):
+    """The engine runs the check every half a minute and keeps what it said; `docker compose ps` shows only `(unhealthy)`."""
+    boxes = [service(name, tmp_path) for name in ("app", "web", "db")]
+    said = [{"ExitCode": 0, "Output": "fine"}, {"ExitCode": 1, "Output": "Traceback\nNo module named 'requests'\n"}]
+    boxes[0]["state"]["Health"] = {"Status": "unhealthy", "FailingStreak": 1, "Log": said}
+    boxes[1]["state"]["Health"] = {"Status": "starting", "FailingStreak": 1, "Log": said}  # it has tries left
+    boxes[2]["state"]["Health"] = {"Status": "healthy", "FailingStreak": 1, "Log": said}
+    now = watch(Engines(boxes)).after_start(tmp_path, since=time.time(), asks=running.asks("docker compose ps"))
+    assert [(c.service, says) for c, says in now.unwell] == [("app", "Traceback\nNo module named 'requests'\n")] and now.failed
+    assert [c.service for c in now.up] == ["web", "db"] and not now.fell and not now.silent
+    assert now.last[boxes[0]["id"]] == now.unwell[0][0].started  # it runs what it was started with
+    (app, *_), _ = watch(Engines(boxes)).look(tmp_path).containers, None
+    assert app.health == "unhealthy" and "requests" not in app.model_dump_json()
+
+    boxes[0]["state"]["Health"] = {"Status": "unhealthy", "Log": None}  # podman, when it keeps none
+    (one,) = watch(Engines(boxes)).after_start(tmp_path, since=time.time(), asks=running.asks("docker compose ps")).unwell
+    assert one[1] == ""
+
+
 def test_an_up_that_starts_nothing_says_what_does_not_work(tmp_path: Path, ports: dict[str, int]):
     """Everything runs already, so the command starts nothing and exits 0; what it was to bring up does not work."""
     boxes = [service("db", tmp_path), service("web", tmp_path) | {"ports": publishes(ports["shut"])}]
