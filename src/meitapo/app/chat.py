@@ -2805,14 +2805,21 @@ class ChatService:
                                 )  # fmt: skip
                                 continue
                             raise ChatError(f"model server answered HTTP {response.status_code}: {body}")
+                        finished = False  # the server said the answer ended: [DONE] or a finish_reason
                         async for line in response.aiter_lines():
                             if not line.startswith("data: "):
                                 continue
                             data = line[6:].strip()
                             if data == "[DONE]":
+                                finished = True
                                 break
                             chunk = json.loads(data)
+                            if chunk.get("error"):
+                                # The server failed on the way, after it answered 200: what was written is a piece.
+                                failure = chunk["error"]
+                                raise ChatError(str(failure.get("message") if isinstance(failure, dict) else failure)[:300])
                             for part_of in chunk.get("choices") or []:
+                                finished = finished or bool(part_of.get("finish_reason"))
                                 delta = part_of.get("delta") or {}
                                 if delta.get("content"):
                                     answer.content += delta["content"]
@@ -2860,6 +2867,9 @@ class ChatService:
                             if chunk.get("timings"):
                                 answer.stats = _stats(chunk["timings"])
                             flush()
+                        if not finished:
+                            # The connection closed with neither: the server died, or the computer slept.
+                            raise ChatError("the model's answer was cut off: the server closed the stream before the end")
                     break
             if copies and _copied(answer.content + "\n", said_flat):  # its last sentence, now finished
                 raise _Repeat("copied")

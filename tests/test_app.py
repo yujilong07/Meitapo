@@ -134,6 +134,30 @@ def test_server_errors_are_shown_in_the_answer(tmp_path: Path):
     assert answer.status == "error" and "HTTP 500" in answer.error and "out of memory" in answer.error
 
 
+def test_an_error_the_server_sends_in_the_stream_is_shown_not_kept_as_an_answer(tmp_path: Path):
+    """llama-server can answer 200 and fail on the way: `data: {"error": ...}`. The half it wrote is no answer."""
+    body = b'data: {"choices":[{"delta":{"content":"Half"}}]}\n\ndata: {"error":{"message":"out of memory on the GPU"}}\n\n'
+    service, _ = _chats(tmp_path, lambda request: httpx.Response(200, content=body))
+    answer = _run(service, "hi").messages[-1]
+    assert answer.status == "error" and "out of memory on the GPU" in answer.error
+
+
+def test_a_stream_that_ends_before_its_end_is_not_an_answer(tmp_path: Path):
+    """The connection closes cleanly after a few words (the server was killed, the computer slept): neither a finish
+    nor [DONE] came, so what was written is a piece, not the answer."""
+    body = b'data: {"choices":[{"delta":{"content":"Half of a sen"}}]}\n\n'
+    service, _ = _chats(tmp_path, lambda request: httpx.Response(200, content=body))
+    answer = _run(service, "hi").messages[-1]
+    assert answer.status == "error" and "cut off" in answer.error
+
+
+def test_a_stream_that_says_it_finished_is_whole_without_done(tmp_path: Path):
+    body = b'data: {"choices":[{"delta":{"content":"All of it."},"finish_reason":"stop"}]}\n\n'
+    service, _ = _chats(tmp_path, lambda request: httpx.Response(200, content=body))
+    answer = _run(service, "hi").messages[-1]
+    assert (answer.status, answer.content) == ("done", "All of it.")
+
+
 def test_sending_is_refused_when_it_cannot_work(tmp_path: Path):
     service, _ = _chats(tmp_path, lambda r: httpx.Response(200, content=sse()), base_url=None)
     chat = service.create()
