@@ -473,11 +473,11 @@ class Toolbox:
 
     def _edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
         target, auto = self._checked_write(path)
-        if redact.STAND_IN.search(old_text) or redact.STAND_IN.search(new_text):
-            raise ValueError(_stand_in_refusal(old_text, new_text))
         if not target.exists():
             raise self._missing(path, target)
         current = _text(target)
+        if redact.STAND_IN.search(old_text) or redact.STAND_IN.search(new_text):
+            old_text, new_text = self._with_secrets(path, current, old_text, new_text)
         notes = ""
         if old_text and current.count(old_text) == 0:
             fixed = escapes.unescaped(old_text)
@@ -506,6 +506,28 @@ class Toolbox:
             hint = self._edit_help(target, old_text, current) if count == 0 else ""
             raise ValueError(f"old_text must appear exactly once in {path}: {found}.{hint}")
         return self._propose(target, current.replace(old_text, new_text, 1), auto, notes)
+
+    def _with_secrets(self, path: str, current: str, old_text: str, new_text: str) -> tuple[str, str]:
+        """An edit that holds `[hidden: ...]` stand-ins, with the file's own secrets in their places (`redact.put_back`).
+        The secret stays in the file and the model does not learn it. Else a refusal that says what to write."""
+        shown = tomodel.current().shown(current)[0]
+        real = redact.put_back(current, shown, old_text, new_text)
+        if real is not None:
+            return real
+        fact = "a [hidden: ...] stand-in is in the place of a secret you are not shown, which stays in the file. "
+        if redact.STAND_IN.findall(old_text) != redact.STAND_IN.findall(new_text):
+            raise ValueError(fact + "old_text and new_text must hold the same stand-ins in the same order: copy each into new_text where its secret stays")
+        if (count := shown.count(old_text)) > 1:
+            raise ValueError(
+                f"{fact}old_text must appear exactly once in {path}: found {count} times, at {_lines_of(shown, old_text)}; "
+                "include more surrounding text"
+            )
+        if count:
+            raise ValueError(
+                fact + "This edit changes the lines of more than one secret, and which secret goes where is not clear from it: "
+                "make one edit for each line that holds one secret"
+            )
+        raise ValueError(f"{fact}old_text is not in {path} as it is now: read the file and copy the lines, with their stand-ins")
 
     def _propose(self, target: Path, after: str, auto: bool, note: str = "") -> ToolResult:
         change = self.changes.propose(self.chat_id, target, self.policy.show(target), after)
@@ -685,31 +707,14 @@ def _size(path: Path) -> str:
     return f"{n:.1f} GB"
 
 
-STAND_IN_AT = redact.STAND_IN  # where a stand-in is in a text the model wrote
-
-
-def _stand_in_refusal(old_text: str, new_text: str) -> str:
-    """Why an edit with a `[hidden: ...]` stand-in in it is refused, and the edit that works: the text before the
-    stand-in, in both (a line `URL=db://app:[hidden: password]@h` is changed by naming `URL=db://`), which leaves
-    the secret in the file as it is. A model that was told only to "leave the line alone" never changed it."""
-    head = "an edit has a [hidden: ...] stand-in, which stands for a secret the model is not shown: it cannot match the file, and written it would replace the secret with its name. "
-    before_old, before_new = (STAND_IN_AT.split(text, maxsplit=1)[0] for text in (old_text, new_text))
-    if before_old.strip() and before_old != before_new and before_old in old_text:
-        return head + (
-            f"To change the text before it, name only that part: old_text `{before_old}` and new_text `{before_new}`; "
-            "the secret after it stays as it is"
-        )
-    return head + "Name only the text next to it in old_text and new_text, never the stand-in itself; the secret stays as it is"
-
-
 def _no_stand_in(text: str, field: str) -> None:
     """The model saw `[hidden: token]` where the file has a secret. Written back, it would replace the secret with
     its name: refused, with what to do instead (decision 120)."""
     if redact.STAND_IN.search(text):
         raise ValueError(
             f"{field} has a [hidden: ...] stand-in, which stands for a secret the model is not shown: written, it would "
-            "replace the secret in the file. To change a line that holds one, use edit_file with old_text and new_text that "
-            "name only the text next to the stand-in; a whole file written here would lose every secret in it"
+            "replace the secret in the file. Use edit_file for the lines that change: old_text as you see it, stand-ins too, "
+            "and new_text with the same stand-ins; the secrets stay. A whole file written here would lose every secret in it"
         )
 
 

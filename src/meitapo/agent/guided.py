@@ -39,7 +39,7 @@ from pathlib import Path
 
 import httpx
 
-from meitapo import redact
+from meitapo import redact, tomodel
 from meitapo.agent import facts, structured
 from meitapo.agent.toolchains import Toolchain
 
@@ -924,9 +924,12 @@ def _project_frame(output: str, root: Path) -> tuple[str, int] | None:
 
 
 def _around_secret(current: str, old: str, new: str) -> str | None:
-    """The model was shown `[hidden: password]` where the file holds a secret, and wrote it into `old` and `new`.
-    What changes is the text before the stand-in, when what follows it is the same in both: that is replaced and the
-    secret stays where it is (the model never sees it, and the stand-in is never written). None otherwise."""
+    """The model was shown `[hidden: password]` where the file holds a secret, and wrote it into `old` and `new`: the
+    edit with the file's own secrets in their places (`redact.put_back`). Lines copied inexactly are not found so; then
+    the text before the stand-in is changed, when what follows it is the same in both. The secret stays where it is:
+    the model never sees it, and the stand-in is never written. None when neither works."""
+    if (real := redact.put_back(current, tomodel.current().shown(current)[0], old, new)) is not None:
+        return current.replace(*real, 1)
     found_old, found_new = redact.STAND_IN.search(old), redact.STAND_IN.search(new)
     if found_old is None or found_new is None or old[found_old.end() :] != new[found_new.end() :]:
         return None
