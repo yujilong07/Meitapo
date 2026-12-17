@@ -254,6 +254,36 @@ def test_a_command_card_says_it_ran_in_a_sandbox_and_the_file_is_made(home: Path
     assert card.sandbox == "on" and card.sandbox_code == ""
 
 
+def _failing_write(home: Path, tmp_path: Path, probe):
+    """A command that fails as a tool does when it keeps a file where the sandbox lets nothing be written
+    (`docker build`: "failed to update builder last activity time: ... read-only file system")."""
+    (home / "project" / "build.sh").write_text(
+        "echo 'failed to update builder last activity time: open ~/.docker/x: read-only file system' >&2\nexit 1\n"
+    )
+    step = call("run_command", {"command": "bash build.sh", "cwd": "~/project"})
+    chat, model = run_task(
+        home, tmp_path, "Збери образ.", [sse(step), words("Не вдалося.")], guided=[DONE], trusted=(), decide="reject",
+        rules=[allow("bash *")], sandbox_probe=probe,
+    )  # fmt: skip
+    del chat
+    return model.stepped[1]["messages"][-1]["content"]
+
+
+@needs_bubblewrap
+def test_a_write_the_sandbox_refused_is_explained_to_the_model_as_a_fact(home: Path, tmp_path: Path):
+    """Qwen3.5 9B (DeskFlow) was told `read-only file system` and took ten steps, among them a `rm -rf ~/.docker`,
+    to learn that the sandbox, not the project, would not let docker keep a file in the home folder. The result
+    says where a command may write; the next step is the model's (a setting for the tool's folder)."""
+    told = _failing_write(home, tmp_path, REAL_PROBE)
+    assert "read-only file system" in told
+    assert "write only in the project's folders and in ~/.cache" in told
+
+
+def test_the_same_failure_without_a_sandbox_is_not_blamed_on_one(home: Path, tmp_path: Path):
+    told = _failing_write(home, tmp_path, lambda: sandbox.Probe(None, Note(code="sandbox.missing", message="x")))
+    assert "read-only file system" in told and "sandbox" not in told
+
+
 # -- what runs code later is read-only, secrets in the environment and sockets are not passed ----
 
 

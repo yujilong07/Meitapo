@@ -2275,6 +2275,9 @@ def test_takes_a_server_it_started_for_still_running(home: Path, tmp_path: Path,
     chat, _ = run_task(home, tmp_path, "запусти сервер і скажи, чи відповідає", [sse(started), words("Зупинився.")])
     result = next(c for m in chat.messages for c in m.tool_calls if c.name == "run_command")
     assert "The server it started is not running any more" in result.output
+    # Qwen3.5 9B (DeskFlow) started the server in one command and asked it in the next, nine times: a request to it
+    # has to be made by the command that starts it.
+    assert "same command" in result.output
 
 
 def test_undoes_its_own_fix_back_to_what_failed(home: Path, tmp_path: Path):

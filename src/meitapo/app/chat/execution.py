@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import json
+import re
 import threading
 import time
 from collections.abc import Iterable
@@ -32,6 +33,7 @@ from meitapo.app.chat.notes import (
     RULE_DENIED,
     STOPPED,
     STOP_WAIT,
+    READ_ONLY,
     UNRECORDED,
     WRITES,
     _not_allowed,
@@ -153,6 +155,14 @@ def _change_card(self: ChatService, chat: Chat, change: Change) -> ChangeView:
 def _sandbox_state(found: sandbox.Probe) -> dict[str, Any]:
     """What a card says about the sandbox its command runs in (CommandView's fields)."""
     return {"sandbox": "on" if found.program else "off", "sandbox_code": "" if found.note is None else found.note.code}
+
+
+_READ_ONLY_FAILURE = re.compile(r"read-only file ?system|EROFS", re.IGNORECASE)
+
+
+def _confined(call: ToolCall) -> bool:
+    """The command ran in a sandbox (its card says so)."""
+    return call.command is not None and call.command.sandbox == "on"
 
 
 async def _execute(
@@ -414,15 +424,19 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         code, output = await self._execute(chat, answer, call, command)
         summary = "timed out and was stopped" if code is None else f"exit code {code}"
         if code is None and serving.names_address(output):
-            summary += ". The server it started is not running any more: run_command ends all it started"
+            summary += (
+                ". The server it started is not running any more: run_command ends all it started, so a request to it "
+                "has to be made by the same command (start it in the background, wait, then request it)"
+            )
         environment = (
             f"Meitapo ran this in the project's {chain.bin.removesuffix('/bin')} environment.\n"
             if chain is not None and command.command != original_command else ""
         )
+        refused_write = READ_ONLY if code != 0 and _confined(call) and _READ_ONLY_FAILURE.search(output) else ""
         lacking = toolchains.unrecorded(chain, project_root, original_command) if chain is not None and code == 0 else []
         recorded = UNRECORDED.format(packages=", ".join(lacking), manifest=chain.manifest) if lacking and chain else ""
         return self._finish(
-            chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}" + recorded
+            chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}" + refused_write + recorded
         )
 
     if result.web is not None:

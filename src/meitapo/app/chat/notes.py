@@ -163,6 +163,15 @@ UNRECORDED = (
 )
 
 
+# A fact, when a command failed on a write the sandbox refused (agent/sandbox.py): where it may write, and that a tool's
+# own folder can often be set. Never said of a command that ran without a sandbox.
+READ_ONLY = (
+    "\n[Meitapo] The command ran in a sandbox that lets it write only in the project's folders and in ~/.cache; the "
+    "place named above is outside them. A tool that keeps its settings or its cache elsewhere often has a setting "
+    "for that folder (an environment variable or an option): point it at a folder inside the project's or ~/.cache."
+)
+
+
 REPEATED_WRITE = (
     "Not written again: this exact change was already applied above, so {path} holds it now and writing "
     "it again would change nothing. Writing is not blocked: a change with other content is applied as "
