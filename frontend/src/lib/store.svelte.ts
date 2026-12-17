@@ -11,6 +11,7 @@ import type {
   ContainerAction,
   Download,
   Explanation,
+  LogPrepared,
   Feature,
   GitDetail,
   GitHistory,
@@ -658,6 +659,21 @@ export async function containerAction(projectId: string, engine: string, id: str
 /** The user's press: ask a program of the project to end. `started` is when the one that was shown began. */
 export async function stopProgram(projectId: string, pid: number, started: number): Promise<void> {
   await api(`/projects/${projectId}/running/programs/${pid}/stop`, { method: "POST", body: JSON.stringify({ started }) });
+}
+
+/** What would go to the model of an output: its end, with the obvious secrets hidden. Nothing is sent (decision 125). */
+export async function prepareLog(projectId: string, log: string): Promise<LogPrepared> {
+  return api<LogPrepared>(`/projects/${projectId}/running/log/prepare`, { method: "POST", body: JSON.stringify({ log }) });
+}
+
+/** The user's press: have the model explain an output, the text they were shown. The words follow as events. */
+export async function explainLog(projectId: string, kind: "container" | "preview", id: string, name: string, text: string): Promise<void> {
+  const made = await api<Explanation>(`/projects/${projectId}/running/log/explain`, {
+    method: "POST",
+    body: JSON.stringify({ kind, id, name, text, language: lang }),
+  });
+  const key = `${projectId}:${made.what}`;
+  if (app.explanations[key]?.created !== made.created) app.explanations[key] = made;
 }
 
 /** The pull requests of the project's repository on GitHub, for its history. */

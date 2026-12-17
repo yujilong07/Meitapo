@@ -15,15 +15,17 @@ import psutil
 import pytest
 from fastapi.testclient import TestClient
 
-from meitapo import running
+from meitapo import running, tomodel
 from meitapo.agent.changes import ChangeLog
 from meitapo.agent.workspace import Policy
 from meitapo.app.chat import ChatService
 from meitapo.app.events import EventBus
+from meitapo.app.explainer import Explainer
 from meitapo.app.preview import PreviewService
 from meitapo.app.runtime import ModelRuntime
 from meitapo.app.server import TOKEN_HEADER, AppContext, create_app
 from meitapo.errors import Refusal
+from test_explain import Model, explainer, said
 
 LISTEN = (
     "import socket, sys, time\n"
@@ -299,7 +301,9 @@ def test_a_long_output_is_cut_at_its_end(tmp_path: Path):
 # -- through the API -------------------------------------------------------------------------------------
 
 
-def make_client(tmp_path: Path, watcher: running.Watcher | None, previews: PreviewService | None = None):
+def make_client(
+    tmp_path: Path, watcher: running.Watcher | None, previews: PreviewService | None = None, explainer: object = None
+):
     project = tmp_path / "shop"
     project.mkdir()
     (project / "index.html").write_text("<h1>Shop</h1>")
@@ -311,7 +315,7 @@ def make_client(tmp_path: Path, watcher: running.Watcher | None, previews: Previ
     pid = chats.new_project(str(project), "Shop").id
     ctx = AppContext(
         bus=bus, runtime=ModelRuntime(bus), chats=chats, token="secret", port=8765, static_dir=tmp_path / "static",
-        settings_path=tmp_path / "settings.json", running=watcher, previews=previews,
+        settings_path=tmp_path / "settings.json", running=watcher, previews=previews, explainer=explainer,  # type: ignore[arg-type]
     )  # fmt: skip
     return TestClient(create_app(ctx), base_url="http://127.0.0.1:8765"), pid, project
 
@@ -489,3 +493,58 @@ def test_stopping_and_starting_are_pressed_through_the_api(
         assert stopped.status_code == 200
     started[0].wait(timeout=5)
     assert not psutil.pid_exists(here)
+
+
+# -- an output explained by the model, on a press (decision 125) -------------------------------------------
+
+
+def test_what_would_go_to_the_model_is_shown_first_with_the_secrets_hidden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(tomodel, "_gate", tomodel.Gate(tmp_path / "sent.jsonl"))
+    model = Model()
+    client, pid, _ = make_client(tmp_path, watch(Engines()), explainer=explainer(tmp_path, model, context=2048))
+    log = "starting\nDB_PASSWORD=hunter2pw\n" + "".join(f"2026-12-17 line {n}\n" for n in range(5000))
+    with client:
+        found = client.post(f"/api/projects/{pid}/running/log/prepare", headers=HEADERS, json={"log": log}).json()
+        assert found["cut"] is True and found["chars"] == len(found["text"]) and found["text"].endswith("line 4999\n")
+        assert "hunter2pw" not in found["text"] and len(found["text"]) < len(log) // 2
+        short = client.post(f"/api/projects/{pid}/running/log/prepare", headers=HEADERS, json={"log": "x\nDB_PASSWORD=hunter2pw\n"}).json()
+        assert short == {"text": "x\nDB_PASSWORD=[hidden: password]\n", "hidden": {"password": 1}, "chars": 33, "cut": False}
+        assert model.requests == [] and tomodel.current().entries() == []  # looking at it sends and notes nothing
+        no_token = client.post(f"/api/projects/{pid}/running/log/prepare", json={"log": "x"})
+        assert no_token.status_code == 403
+        assert client.post("/api/projects/nothing/running/log/prepare", headers=HEADERS, json={"log": "x"}).status_code == 404
+        too_big = client.post(f"/api/projects/{pid}/running/log/prepare", headers=HEADERS, json={"log": "x" * 200_001})
+        assert too_big.status_code == 422
+
+
+def test_an_output_is_explained_only_after_a_press_and_what_goes_is_noted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(tomodel, "_gate", tomodel.Gate(tmp_path / "sent.jsonl"))
+    model = Model(said("The database is ready."))
+    client, pid, _ = make_client(tmp_path, watch(Engines()), explainer=explainer(tmp_path, model))
+    base = f"/api/projects/{pid}/running/log/explain"
+    body = {"kind": "container", "id": "a" * 64, "name": "shop-db-1", "text": "ready\nDB_PASSWORD=hunter2pw\n", "language": "en"}
+    with client:
+        assert model.requests == []  # nothing went before the press
+        assert client.post(base, json=body).status_code == 403
+        made = client.post(base, headers=HEADERS, json=body).json()
+        assert made["what"] == "log-container-" + "a" * 64 and made["status"] in ("waiting", "writing", "done")
+        for _ in range(100):
+            found = client.get(f"/api/projects/{pid}/explanations/{made['what']}", headers=HEADERS).json()["explanation"]
+            if found["status"] == "done":
+                break
+            time.sleep(0.02)
+        assert found["text"] == "The database is ready."
+        assert "hunter2pw" not in model.asked() and "shop-db-1" in model.asked()  # hidden even if the window sent it as it was
+        [entry] = tomodel.current().entries()
+        assert (entry["purpose"], entry["hidden"]) == ("log", {"password": 1})
+        for bad in ({**body, "id": "../x"}, {**body, "id": ""}, {**body, "kind": "program"}, {**body, "extra": 1}):
+            assert client.post(base, headers=HEADERS, json=bad).status_code == 422, bad
+
+
+def test_without_a_model_an_output_is_not_explained(tmp_path: Path):
+    svc = Explainer(EventBus(), lambda: None, lambda: ("", 0), root=tmp_path)
+    client, pid, _ = make_client(tmp_path, watch(Engines()), explainer=svc)
+    body = {"kind": "container", "id": "a" * 64, "name": "c", "text": "x\n"}
+    with client:
+        answer = client.post(f"/api/projects/{pid}/running/log/explain", headers=HEADERS, json=body)
+    assert (answer.status_code, answer.json()["code"]) == (409, "model.not_ready")

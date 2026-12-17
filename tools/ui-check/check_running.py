@@ -8,13 +8,15 @@ Meitapo's own; the engine's containers are scripted (running, healthy, over, dow
 project's menu: the groups, the details of each kind, the addresses, the output that follows a running
 container and stops following one that is over, the read that stops when the panel is closed, an engine that
 does not answer, the user's presses (stop a program, stop, start and restart a container: the line that says what
-will happen, Escape and "Never mind" that change nothing, what the engine said when it would not), a project
-with nothing, then the look at the owner's settings (size 15, Ukrainian, dark, teal).
+will happen, Escape and "Never mind" that change nothing, what the engine said when it would not), a container's output
+explained by the model only after a press and after the text that goes is shown (secrets hidden and counted, noted in
+the ledger), a project with nothing, then the look at the owner's settings (size 15, Ukrainian, dark, teal).
 Exit code 0 when every check passes.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -23,10 +25,12 @@ import tempfile
 from collections.abc import Collection
 from pathlib import Path
 
+import httpx
 from webkit_driver import Report, Window, settle, start_core
 
-from meitapo import running
+from meitapo import running, tomodel
 from meitapo.app.chat import Message
+from meitapo.app.explainer import Explainer
 from meitapo.app.preview import PreviewService
 
 LISTEN = (
@@ -49,6 +53,26 @@ def box(name: str, folder: Path, state: str = "running", health: str = "", ports
         "id": (name.encode().hex() * 64)[:64], "name": f"/{name}", "image": "postgres:16-alpine", "state": said,
         "labels": {COMPOSE: str(folder), "com.docker.compose.service": service}, "mounts": [], "ports": ports or {},
     }  # fmt: skip
+
+
+SAID = ("The database ", "started and is ", "ready for connections.")
+
+
+class Model:
+    """A model server that streams its answer slowly enough to be watched."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append(request.content.decode())
+        return httpx.Response(200, content=self.stream())
+
+    async def stream(self):
+        for piece in SAID:
+            yield f"data: {json.dumps({'choices': [{'delta': {'content': piece}}]})}\n\n".encode()
+            await asyncio.sleep(0.3)
+        yield b"data: [DONE]\n\n"
 
 
 class Engines:
@@ -137,10 +161,18 @@ def main(out: Path) -> int:
         web = box("shop-web-1", folder, service="web", ports={"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "::", "HostPort": "8080"}]})
         done = box("shop-migrate-1", folder, state="exited", service="migrate")
         engines = Engines([db, web, done])
-        engines.logs[db["id"]] = "\x1b[32mLOG\x1b[0m:  database system is ready\n"
+        engines.logs[db["id"]] = "\x1b[32mLOG\x1b[0m:  database system is ready\nDB_PASSWORD=hunter2pw\n"
         engines.logs[done["id"]] = "applied 3 migrations\n"
         watcher = Watching(engines)
-        core = start_core(out / "running", running=watcher, previews=lambda bus: PreviewService(bus=bus))
+        model = Model()
+        tomodel.configure(tomodel.Gate(out / "sent.jsonl"))  # every request to the model is hidden and noted, as in the app
+        core = start_core(
+            out / "running", running=watcher, previews=lambda bus: PreviewService(bus=bus),
+            explainer=lambda bus: Explainer(
+                bus, lambda: "http://model", lambda: ("qwen3-1.7b", 8192), root=out / "running" / "explanations",
+                client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(model)),
+            ),
+        )  # fmt: skip
         project = core.chats.new_project(str(folder), "Shop")
         other = core.chats.new_project(str(empty), "Notes")
         chats = {}
@@ -260,6 +292,35 @@ def main(out: Path) -> int:
         window.until(f"{BUTTONS}.includes('Restart')")
         report.check("a container that is over is started again", engines.pressed("start") == [["/usr/bin/docker", "start", db["id"]]] * 2)
 
+
+        # the model explains an output, on a press (decision 125)
+        EXPLAIN = ".running .side section.explain"
+        row(window, "shop-db-1")
+        window.until(f"{LOG}.includes('system is ready')")
+        window.click_text(f"{EXPLAIN} .btn", "Explain the output…")
+        window.until(f"!!document.querySelector('{EXPLAIN} .sheet')")
+        sheet = window.ev(f"document.querySelector('{EXPLAIN} .sheet').textContent")
+        report.check("a press shows what would go to the model, and nothing has gone", "will go to the model" in sheet and "Nothing is sent until you press" in sheet and model.asked == [], sheet[:160])
+        report.check("the obvious secret is said to be hidden, with how many", "Hidden: passwords ×1" in sheet and "Only the obvious is hidden" in sheet, sheet)
+        window.ev(f"document.querySelector('{EXPLAIN} details').open = true")
+        goes = window.ev(f"document.querySelector('{EXPLAIN} .goes').textContent")
+        report.check("what goes is shown whole, the secret already out of it", "DB_PASSWORD=[hidden: password]" in goes and "hunter2pw" not in goes and "system is ready" in goes, goes)
+        window.snap(out / "shots" / "running-explain-sheet.png")
+        window.click_text(f"{EXPLAIN} .btn", "Never mind")
+        window.until(f"!document.querySelector('{EXPLAIN} .sheet')")
+        report.check("\"Never mind\" sends nothing", model.asked == [])
+        window.click_text(f"{EXPLAIN} .btn", "Explain the output…")
+        window.until(f"!!document.querySelector('{EXPLAIN} .sheet')")
+        window.click_text(f"{EXPLAIN} .btn", "Send to the model")
+        report.check("the words come as they are written", window.until(f"document.querySelector('{EXPLAIN}').textContent.includes('The database started')", timeout=10))
+        window.until(f"document.querySelector('{EXPLAIN}').textContent.includes('ready for connections.')", timeout=10)
+        window.until(f"document.querySelector('{EXPLAIN}').textContent.includes('went to the model')", timeout=10)
+        report.check("the model got the text that was shown, never the password", len(model.asked) == 1 and "hunter2pw" not in model.asked[0] and "[hidden: password]" in model.asked[0] and "shop-db-1" in model.asked[0])
+        notes = [json.loads(line) for line in (out / "sent.jsonl").read_text().splitlines()]
+        report.check("and it is written down as a request with a password hidden, without the password", [(n["purpose"], n["hidden"]) for n in notes] == [("log", {"password": 1})] and "hunter2pw" not in (out / "sent.jsonl").read_text(), str(notes))
+        report.check("the answer stays after the button is pressed again", window.ev(f"[...document.querySelectorAll('{EXPLAIN} .btn')].map((b) => b.textContent.trim())") == ["Explain again…"])
+        window.snap(out / "shots" / "running-explained.png")
+
         row(window, "python")
         window.until(f"{SIDE}.includes('PID')")
         window.click_text(f"{ACT} .btn", "Stop")
@@ -303,6 +364,8 @@ def main(out: Path) -> int:
         window.until(f"{LOG}.includes('system is ready')")
         window.click_text(".running .side .act .btn", "Зупинити")
         window.until("!!document.querySelector('.running .side .act .ask')")
+        window.click_text(".running .side section.explain .btn", "Пояснити вивід…")
+        window.until("!!document.querySelector('.running .side section.explain .sheet')")
         settle(0.5)
         fits = window.ev(
             "(() => { const h = document.querySelector('.running header'); const s = document.querySelector('.running .side').getBoundingClientRect();"
@@ -311,6 +374,7 @@ def main(out: Path) -> int:
         report.check("at size 15 the header, the list and the details fit the window", fits)
         report.check("in the interface's language", "працює" in window.ev(SIDE) and "справний" in window.ev(SIDE), window.ev(SIDE)[:120])
         report.check("the line before a press is in it too, and fits", "Рушій зупинить контейнер" in window.ev(SIDE) and window.ev("document.querySelector('.running .side').scrollWidth <= document.querySelector('.running .side').clientWidth + 1"))
+        report.check("the text before the model is asked is in it too, and fits", "Моделі піде" in window.ev(SIDE) and window.ev("(() => { const e = document.querySelector('.running .side section.explain'); return e.scrollWidth <= e.clientWidth + 1; })()"))
         window.snap(out / "shots" / "running-uk-dark-15.png")
         row(window, "python")
         window.until(f"{SIDE}.includes('PID')")

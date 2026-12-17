@@ -9,6 +9,7 @@ Read README.md first (goal, layout, roadmap). The details live in `docs/`:
 | [docs/testing.md](docs/testing.md) | before writing tests or reading an eval round |
 | [docs/decisions-index.md](docs/decisions-index.md) | to find a decision: one line each; then read only that entry of [docs/decisions.md](docs/decisions.md) (`sed -n '/^## 45\./,/^## 46\./p'`), before reversing a design choice; add an entry for a new one, then `.venv/bin/python tools/decisions_index.py` |
 | [docs/practices.md](docs/practices.md) | before adding a working habit for the models: what is done, what is next |
+| [docs/branching.md](docs/branching.md) | before opening a branch or a PR: the rules, and what agents may do |
 
 Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
 `eval-report` (how to read a `meitapo eval` round and fix whole classes of failure).
@@ -18,7 +19,9 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
   change small and coherent, with tests, and explain design decisions in the
   hand-off so the review is easy (see the `handoff` skill).
 - Talk to the owner in Ukrainian. Code, comments, docs and commit messages are in English.
-- Commit finished changes on the branch; never push or merge unless asked.
+- Commit finished changes on a branch. Pushing a branch and opening a pull request is allowed (the owner's standing
+  permission, 2026-12-17); **never push to `main` and never merge**, unless the owner says so in that message. Work goes in
+  small PRs from short-lived branches: [docs/branching.md](docs/branching.md).
 - **Verify before you stop.** Before finishing, check yourself that the feature you
   built works, and stop only when it does: run the tests that cover it and then the
   whole suite, and use the feature through its real code path (the CLI, the API, a

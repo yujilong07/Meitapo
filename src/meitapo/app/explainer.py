@@ -1,6 +1,6 @@
 """Commits explained by the model: the answer streamed to the window, one at a time, and a commit's kept
 (a commit never changes; the changes not committed do, so theirs is not kept). What the model is given
-is meitapo/explain.py."""
+is meitapo/explain.py. The output of a program is explained the same way, on the user's press and not kept."""
 
 from __future__ import annotations
 
@@ -9,19 +9,19 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine, Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
 
-from meitapo import tomodel
+from meitapo import redact, tomodel
 from meitapo.agent.loops import SENTENCE_END, looping, repeating
 from meitapo.agent.structured import too_long, without_thoughts
 from meitapo.app.events import EventBus
 from meitapo.errors import Refusal
-from meitapo.explain import ASKED, request
+from meitapo.explain import ASKED, LOG_ROOM, log_messages, request, tail
 from meitapo.files import write_whole
 from meitapo.history import Detail, HistoryError, is_hash
 from meitapo.paths import data_dir
@@ -118,6 +118,31 @@ class Explainer:
         self._tasks[key] = task
         return made
 
+    def log_room(self) -> int:
+        """How many characters of an output the running model has room for (the same share of its context as a
+        diff); a fixed number when no model runs."""
+        return self._model()[1] // 2 * 3 if self._base_url() is not None else LOG_ROOM
+
+    def start_log(self, project: str, what: str, kind: str, name: str, log: str, language: str) -> Explanation:
+        """Explain the output of a program: `log` is what the user was shown before it went, `kind` and `name` what it
+        is the output of (a container, a preview). Not kept, and not asked again by itself: a log moves on. On the event loop."""
+        key = (project, what)
+        task = self._tasks.get(key)
+        if task is not None and not task.done():
+            return self._known[key]
+        if self._base_url() is None:
+            raise ExplainError("the model is not ready yet", "model.not_ready")
+        made = Explanation(
+            project=project, what=what, language=language, model=self._model()[0],
+            digest=hashlib.sha256(log.encode()).hexdigest(),
+        )  # fmt: skip
+        self._known[key] = made
+        self._publish(made)
+        task = asyncio.get_running_loop().create_task(self._run_log(made, kind, name, log))
+        task.add_done_callback(lambda _: self._ended(made))
+        self._tasks[key] = task
+        return made
+
     async def settled(self, project: str, what: str) -> None:
         if task := self._tasks.get((project, what)):
             await asyncio.gather(task, return_exceptions=True)
@@ -130,7 +155,7 @@ class Explainer:
     # -- writing ---------------------------------------------------------------------------------
 
     async def _run(self, made: Explanation, found: Detail, now: Callable[[], Detail] | None) -> None:
-        try:
+        async def work() -> None:
             async with self._turn:
                 await self._write(made, found)
             if now is not None:
@@ -140,6 +165,29 @@ class Explainer:
                     pass  # they cannot be read: the window says so where it reads them
             made.status = "done"
             self._keep(made, found)
+
+        await self._guarded(made, work())
+
+    async def _run_log(self, made: Explanation, kind: str, name: str, log: str) -> None:
+        async def work() -> None:
+            hidden = tomodel.current().shown(log)[0]  # before it is cut: a key's first line may be in the part cut off
+            before: dict[str, int] = {}  # what is hidden in the part that goes, for the note
+
+            def make(room: int) -> list[dict]:
+                part = tail(hidden, room)[0]
+                before.clear()
+                before.update(redact.count_hidden(part))
+                return log_messages(kind, name, part, made.language)
+
+            async with self._turn:
+                await self._ask(made, make, "log", before)
+            made.status = "done"
+
+        await self._guarded(made, work())
+
+    async def _guarded(self, made: Explanation, work: Coroutine[Any, Any, None]) -> None:
+        try:
+            await work
         except asyncio.CancelledError:
             made.status = "stopped"
         except ExplainError as exc:
@@ -155,26 +203,36 @@ class Explainer:
         self._publish(made)
 
     async def _write(self, made: Explanation, found: Detail) -> None:
+        def make(room: int) -> list[dict]:
+            asked, given = request(found, made.language, room)
+            made.read = sum(1 for g in given if g.patch and not g.cut)
+            made.partly = [g.file.path for g in given if g.patch and g.cut]
+            made.left_out = [LeftOut(path=g.file.path, why=g.why) for g in given if g.why]
+            return asked
+
+        await self._ask(made, make, "explain")
+
+    async def _ask(
+        self, made: Explanation, make: Callable[[int], list[dict]], purpose: str, before: Mapping[str, int] | None = None
+    ) -> None:
+        """Ask the model, streaming: `make(room)` builds the request for `room` characters of what is explained, and
+        again with half when the server finds it too long."""
         base_url = self._base_url()
         if base_url is None:
             raise ExplainError("the model is not ready yet", "model.not_ready")
         made.model, context = self._model()  # the one that writes it: it may have waited its turn
-        room = context // 2 * 3  # half the context for the diff, at about three characters a token
+        room = context // 2 * 3  # half the context for what is explained, at about three characters a token
         async with self._client_factory() as client:
             for attempt in range(2):
-                asked, given = request(found, made.language, room)
-                made.read = sum(1 for g in given if g.patch and not g.cut)
-                made.partly = [g.file.path for g in given if g.patch and g.cut]
-                made.left_out = [LeftOut(path=g.file.path, why=g.why) for g in given if g.why]
                 payload = {
-                    "messages": asked,
+                    "messages": make(room),
                     "stream": True,
                     "max_tokens": max(512, min(2048, context // 4)),
                     "cache_prompt": True,
                     "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "low"},
                 }
                 async with client.stream(
-                    "POST", f"{base_url}/v1/chat/completions", json=tomodel.current().outgoing(payload, "explain")
+                    "POST", f"{base_url}/v1/chat/completions", json=tomodel.current().outgoing(payload, purpose, before=before)
                 ) as response:
                     if response.status_code == 200:
                         await self._read(response, made)
