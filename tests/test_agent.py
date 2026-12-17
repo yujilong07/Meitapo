@@ -1246,6 +1246,8 @@ def test_a_program_that_keeps_running_after_it_failed_is_not_passed(tmp_path: Pa
 
 
 _TRACE = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>']
+# A library's own frames (pydantic, sqlalchemy): a trace longer than the lines the trial looks at.
+_LONG_TRACE = [*_TRACE, *[f'  File "lib/f{n}.py", line {n}, in f{n}' for n in range(60)]]
 
 
 @pytest.mark.parametrize(
@@ -1262,6 +1264,11 @@ _TRACE = ["Traceback (most recent call last):", '  File "a.py", line 1, in <modu
         (["Error: listen EADDRINUSE: address already in use", "    at Server.setup", "[nodemon] app crashed - waiting"], True),
         (["panic: runtime error: nil map", "", "goroutine 1 [running]:", "exit status 2"], True),
         (["APPLICATION FAILED TO START"], True),
+        # the same, when the trace is longer than the last lines (Qwen3.5 9B, DeskFlow: pydantic's `ImportError:
+        # email-validator is not installed` under `uvicorn --reload` passed, and the task ended on words of nothing)
+        ([*_LONG_TRACE, "ImportError: email-validator is not installed"], True),
+        (["Uvicorn running on http://127.0.0.1:1 (Press CTRL+C to quit)", *_LONG_TRACE, "ImportError: no module"], True),
+        ([*_LONG_TRACE, "ValueError: a bad job", "3 jobs done, waiting for more"], False),
         # under a reloader: it named an address it does not serve, and the error's words run over lines
         (["Uvicorn running on http://127.0.0.1:1 (Press CTRL+C to quit)", *_TRACE,
           "pydantic_core.ValidationError: 1 validation error for Settings", "database_url", "  Field required"], True),
