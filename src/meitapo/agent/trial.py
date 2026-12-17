@@ -190,13 +190,27 @@ def trial(
 def _broke_down(output: str) -> bool:
     """A program that stays running said last that it broke. An error it went on after is one it dealt with,
     unless it had said it serves: it serves nothing (a reloader whose server died)."""
-    lines = output.splitlines()[-_LAST_LINES:]
-    if _SAYS_IT_SERVES.search(output) and _TRACE.search("\n".join(lines)):
+    every = output.splitlines()
+    lines = every[-_LAST_LINES:]
+    ended_in_trace = _ends_in_trace(every)
+    if _SAYS_IT_SERVES.search(output) and (_TRACE.search("\n".join(lines)) or ended_in_trace):
         return True
     said = next((line for line in reversed(lines) if not _GOES_WITH_THE_LAST.match(line)), "")
     if _DID_NOT_COME_UP.search(said) or any(line.startswith("panic:") for line in lines):
         return True
-    return bool(_EXCEPTION.match(said) and _TRACE.search("\n".join(lines)))
+    return bool(_EXCEPTION.match(said) and (_TRACE.search("\n".join(lines)) or ended_in_trace))
+
+
+def _ends_in_trace(lines: list[str]) -> bool:
+    """The last thing said is an exception that closes a Python trace, however long the trace is: its frames
+    are indented lines, and the line before them is `Traceback (most recent call last):`."""
+    last = next((i for i in range(len(lines) - 1, -1, -1) if not _GOES_WITH_THE_LAST.match(lines[i])), None)
+    if last is None or not _EXCEPTION.match(lines[last]):
+        return False
+    first = last
+    while first > 0 and _GOES_WITH_THE_LAST.match(lines[first - 1]):
+        first -= 1
+    return first > 0 and lines[first - 1].startswith("Traceback (most recent call last)")
 
 
 # -- using a site -----------------------------------------------------------------------------
