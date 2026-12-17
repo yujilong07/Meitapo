@@ -26,6 +26,7 @@ from collections.abc import Callable
 
 import httpx
 
+from meitapo import tomodel
 from meitapo.agent.loops import repeating
 
 MAX_ROOM = 8192  # tokens of reasoning allowed before an answer, at most
@@ -76,7 +77,7 @@ async def ask_json(
         if schema:
             payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
         try:
-            response = await client.post(f"{base_url}/v1/chat/completions", json=payload)
+            response = await client.post(f"{base_url}/v1/chat/completions", json=tomodel.current().outgoing(payload, "question"))
             if response.status_code != 200:
                 raise StructuredError(f"model server answered HTTP {response.status_code}: {response.text[:200]}")
             data = response.json()
@@ -105,7 +106,7 @@ async def _go_on(client: httpx.AsyncClient, base_url: str, payload: dict, conten
             raise StructuredError(f"the answer went round in a loop after {looped} characters")
         more = dict(payload, messages=[*payload["messages"], {"role": "assistant", "content": content}])
         try:
-            response = await client.post(f"{base_url}/v1/chat/completions", json=more)
+            response = await client.post(f"{base_url}/v1/chat/completions", json=tomodel.current().outgoing(more, "question"))
             if response.status_code == 400 and "exceed" in response.text:
                 raise StructuredError(
                     f"the answer did not fit in the model's context: it was cut after {len(content)} characters"

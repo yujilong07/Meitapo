@@ -39,6 +39,7 @@ import type {
   ReviewMode,
   ReviewSummary,
   RunningNow,
+  SentEntry,
   RuntimeState,
   Settings,
   Share,
@@ -58,6 +59,7 @@ export type Overlay =
   | { kind: "preview"; project: string } // the preview of what the model built in a project
   | { kind: "history"; project: string } // a project's git history
   | { kind: "running"; project: string } // what runs for a project: programs, containers, previews
+  | { kind: "sent" } // what went to the model, and what was hidden or kept back
   | { kind: "project" } // a new project
   | { kind: "review"; folder: string } // a new review
   | { kind: "confirm"; title: string; text: string; action: string; run: () => Promise<unknown> };
@@ -630,6 +632,11 @@ export async function gitHistory(
 /** What one commit changed; "" for what is not committed yet. */
 export async function gitDetail(projectId: string, hash: string): Promise<GitDetail> {
   return api<GitDetail>(hash ? `/projects/${projectId}/commits/${hash}` : `/projects/${projectId}/history/working`);
+}
+
+/** What went to the model and what was hidden or kept back, newest first (`onlyProtected`: only those with something). */
+export async function sentToModel(onlyProtected: boolean): Promise<SentEntry[]> {
+  return (await api<{ entries: SentEntry[] }>(`/sent?limit=300&only_protected=${onlyProtected}`)).entries;
 }
 
 /** What runs for a project: the programs that listen from its folder, its containers and Meitapo's own previews. */

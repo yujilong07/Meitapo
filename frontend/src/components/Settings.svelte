@@ -16,6 +16,7 @@
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
   import Search from "@lucide/svelte/icons/search";
   import Shield from "@lucide/svelte/icons/shield";
+  import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import X from "@lucide/svelte/icons/x";
   import { onMount, tick, type Component } from "svelte";
@@ -129,7 +130,7 @@
         },
       ],
     },
-    { id: "access", icon: Shield, color: "#30b158", groups: [{ id: "folders" }, { id: "commands" }, { id: "hooks" }] },
+    { id: "access", icon: Shield, color: "#30b158", groups: [{ id: "folders" }, { id: "commands" }, { id: "hooks" }, { id: "sent" }] },
     { id: "integrations", icon: Plug, color: "#5e5ce6", groups: [{ id: "search" }, { id: "jira" }, { id: "pulls" }, { id: "mcp" }] },
     { id: "instructions", icon: FileText, color: "#f29a12", groups: [{ id: "instructions" }] },
     {
@@ -560,6 +561,13 @@
           <button class="btn small" type="submit" disabled={!hookReady}>{t("hooks.add")}</button>
         </div>
       </form>
+    </div>
+  {:else if group.id === "sent"}
+    <div class="rows">
+      <div class="addrow">
+        <span class="grow"></span>
+        <button class="btn small" onclick={() => (app.overlay = { kind: "sent" })}><ShieldCheck size={12} /> {t("sent.open")}</button>
+      </div>
     </div>
   {:else if group.id === "search"}
     <div class="rows">

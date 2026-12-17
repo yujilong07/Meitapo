@@ -2796,3 +2796,43 @@ of the whole project for every task (a later step, with a promotion the user rev
 Left open, and said: a secret in a file with a neutral name (`config.json`); a command on macOS and Windows has no
 sandbox, so it can still read the file; what a program prints, a log, a preview's output, an MCP server's answer, a web page: masking of the
 obvious secrets before any of these goes to the model is the next step.
+
+## 120. Every request to the model has its obvious secrets hidden, and is noted (2026-12-17)
+
+Decision 119 keeps a project's secret files from the model. A secret still reaches it in other ways: in a file under a
+neutral name, in a program's output, in a diff, in a log, in what the user pasted. The owner's rule: whatever the
+model is given is protected, and the user can see what was.
+
+One gate, `tomodel.Gate.outgoing`, in front of every request to the model (a step of a task, a narrow question, the
+explanation of a commit, the name of a chat). A test lists the places that name the model's address and requires each
+to use it. It hides the obvious secrets in the text of every message (`redact.hide`): private keys; tokens of a make
+with a recognisable shape (GitHub, GitLab, Slack, Stripe, OpenAI/Anthropic, Google, AWS, npm, a JWT, an
+`Authorization:` header); a password in an address (`postgres://app:pw@host`); a value set to a name that says it is a
+secret (`DB_PASSWORD=...`, `"token": "..."`, `--password x`); and the values the app itself knows are secrets (the search
+key, the Jira token, the MCP servers' and this process's secret-named environment). The model sees `[hidden: token]`.
+A placeholder, a value that is a call or a lookup, a type and a path to a file stay (`change-me`, `${TOKEN}`,
+`password = get_password()`, `token: string`). The user's own words are hidden too: one rule, and what the user pastes
+is where a secret most often is; the price is that a value typed on purpose reaches the model as `[hidden: ...]`.
+
+What it must not break:
+- The prompt cache. A text is hidden the same way each time (and hiding a hidden text changes nothing), so the history
+  is the same text at every step.
+- The files. A stand-in is never written: `write_file` and `edit_file` refuse a `[hidden: ...]` in what they write (it
+  would replace the secret with its name when a model rewrites a file it read), and in `old_text` (it cannot match),
+  each with the next step.
+- The chat. The request is a copy; the chat keeps what was said.
+
+The note, `sent.jsonl` in the data folder (two files of 2 MB at most; never read by the model, being Meitapo's own data):
+when, what for, the chat, how many messages and characters, and how many secrets of which kind were hidden; and each
+refusal of a project's secret file, by the name the model gave. No secret and no text. "What went to the model", opened
+from the palette and the access settings, shows it: the notes where something was hidden or kept back, or all of them.
+Writing it is best effort and comes after the hiding. The count is per request, so a secret that stays in the history
+is counted at every step.
+
+Not taken: hiding the answers of the web and of MCP servers separately (they come back as tool results, which pass
+the gate); hiding what the model sends out (a search query, an MCP call: each is approved by the user, whose card shows
+it); keeping the text of every request (the chat has it, and a second copy would be a second place for a secret).
+
+Left open, and said on the panel: a secret that looks like nothing (a password in a sentence, a key in `config.json`);
+the values of a project's own `.env` are not yet among the known secrets (a program that prints one, on a system with
+no sandbox); a log's masking before the model explains it will come with that feature.

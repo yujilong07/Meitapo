@@ -38,6 +38,10 @@ the internet except model downloads and, when the user approves it, web search.
    ├──► secretfiles.py (which files hold secrets, by name: never committed by the app, their diffs never
    │                    given to the model, and their values never read or written by its tools: a command and a
    │                    trial see the sample, `.env.example`, in their place; decisions 116, 119)
+   ├──► redact.py, tomodel.py (the obvious secrets hidden in every request to the model, by kind, and a note of each
+   │                           request and refusal in `sent.jsonl` of the data folder: no secret, no message text;
+   │                           app/routes/sent.py serves it; every place that asks the model goes through
+   │                           `tomodel.current().outgoing`, which a test keeps true; decision 120)
    ├──► running.py (what runs for a project: programs that listen from its folder, found through the system's
    │                socket table, and its docker and podman containers, asked in fixed words with no environment;
    │                read only; app/routes/running.py serves it; decision 118)

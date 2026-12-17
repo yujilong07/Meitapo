@@ -776,3 +776,16 @@ export interface RunningNow {
   notes: { code: string; message: string }[];
   previews: PreviewView[];
 }
+
+/** One note of what went to the model (core: meitapo/tomodel.py). No secret and no message text is in it. */
+export interface SentEntry {
+  at: number; // seconds
+  kind: "sent" | "withheld";
+  chat: string; // the chat's id, "" when there is none
+  purpose?: string; // "step", "question", "explain", "name" (kind "sent")
+  messages?: number;
+  chars?: number;
+  hidden?: Record<string, number>; // the kind of secret -> how many were hidden in the request
+  what?: "read" | "write"; // kind "withheld": what the model asked for
+  path?: string; // and which file, as the model named it
+}

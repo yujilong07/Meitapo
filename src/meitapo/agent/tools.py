@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from meitapo import redact, tomodel
 from meitapo.agent import codecheck, escapes, facts, plan, sandbox, web
 from meitapo.agent.changes import Change, ChangeError, ChangeLog
 from meitapo.agent.workspace import AccessNeeded, PathError, Policy
@@ -285,6 +286,7 @@ class Toolbox:
     def _readable(self, path: str) -> Path | ToolResult:
         real = self.policy.locate(path)
         if self.policy.holds_values(real):
+            tomodel.current().withheld("read", self.policy.show(real), self.chat_id)
             raise PathError(self.policy.values_refusal(real))  # its name is listed; what it holds is not read
         needed = self.policy.check_read(real)
         return ToolResult(access=needed) if needed else real
@@ -451,9 +453,16 @@ class Toolbox:
             return " The most similar lines in the file:\n" + "\n".join(close)
         return " Read the file first and copy old_text exactly."
 
-    def _write_file(self, path: str, content: str) -> ToolResult:
+    def _checked_write(self, path: str) -> tuple[Path, bool]:
+        """Where a write goes and whether it may skip approval; a file of secret values is refused and noted."""
         target = self.policy.locate(path)
-        auto = self.policy.check_write(target)
+        if self.policy.holds_values(target):
+            tomodel.current().withheld("write", self.policy.show(target), self.chat_id)
+        return target, self.policy.check_write(target)
+
+    def _write_file(self, path: str, content: str) -> ToolResult:
+        target, auto = self._checked_write(path)
+        _no_stand_in(content, "content")
         if target.is_dir():
             raise ValueError(f"{path} is a folder")
         if target.exists():
@@ -462,8 +471,13 @@ class Toolbox:
         return self._propose(target, content, auto, note)
 
     def _edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
-        target = self.policy.locate(path)
-        auto = self.policy.check_write(target)
+        target, auto = self._checked_write(path)
+        _no_stand_in(new_text, "new_text")
+        if redact.STAND_IN.search(old_text):
+            raise ValueError(
+                "old_text has a [hidden: ...] stand-in for a secret the model is not shown, so it cannot match the file: "
+                "choose old_text from lines without it"
+            )
         if not target.exists():
             raise self._missing(path, target)
         current = _text(target)
@@ -664,6 +678,16 @@ def _size(path: Path) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return f"{n:.1f} GB"
+
+
+def _no_stand_in(text: str, field: str) -> None:
+    """The model saw `[hidden: token]` where the file has a secret. Written back, it would replace the secret with
+    its name: refused, with what to do instead (decision 120)."""
+    if redact.STAND_IN.search(text):
+        raise ValueError(
+            f"{field} has a [hidden: ...] stand-in, which stands for a secret the model is not shown: written, it would "
+            "replace the secret in the file. Change only the lines you mean, with edit_file, and leave the line it stands in alone"
+        )
 
 
 def _text(path: Path) -> str:

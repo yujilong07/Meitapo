@@ -67,6 +67,10 @@ npm --prefix frontend run build
 .venv/bin/python tools/ui-check/check_running.py
 ```
 
+```bash
+.venv/bin/python tools/ui-check/check_sent.py
+```
+
 Each script prints one line per check (PASS or FAIL), the count at the end, and the folder with
 its screenshots. Without an argument the folder is a new temporary one; pass a folder to keep
 the files: `.venv/bin/python tools/ui-check/check_panes.py /path/to/folder`. The exit code is 0
@@ -139,6 +143,9 @@ when every check passes.
   itself, a commit that cannot be read, a folder without git, and the header and the panes at size 15 in Ukrainian,
   dark, teal.
 - `check_running.py`: the panel of what runs for a project (decision 118): real listening programs, scripted docker.
+- `check_sent.py`: the panel "What the model saw" (decision 120): notes given to the real gate (a token and a password
+  hidden, a clean request, a commit explained, two refusals of a `.env`), opened from the palette and the settings, the two
+  tabs, a note that arrives while it is open, no secret anywhere on the page, and size 15 in Ukrainian, dark, teal.
 - `webkit_driver.py`: starts the core, opens the window, and has the helpers the scripts share
   (evaluate, wait, click, type, snapshot, the report of checks).
 - `check_panes.py`, `check_projects.py`: the scenarios.

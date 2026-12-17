@@ -40,7 +40,7 @@ from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
-from meitapo import secretfiles
+from meitapo import secretfiles, tomodel
 
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.loops import SENTENCE_END, looping, newest_sentences, repeating
@@ -1232,7 +1232,8 @@ class ChatService:
         keeps the name from the request."""
         try:
             async with self._client_factory() as client:
-                response = await client.post(f"{base_url}/v1/chat/completions", json=payload)
+                sent = tomodel.current().outgoing(payload, "name", chat.id)
+                response = await client.post(f"{base_url}/v1/chat/completions", json=sent)
                 response.raise_for_status()
                 choice = response.json()["choices"][0]
                 text = choice["message"].get("content") or ""
@@ -2794,7 +2795,8 @@ class ChatService:
                 raise ChatError("the model stopped")
             async with self._client_factory() as client:
                 for attempt in range(2):
-                    async with client.stream("POST", f"{base_url}/v1/chat/completions", json=payload) as response:
+                    sent = tomodel.current().outgoing(payload, "step", chat.id)  # the obvious secrets hidden, the request noted
+                    async with client.stream("POST", f"{base_url}/v1/chat/completions", json=sent) as response:
                         if response.status_code != 200:
                             body = (await response.aread()).decode(errors="replace")[:300]
                             if not attempt and structured.too_long(response.status_code, body) and self._shorten_if_full(chat, True):

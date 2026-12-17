@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meitapo import __version__
-from meitapo.app.routes import chats, history, issues, market, previews, projects, reviews, running, settings
+from meitapo.app.routes import chats, history, issues, market, previews, projects, reviews, running, sent, settings
 from meitapo.app.routes.common import AppContext
 from meitapo.errors import Refusal
 from meitapo.settings import load_settings
@@ -86,7 +86,7 @@ def create_app(ctx: AppContext) -> FastAPI:
     # services are owned by the event loop (their asyncio tasks, futures, files). A plain
     # `def` runs in a worker thread, where create_task fails and cancel() / set_result()
     # are not safe ("Start" on a feature answered 500 and left the queue stuck).
-    for area in (settings, market, chats, projects, history, issues, previews, running, reviews):
+    for area in (settings, market, chats, projects, history, issues, previews, running, sent, reviews):
         app.include_router(area.router(ctx))
 
     # -- events ---------------------------------------------------------------------

@@ -6,6 +6,7 @@
   import ProjectMemory from "./components/ProjectMemory.svelte";
   import GitHistory from "./components/history/GitHistory.svelte";
   import Running from "./components/running/Running.svelte";
+  import Sent from "./components/sent/Sent.svelte";
   import Settings from "./components/Settings.svelte";
   import SetupScreen from "./components/SetupScreen.svelte";
   import ModelStore from "./components/ModelStore.svelte";
@@ -147,6 +148,8 @@
     {#if project}
       <div class="layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}><Running {project} onclose={close} /></div>
     {/if}
+  {:else if app.overlay?.kind === "sent"}
+    <div class="layer" transition:pop={{ y: 0, scale: 0.985, duration: 360 }}><Sent onclose={close} /></div>
   {:else if app.overlay?.kind === "palette"}
     <Palette onclose={close} onChangeModel={changeModel} />
   {:else if app.overlay?.kind === "task"}

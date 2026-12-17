@@ -8,6 +8,7 @@ no network. Closing the window stops the model and frees its memory.
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,8 @@ from meitapo.agent.changes import ChangeLog
 from meitapo.agent.tools import system_language
 from meitapo.review.service import ReviewService
 from meitapo.running import Watcher
-from meitapo.agent import permissions
+from meitapo import tomodel
+from meitapo.agent import permissions, sandbox
 from meitapo.agent.mcp import McpHub
 from meitapo.agent.permissions import CommandRule
 from meitapo.agent.workspace import Policy, Workspace
@@ -74,6 +76,7 @@ def ensure_interface() -> None:
 
 def run(*, window: bool = True, port: int | None = None, debug: bool = False) -> int:
     ensure_interface()
+    tomodel.configure(tomodel.Gate(data_dir() / "sent.jsonl", known=_known_secrets))  # what goes to the model: hidden, noted
     bus = EventBus()
     runtime = ModelRuntime(bus)
     language = system_language()
@@ -157,6 +160,17 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         server.should_exit = True
         thread.join(timeout=5)
     return 0
+
+
+def _known_secrets() -> list[str]:
+    """The values this app knows are secrets: the search key, the Jira token, the environment of the MCP servers and
+    this process's own that are named like secrets. The gate hides them wherever they are written (decision 120)."""
+    settings = load_settings()
+    values = [settings.search_key, settings.jira.token]
+    for server in settings.mcp_servers:
+        values += [server.env[name] for name in sandbox.secret_env(server.env)]
+    values += [os.environ[name] for name in sandbox.secret_env(os.environ)]
+    return [value for value in values if value]
 
 
 def _model_name(runtime: ModelRuntime) -> str:

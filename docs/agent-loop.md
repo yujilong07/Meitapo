@@ -265,6 +265,10 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   what runs code later (`.git/hooks`, `.git/config`, CI files) is read-only inside the writable folders; variables
   that look like secrets are not passed (decision 97). The network is shared: it is not a wall against hostile
   code. Where bubblewrap cannot run, they run as before and the card says why.
+- **What the model is given is hidden and noted** (`tomodel.py`, `redact.py`, decision 120): every request to the model goes
+  through `tomodel.current().outgoing`, which hides the obvious secrets in the messages (`[hidden: token]`) and notes the
+  request. A new request to the model must use it (a test checks). `write_file` and `edit_file` refuse a `[hidden: ...]`, so
+  a stand-in never replaces a secret in a file. What the model asks of a secret file is noted too (decision 119).
 - **Hooks** (`agent/hooks.py`, decision 60) are the user's commands at points of the
   work, each for one folder: `after_write` (a file pattern; `{file}` is the file, quoted),
   `before_command` (a command pattern, matched as a deny rule matches; only the model's

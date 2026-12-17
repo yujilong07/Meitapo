@@ -14,6 +14,7 @@
   import Search from "@lucide/svelte/icons/search";
   import Settings from "@lucide/svelte/icons/settings";
   import Shield from "@lucide/svelte/icons/shield";
+  import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import type { Component } from "svelte";
   import { t } from "../../lib/i18n";
   import { fade, pop } from "../../lib/motion";
@@ -41,6 +42,7 @@
       { group, icon: Cpu, label: t("status.model.change"), run: onChangeModel },
       { group, icon: Settings, label: t("settings.open"), run: () => (app.overlay = { kind: "settings" }) },
       { group, icon: Shield, label: t("palette.rules"), run: () => (app.overlay = { kind: "settings", section: "access" }) },
+      { group, icon: ShieldCheck, label: t("sent.open"), run: () => (app.overlay = { kind: "sent" }) },
       { group, icon: Plug, label: t("palette.mcp"), run: () => (app.overlay = { kind: "settings", section: "integrations" }) },
       { group, icon: Palette, label: t("palette.look"), run: () => (app.overlay = { kind: "settings", section: "look" }) },
       { group, icon: Bell, label: t("palette.notifications"), run: () => (app.overlay = { kind: "settings", section: "notifications" }) },

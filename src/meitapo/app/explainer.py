@@ -16,6 +16,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field
 
+from meitapo import tomodel
 from meitapo.agent.loops import SENTENCE_END, looping, repeating
 from meitapo.agent.structured import too_long, without_thoughts
 from meitapo.app.events import EventBus
@@ -172,7 +173,9 @@ class Explainer:
                     "cache_prompt": True,
                     "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "low"},
                 }
-                async with client.stream("POST", f"{base_url}/v1/chat/completions", json=payload) as response:
+                async with client.stream(
+                    "POST", f"{base_url}/v1/chat/completions", json=tomodel.current().outgoing(payload, "explain")
+                ) as response:
                     if response.status_code == 200:
                         await self._read(response, made)
                         break
