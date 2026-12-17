@@ -2837,3 +2837,24 @@ it); keeping the text of every request (the chat has it, and a second copy would
 
 Left open, and said on the panel: a secret that looks like nothing (a password in a sentence, a key in `config.json`)
 and is in no `.env` of a project; a log's masking before the model explains it will come with that feature.
+
+## 121. CI on GitHub Actions: the laptop's checks, on every push, on a clean checkout (2026-12-17)
+
+The owner cannot review 200 commits and a run of the whole suite costs minutes at every hand-off. `ci.yml` runs on every
+push what CLAUDE.md lists as the checks: ruff, mypy, the tests, the interface's type check and build. The agent then reads
+the result (`gh run view --log-failed`) instead of running it again; the owner sees a green or red mark on a branch.
+
+- Python 3.11 and 3.14: the oldest `pyproject.toml` allows and the one the project is built on. 3.11 was not run
+  locally (only 3.14 is installed here): its first run may show what the claim hides.
+- Bubblewrap installed and Ubuntu's restriction on user namespaces lifted, so the sandbox tests run instead of being
+  skipped; if the runner still refuses, they skip as on any machine without it.
+- The same steps were run on a fresh clone of the committed files (no built interface, which git ignores): they pass.
+- The actions are pinned by commit, each at a release at least two weeks old (the rule for npm packages, applied here:
+  a tag can be moved, a commit cannot). Permissions: read the contents only; no secrets; no `pull_request_target`.
+- macOS and Windows are a workflow pressed by hand (`portability.yml`), not part of every push: they cost several times
+  the minutes, and the project does not claim them. Its failures are the list of what to make portable.
+
+Not taken: the UI checks in CI (they need a window; a virtual display and WebKitGTK in a runner would be its own piece
+of work); mutation testing on every push (too slow; it will run on a schedule when it exists).
+
+Nothing has run on GitHub yet: the branch has not been pushed. The first push will show what the clean runner finds.

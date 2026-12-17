@@ -124,3 +124,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 118. A panel shows what runs for a project: its programs and containers, read only (2026-12-17)
 - 119. The values of a project's secret files never reach the model; a command and a trial see their sample (2026-12-17)
 - 120. Every request to the model has its obvious secrets hidden, and is noted (2026-12-17)
+- 121. CI on GitHub Actions: the laptop's checks, on every push, on a clean checkout (2026-12-17)

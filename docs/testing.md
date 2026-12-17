@@ -19,6 +19,18 @@
   then the whole suite, then the feature itself through its real code path. A change
   is finished only when all of that passes.
 
+## CI (`.github/workflows/`, decision 121)
+
+`ci.yml` runs on every push: ruff, mypy and the tests on Python 3.11 (the oldest `pyproject.toml` claims) and 3.14, with
+bubblewrap so the sandbox's own tests run, and the interface's `npm run check` and `build`. It is the same list as
+"Commands" in CLAUDE.md, run on a clean checkout: what only works on one machine (an untracked file, the built
+interface that git ignores) fails there first. It has no secrets and needs no model or network beyond installing packages.
+`portability.yml` runs the tests on macOS and Windows when pressed by hand: its failures are a list of what to make portable.
+The UI checks (`tools/ui-check/`) need a window and stay on the owner's machine for now.
+
+After a push, read the result instead of running the suite again: `gh run list --branch <branch>`, then
+`gh run view <id> --log-failed`. Pushing needs the owner's word (CLAUDE.md).
+
 ## Failures come in batches
 
 Bugs are not chased one report at a time.
