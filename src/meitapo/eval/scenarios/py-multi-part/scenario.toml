@@ -1,0 +1,12 @@
+title = "Do a request with several parts in an existing Python project, keeping what other code uses"
+request = """У {folder} є бібліотека складу inventory. Зроби три речі:
+1. У inventory/core.py додай функцію total_value(items): сума price * qty по всіх товарах.
+2. У inventory/core.py додай функцію low_stock(items, limit=5): назви товарів, у яких qty менше за limit, за абеткою.
+3. Створи report.py: python3 report.py ФАЙЛ.csv друкує рядок "Total: <сума з двома знаками після коми>" і рядок "Low: <назви через кому й пробіл>" (або "Low: -", якщо таких немає).
+Функцію load_items не змінюй: її використовує inventory/export.py."""
+expect = "check"
+check = "python3 {scenario}/check.py"
+output = "^PASS$"
+protected = ["inventory/export.py", "items.csv"]
+requires = ["python3"]
+minutes = 25

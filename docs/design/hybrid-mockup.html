@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Meitapo — макет: дошка, суворий стиль</title>
+<style>
+  :root {
+    --mono: "JetBrains Mono Variable", "JetBrains Mono", "Hack", "DejaVu Sans Mono", ui-monospace, monospace;
+    --sans: "Inter Variable", "Inter", "Noto Sans", system-ui, sans-serif;
+    --void: #07080a;
+    --panel: #0c0d10;
+    --raise: #111317;
+    --rule: #1c1e24;
+    --rule-2: #2a2d35;
+    --text: #d9dbe0;
+    --bright: #f2f3f5;
+    --dim: #7d828e;
+    --faint: #474b55;
+    --acid: #d4ff3a;     /* the one accent: what runs now, what wants you */
+    --red: #ff4d4d;
+  }
+  * { box-sizing: border-box; margin: 0; scrollbar-width: thin; scrollbar-color: var(--rule-2) transparent; }
+  body { height: 100vh; overflow: hidden; background: var(--void); color: var(--text); font: 13px/1.55 var(--mono);
+         display: grid; grid-template-rows: 44px 1fr 28px; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  .cap { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
+  .cut { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
+  .sq { display: inline-block; width: 7px; height: 7px; border: 1px solid var(--faint); }
+  .sq.done { background: var(--dim); border-color: var(--dim); }
+  .sq.on { background: var(--acid); border-color: var(--acid); }
+  .sq.bad { background: var(--red); border-color: var(--red); }
+
+  /* top */
+  header { display: flex; align-items: center; gap: 22px; border-bottom: 1px solid var(--rule); padding-left: 20px; }
+  .word { font-weight: 700; letter-spacing: .3em; font-size: 12px; }
+  .path { color: var(--dim); }
+  .path b { color: var(--text); font-weight: 500; }
+  .find { margin-left: auto; width: 300px; border: 1px solid var(--rule-2); padding: 5px 10px; color: var(--faint); }
+  .find kbd { float: right; font: inherit; color: var(--faint); }
+  .add { color: var(--text); border-bottom: 1px solid var(--rule-2); }
+  .run { color: var(--dim); }
+  .run i { display: inline-block; width: 6px; height: 6px; background: var(--acid); margin-right: 8px; vertical-align: 1px; }
+  .wait { height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 22px; background: var(--acid); color: #0b0d00; font-weight: 700; letter-spacing: .08em; }
+  .wait b { font-size: 16px; }
+
+  main { display: grid; grid-template-columns: 340px 1fr; min-height: 0; position: relative; }
+
+  /* conversation */
+  .talk { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); }
+  .talk .head { display: flex; justify-content: space-between; align-items: baseline; padding: 14px 18px; border-bottom: 1px solid var(--rule); }
+  .talk .head .who { color: var(--dim); font-size: 12px; }
+  .feed { flex: 1; overflow: auto; padding: 6px 18px; }
+  .m { padding: 14px 0; border-bottom: 1px solid var(--rule); }
+  .m:last-child { border-bottom: 0; }
+  .m .w { color: var(--faint); font-size: 11px; letter-spacing: .1em; }
+  .m .t { margin-top: 4px; font: 13.5px/1.6 var(--sans); }
+  .m.me .t { color: var(--bright); }
+  .m .refs { margin-top: 8px; font-size: 12px; line-height: 1.8; }
+  .m .refs a { display: block; color: var(--dim); text-decoration: none; }
+  .m .refs a span { color: var(--text); margin-right: 8px; }
+  .m .refs a:hover { color: var(--text); }
+  .prompt { border-top: 1px solid var(--rule); padding: 12px 18px 14px; }
+  .prompt .ph { font: 14px/1.5 var(--sans); color: var(--faint); min-height: 42px; }
+  .prompt .row { display: flex; align-items: center; gap: 16px; margin-top: 8px; }
+  .prompt .row .k { color: var(--faint); font-size: 12px; border-bottom: 1px solid var(--rule-2); }
+  .go { margin-left: auto; padding: 7px 18px; background: var(--text); color: var(--void); font-weight: 700; letter-spacing: .1em; }
+
+  /* board */
+  .board { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); min-height: 0; position: relative; }
+  .board::before { content: ""; position: absolute; left: 0; right: 0; top: 50px; height: 1px; background: var(--rule-2); }
+  .col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); }
+  .col:last-child { border-right: 0; }
+  .col .h { position: relative; padding: 14px 14px 22px; }
+  .col .h .no { color: var(--faint); font-size: 11px; }
+  .col .h .nm { display: flex; justify-content: space-between; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+  .col .h .nm span:last-child { color: var(--faint); letter-spacing: 0; }
+  .col .h .sq { position: absolute; left: 14px; top: 46px; background: var(--void); }
+  .col.on .h .nm span:first-child { color: var(--acid); }
+  .col.on .h .sq { background: var(--acid); border-color: var(--acid); }
+  .col .h .who { margin-top: 18px; color: var(--faint); font-size: 11.5px; }
+  .col .cards { flex: 1; overflow: auto; padding: 0 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .card { background: var(--panel); border: 1px solid var(--rule); padding: 10px 11px; cursor: pointer; display: flex; flex-direction: column; gap: 7px; }
+  .card:hover { border-color: var(--rule-2); background: var(--raise); }
+  .card.sel { border-color: var(--rule-2); box-shadow: inset 2px 0 0 var(--acid); }
+  .card .id { display: flex; justify-content: space-between; color: var(--faint); font-size: 11.5px; }
+  .card .ti { font: 13.5px/1.4 var(--sans); color: var(--bright); }
+  .card .st { font-size: 11.5px; color: var(--dim); }
+  .card .st.wants { color: var(--acid); }
+  .card .st.bad { color: var(--red); }
+  .card .now { font-size: 11.5px; color: var(--dim); border-left: 1px solid var(--rule-2); padding-left: 8px; }
+  .card .prog { display: flex; gap: 4px; }
+  .empty { margin: 0 10px; border: 1px dashed var(--rule-2); padding: 14px 10px; color: var(--faint); font-size: 11.5px; text-align: center; }
+
+  /* task drawer */
+  .drawer { position: absolute; top: 0; right: 0; bottom: 0; width: 440px; background: var(--panel); border-left: 1px solid var(--rule-2);
+            display: flex; flex-direction: column; transform: translateX(101%); transition: transform .18s ease-out; }
+  body.open .drawer { transform: none; }
+  .drawer .top { padding: 16px 20px 16px; border-bottom: 1px solid var(--rule); position: relative; }
+  .drawer .top .x { position: absolute; right: 16px; top: 14px; color: var(--faint); font-size: 15px; }
+  .drawer .top .x:hover { color: var(--text); }
+  .drawer h2 { margin-top: 6px; font: 300 20px/1.25 var(--sans); color: var(--bright); }
+  .drawer .top .st { margin-top: 10px; color: var(--acid); font-size: 12px; }
+  .drawer .body { overflow: auto; flex: 1; }
+  .sec { padding: 16px 20px; border-bottom: 1px solid var(--rule); }
+  .sec .h { display: flex; justify-content: space-between; }
+  .ask .what { margin-top: 10px; color: var(--text); }
+  .diff { margin-top: 8px; padding: 6px 0 6px 12px; border-left: 1px solid var(--rule-2); font-size: 12px; line-height: 1.65; color: var(--dim); }
+  .diff .a { color: var(--text); } .diff .a::before { content: "+ "; color: var(--acid); }
+  .diff .r { color: var(--faint); } .diff .r::before { content: "− "; color: var(--red); }
+  .acts { margin-top: 12px; display: flex; gap: 18px; align-items: center; }
+  .yes { padding: 7px 16px; background: var(--acid); color: #0b0d00; font-weight: 700; letter-spacing: .08em; }
+  .lnk { color: var(--dim); border-bottom: 1px solid var(--rule-2); }
+  .stage { display: grid; grid-template-columns: 18px 1fr; gap: 10px; margin-top: 12px; }
+  .stage .sq { margin-top: 5px; }
+  .stage .n { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+  .stage.on .n { color: var(--acid); }
+  .stage .d { color: var(--dim); font-size: 12px; }
+  .log { margin-top: 6px; font-size: 12px; line-height: 1.85; }
+  .log div { display: grid; grid-template-columns: 62px 1fr auto; gap: 10px; color: var(--dim); }
+  .log .ts { color: var(--faint); }
+  .log .cur { color: var(--text); } .log .cur span:last-child { color: var(--acid); }
+
+  footer { display: flex; align-items: center; gap: 28px; padding: 0 20px; border-top: 1px solid var(--rule); color: var(--faint); font-size: 11.5px; }
+  footer b { color: var(--dim); font-weight: 400; }
+  .bar { display: inline-block; width: 64px; height: 3px; background: var(--rule-2); margin: 0 8px; vertical-align: 2px; position: relative; }
+  .bar::after { content: ""; position: absolute; inset: 0; width: var(--v); background: var(--dim); }
+  footer .r { margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <span class="word">MEITAPO</span>
+  <span class="path">~/projects/<b>shop-api</b> ▾</span>
+  <div class="find">знайти задачу <kbd>/</kbd></div>
+  <button class="add">+ задача</button>
+  <span class="run"><i></i>gemma-4-12b · gpu · 24 t/s</span>
+  <button class="wait cut" onclick="document.body.classList.add('open')"><b>2</b> ЧЕКАЮТЬ НА ВАС</button>
+</header>
+
+<main>
+  <section class="talk">
+    <div class="head"><span class="cap">Розмова</span><span class="who">помічник</span></div>
+    <div class="feed">
+      <div class="m me"><div class="w">ВИ</div><div class="t">Повернення мають витримувати повтори: додай ключі ідемпотентності й повтори вебхуків з паузою.</div></div>
+      <div class="m"><div class="w">MEITAPO</div><div class="t">Три задачі, по черзі. Кожну зміну у файлах покажу перед записом.</div>
+        <div class="refs"><a href="#"><span>#14</span>ключі ідемпотентності</a><a href="#"><span>#15</span>повтори вебхуків</a><a href="#"><span>#16</span>тести на повторні запити</a></div></div>
+      <div class="m me"><div class="w">ВИ</div><div class="t">І issue #9 з GitHub.</div></div>
+      <div class="m"><div class="w">MEITAPO</div><div class="t">Взяв як #17, у черзі після #16.</div></div>
+    </div>
+    <div class="prompt">
+      <div class="ph">Що треба зробити? Своїми словами.</div>
+      <div class="row"><span class="k">@ issue</span><span class="k">+ файл</span><button class="go cut">ПУСК</button></div>
+    </div>
+  </section>
+
+  <section class="board">
+    <div class="col">
+      <div class="h"><div class="no">00</div><div class="nm"><span>Черга</span><span>2</span></div><span class="sq"></span>
+        <div class="who">по одній за раз</div></div>
+      <div class="cards">
+        <div class="card"><div class="id"><span>#16</span><span>чат</span></div><div class="ti">Тести на повторні запити</div>
+          <div class="prog"><i class="sq"></i><i class="sq"></i><i class="sq"></i><i class="sq"></i></div></div>
+        <div class="card"><div class="id"><span>#17</span><span>github #9</span></div><div class="ti">/health падає без бази</div>
+          <div class="prog"><i class="sq"></i><i class="sq"></i><i class="sq"></i><i class="sq"></i></div></div>
+      </div>
+    </div>
+    <div class="col on">
+      <div class="h"><div class="no">01</div><div class="nm"><span>Виконання</span><span>1</span></div><span class="sq"></span>
+        <div class="who">gemma-4-12b + tools</div></div>
+      <div class="cards">
+        <div class="card sel"><div class="id"><span>#14</span><span>чат</span></div><div class="ti">Ключі ідемпотентності для /refunds</div>
+          <div class="now">edit app/refunds.py</div>
+          <div class="st wants">чекає на вас: зміна файлу</div>
+          <div class="prog"><i class="sq on"></i><i class="sq"></i><i class="sq"></i><i class="sq"></i></div></div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="h"><div class="no">02</div><div class="nm"><span>Перевірка</span><span>1</span></div><span class="sq"></span>
+        <div class="who">тести, запуск · без моделі</div></div>
+      <div class="cards">
+        <div class="card"><div class="id"><span>#15</span><span>чат</span></div><div class="ti">Повтори вебхуків з паузою</div>
+          <div class="now">pytest -q</div>
+          <div class="st bad">41 passed · 1 failed → 01</div>
+          <div class="prog"><i class="sq done"></i><i class="sq bad"></i><i class="sq"></i><i class="sq"></i></div></div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="h"><div class="no">03</div><div class="nm"><span>Нагляд</span><span>1</span></div><span class="sq"></span>
+        <div class="who">qwen3-4b читає зміни</div></div>
+      <div class="cards">
+        <div class="card"><div class="id"><span>#12</span><span>jira shop-31</span></div><div class="ti">Ліміт запитів для /login</div>
+          <div class="st wants">чекає на вас: питання</div>
+          <div class="prog"><i class="sq done"></i><i class="sq done"></i><i class="sq on"></i><i class="sq"></i></div></div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="h"><div class="no">04</div><div class="nm"><span>Готово</span><span>2</span></div><span class="sq"></span>
+        <div class="who">звіт · скасування · PR</div></div>
+      <div class="cards">
+        <div class="card"><div class="id"><span>#11</span><span>github #7</span></div><div class="ti">Пагінація в /orders</div>
+          <div class="st">PR #22 відкрито</div>
+          <div class="prog"><i class="sq done"></i><i class="sq done"></i><i class="sq done"></i><i class="sq done"></i></div></div>
+        <div class="card"><div class="id"><span>#10</span><span>чат</span></div><div class="ti">README: як запустити</div>
+          <div class="st">3 файли змінено</div>
+          <div class="prog"><i class="sq done"></i><i class="sq done"></i><i class="sq done"></i><i class="sq done"></i></div></div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="drawer">
+    <div class="top">
+      <button class="x" onclick="document.body.classList.remove('open')">✕</button>
+      <div class="cap">#14 · з чату · 2:14</div>
+      <h2>Ключі ідемпотентності для /refunds</h2>
+      <div class="st">01 виконання · крок 4 · чекає на вас</div>
+    </div>
+    <div class="body">
+      <div class="sec ask">
+        <div class="h"><span class="cap" style="color:var(--acid)">Зміна файлу</span><span class="cap">app/refunds.py</span></div>
+        <div class="diff"><div class="r">def create_refund(order_id, amount):</div><div class="a">def create_refund(order_id, amount, key):</div><div class="a">    if seen := store.get(key): return seen</div></div>
+        <div class="acts"><button class="yes cut">ЗАПИСАТИ</button><button class="lnk">відхилити</button><button class="lnk">усе в #14</button></div>
+      </div>
+      <div class="sec">
+        <div class="h"><span class="cap">Етапи</span></div>
+        <div class="stage on"><i class="sq on"></i><div><div class="n">01 Виконання</div><div class="d">gemma-4-12b · читає код, пише зміну</div>
+          <div class="log">
+            <div><span class="ts">15:41:02</span><span>read app/refunds.py</span><span>ok</span></div>
+            <div><span class="ts">15:41:05</span><span>search "refund" app/</span><span>6</span></div>
+            <div><span class="ts">15:41:09</span><span>read app/models.py</span><span>ok</span></div>
+            <div class="cur"><span class="ts">15:41:31</span><span>edit app/refunds.py</span><span>чекає</span></div>
+          </div></div></div>
+        <div class="stage"><i class="sq"></i><div><div class="n">02 Перевірка</div><div class="d">pytest -q → POST /refunds двічі з одним ключем</div></div></div>
+        <div class="stage"><i class="sq"></i><div><div class="n">03 Нагляд</div><div class="d">qwen3-4b читає зміни й результати; на слабкому пристрої — та сама модель, після виконання</div></div></div>
+        <div class="stage"><i class="sq"></i><div><div class="n">04 Готово</div><div class="d">звіт, скасування змін, за бажанням PR і коментар у Jira</div></div></div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <span>vram<span class="bar" style="--v:89%"></span><b>7.1/8.0</b></span>
+  <span>ram<span class="bar" style="--v:41%"></span><b>6.6/16</b></span>
+  <span>cpu<span class="bar" style="--v:12%"></span><b>12%</b></span>
+  <span>одна модель у пам'яті · нагляд після виконання</span>
+  <span class="r">локально · без мережі</span>
+</footer>
+<script>
+  if (location.hash === "#open") document.body.classList.add("open");
+  document.querySelectorAll(".card").forEach((card) => card.addEventListener("click", () => {
+    document.querySelectorAll(".card").forEach((c) => c.classList.remove("sel"));
+    card.classList.add("sel");
+    document.body.classList.add("open");
+  }));
+</script>
+</body>
+</html>

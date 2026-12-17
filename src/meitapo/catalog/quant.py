@@ -7,6 +7,8 @@ compare options; evals will calibrate them later.
 
 from __future__ import annotations
 
+import itertools
+
 QUANT_BITS_PER_WEIGHT: dict[str, float] = {
     "Q3_K_M": 3.91,
     "Q4_K_M": 4.89,
@@ -36,7 +38,7 @@ def quant_quality(quant: str, bits_per_weight: float) -> float:
     points = _QUALITY_BY_BITS
     if bits_per_weight <= points[0][0]:
         return points[0][1]
-    for (b0, q0), (b1, q1) in zip(points, points[1:], strict=False):
+    for (b0, q0), (b1, q1) in itertools.pairwise(points):
         if bits_per_weight <= b1:
             return q0 + (q1 - q0) * (bits_per_weight - b0) / (b1 - b0)
     return 1.0

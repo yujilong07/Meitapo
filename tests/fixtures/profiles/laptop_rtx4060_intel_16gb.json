@@ -1,0 +1,56 @@
+{
+  "os": "linux",
+  "cpu": {
+    "name": "12th Gen Intel(R) Core(TM) i5-12450H",
+    "arch": "x86_64",
+    "physical_cores": 8,
+    "logical_cores": 12,
+    "features": [
+      "avx",
+      "avx2",
+      "avx_vnni",
+      "f16c",
+      "fma"
+    ]
+  },
+  "memory": {
+    "total_bytes": 16463691776,
+    "available_bytes": 10200547328
+  },
+  "gpus": [
+    {
+      "vendor": "intel",
+      "name": "Intel UHD Graphics",
+      "integrated": true,
+      "vram_bytes": null,
+      "vram_free_bytes": null,
+      "driver": "i915",
+      "pci_slot": "0000:00:02.0",
+      "backends": [
+        "vulkan"
+      ],
+      "compute_capability": null,
+      "spec_bandwidth_gbs": null,
+      "notes": []
+    },
+    {
+      "vendor": "nvidia",
+      "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "integrated": false,
+      "vram_bytes": 8585740288,
+      "vram_free_bytes": 1780482048,
+      "driver": "nvidia 580.178.04",
+      "pci_slot": "0000:01:00.0",
+      "backends": [
+        "cuda",
+        "vulkan"
+      ],
+      "compute_capability": 8.9,
+      "spec_bandwidth_gbs": null,
+      "notes": []
+    }
+  ],
+  "unified_memory": false,
+  "disk_free_bytes": 96636764160,
+  "notes": []
+}

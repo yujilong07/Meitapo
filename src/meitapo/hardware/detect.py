@@ -103,14 +103,15 @@ def _detect_cpu(os_name: str) -> CpuInfo:
 
 def _windows_cpu() -> tuple[str | None, tuple[str, ...]]:
     name = None
-    try:
+    if sys.platform == "win32":
         import winreg
 
         key_path = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
-            name = str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
-    except (ImportError, OSError):
-        pass
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+                name = str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        except OSError:
+            pass
     features = []
     try:
         import ctypes

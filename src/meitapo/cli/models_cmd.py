@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import httpx
+
 from meitapo.catalog import Catalog
 from meitapo.catalog.spec import ModelSpec
 from meitapo.cli.common import CliError, Progress, full_catalog, http_client, load_profile, make_plan
-from meitapo.cli.format import format_installed, gb, spec_toml
+from meitapo.cli.format import format_installed, format_sampling, gb, spec_toml
 from meitapo.cli.plan_cmd import add_speed_argument
 from meitapo.models.gguf import GgufError
 from meitapo.models.hub import HubError, RemoteQuant, find_quant, list_quants, remote_spec
+from meitapo.models.ollama import find_models
 from meitapo.download import DownloadError
-from meitapo.models.store import ModelStore
+from meitapo.models.store import InstalledModel, ModelStore
 
 DEFAULT_QUANT = "Q4_K_M"
 
@@ -36,8 +39,9 @@ def register(commands: argparse._SubParsersAction) -> None:
     add_speed_argument(pull)
     pull.set_defaults(handler=run_pull)
 
-    imp = sub.add_parser("import", help="register a GGUF file already on disk (no copy)")
-    imp.add_argument("path", type=Path, help="the .gguf file (part 1 for split models)")
+    imp = sub.add_parser("import", help="register a GGUF file already on disk, or Ollama's models (no copy)")
+    imp.add_argument("path", type=Path, nargs="?", help="the .gguf file (part 1 for split models)")
+    imp.add_argument("--ollama", action="store_true", help="register every model Ollama has here")
     imp.add_argument("--id", help="model id (default: from the file name)")
     imp.add_argument(
         "--roles", default="main,reviewer", help="comma-separated roles: main, guard, reviewer (default: main,reviewer)"
@@ -115,14 +119,18 @@ def run_pull(args: argparse.Namespace) -> int:
     with http_client() as client:
         for model, quant in wanted:
             repo, identity = _resolve(catalog, model)
-            if identity and store.find(identity.id, quant):
-                print(f"{identity.id} {quant}: already installed")
+            existing = store.find(identity.id, quant) if identity else None
+            if existing:
+                print(f"{existing.id} {quant}: already installed")
+                _fill_sampling(store, client, existing)
                 continue
             remote = find_quant(_quants(client, repo), quant)
             if remote is None:
                 raise CliError(f"{repo} has no {quant}; see: meitapo models show {model}")
-            if identity is None and store.find(remote.model_id, remote.quant):
+            existing = store.find(remote.model_id, remote.quant) if identity is None else None
+            if existing:
                 print(f"{remote.model_id} {remote.quant}: already installed")
+                _fill_sampling(store, client, existing)
                 continue
             print(f"Downloading {model} {remote.quant} from {repo} ({gb(remote.size)})")
             try:
@@ -130,22 +138,51 @@ def run_pull(args: argparse.Namespace) -> int:
             except (DownloadError, GgufError) as exc:
                 raise CliError(str(exc)) from exc
             print(f"  installed: {installed.path}")
+            print(f"  sampling: {format_sampling(installed.spec)}")
     return 0
 
 
+def _fill_sampling(store: ModelStore, client: httpx.Client, model: InstalledModel) -> None:
+    """Models downloaded before Meitapo read the authors' sampling settings get them now."""
+    if model.spec.sampling is not None:
+        return
+    updated = store.add_sampling(client, model)
+    if updated.spec.sampling is not None:
+        print(f"  sampling settings added: {format_sampling(updated.spec)}")
+
+
 def run_import(args: argparse.Namespace) -> int:
+    if args.ollama:
+        return _import_ollama()
+    if args.path is None:
+        raise CliError("name a .gguf file, or use --ollama")
     roles = tuple(r.strip() for r in args.roles.split(",") if r.strip())
     bad = [r for r in roles if r not in ("main", "guard", "reviewer")]
     if bad:
         raise CliError(f"unknown roles: {bad}")
     try:
-        installed = ModelStore().import_file(args.path, model_id=args.id, roles=roles)  # type: ignore[arg-type]
+        installed = ModelStore().import_file(args.path, model_id=args.id, roles=roles)
     except (FileNotFoundError, GgufError) as exc:
         raise CliError(str(exc)) from exc
     spec = installed.spec
     moe = f", {spec.active_b:.1f}B active" if spec.is_moe else ""
     print(f"Imported {installed.id} {installed.quant}: {spec.name}, {spec.params_b:.1f}B params{moe}, "
           f"{spec.layers} layers, context up to {spec.context_max}")
+    return 0
+
+
+def _import_ollama() -> int:
+    found = find_models()
+    if not found:
+        print("No Ollama models found (or none readable by this user).")
+        return 0
+    added, skipped = ModelStore().sync_ollama(found)
+    for model in added:
+        print(f"Registered {model.id} {model.quant}: {model.spec.name}, {model.spec.params_b:.1f}B params")
+    for item in skipped:
+        print(f"Skipped: {item.describe()}")
+    if not added and not skipped:
+        print(f"All {len(found)} Ollama models are already registered.")
     return 0
 
 

@@ -13,8 +13,8 @@ from meitapo.catalog.spec import ModelSpec
 from meitapo.models.gguf import GgufError
 from meitapo.download import DownloadError, RemoteFile, download_file
 from meitapo.models.hub import HubError, find_quant, list_quants, remote_spec
-from meitapo.models.store import ModelStore, with_installed
-from meitapo.planner import plan
+from meitapo.models.store import ModelStore, NotAModel, with_installed
+from meitapo.planner import assign, plan
 
 REPO = "org/Tiny-GGUF"
 
@@ -192,6 +192,26 @@ def test_import_registers_without_copying_and_rm_keeps_the_file(tmp_path: Path):
     assert source.exists()
 
 
+def test_an_earlier_install_reads_its_embedding_and_output_once(tmp_path: Path):
+    """Installed before they were read from the header: the plan could not place them
+    (llama.cpp keeps the embedding in RAM), so the file is read again, once."""
+    import json
+
+    source = tmp_path / "My-Model-IQ4_XS.gguf"
+    source.write_bytes(MODEL)
+    store = ModelStore(tmp_path / "store")
+    placed = store.import_file(source).spec
+    assert placed.embedding_size_gb["IQ4_XS"] > 0
+    registry = json.loads(store.registry_path.read_text())
+    for model in registry["models"]:
+        model["spec"].pop("embedding_size_gb"), model["spec"].pop("output_size_gb")
+    store.registry_path.write_text(json.dumps(registry))
+    assert store.list()[0].spec.embedding_size_gb == placed.embedding_size_gb
+    assert "embedding_size_gb" in json.loads(store.registry_path.read_text())["models"][0]["spec"]  # kept
+    source.write_bytes(b"not a model any more")  # not read again
+    assert store.list()[0].spec.embedding_size_gb == placed.embedding_size_gb
+
+
 def test_import_rejects_missing_parts_and_non_gguf(tmp_path: Path):
     store = ModelStore(tmp_path)
     split = tmp_path / "X-Q4_K_M-00001-of-00002.gguf"
@@ -202,6 +222,22 @@ def test_import_rejects_missing_parts_and_non_gguf(tmp_path: Path):
     junk.write_bytes(b"not a model at all")
     with pytest.raises(GgufError):
         store.import_file(junk)
+
+
+def test_import_refuses_an_image_add_on_and_reads_the_quant_from_the_header(tmp_path: Path):
+    store = ModelStore(tmp_path)
+    mmproj = tmp_path / "mmproj-F16.gguf"  # LM Studio keeps these beside the model
+    mmproj.write_bytes(gguf_bytes({"general.architecture": "clip"}, [("v.blk.0.attn_q.weight", (64, 64))]))
+    with pytest.raises(NotAModel, match="mmproj"):
+        store.import_file(mmproj)
+    merged = tmp_path / "with-vision.gguf"  # Ollama's own format: the encoder inside
+    merged.write_bytes(gguf_bytes({"general.architecture": "llama"}, [("v.patch_embd.weight", (16, 16))]))
+    with pytest.raises(NotAModel, match="vision encoder"):
+        store.import_file(merged)
+    plain = tmp_path / "my-model.gguf"  # no quant in the name: the header's file type says it
+    plain.write_bytes(dense_model(layers=2, **{"general.file_type": 15}))
+    assert store.import_file(plain).quant == "Q4_K_M"
+    assert store.list() and all(m.files[0] == plain for m in store.list())
 
 
 def test_installed_models_join_the_catalog_and_the_plan(tmp_path: Path, catalog: Catalog):
@@ -223,3 +259,28 @@ def test_installed_models_join_the_catalog_and_the_plan(tmp_path: Path, catalog:
     # The tiny imported model is now a planning option (main role by default).
     result = plan(load_profile("laptop_i7_mx150_nouveau"), merged)
     assert result.main.model_id in {m.id for m in merged}
+
+
+def test_a_superseded_model_is_not_recommended_but_stays_usable(tmp_path: Path, catalog: Catalog):
+    # The store recommended Qwen3 after Qwen3.5 came out: a newer generation replaces
+    # the old one in what is recommended, but a model the user has stays usable.
+    assert catalog.get("qwen3-4b").superseded_by == "qwen3.5-4b"
+    assert "qwen3-4b" not in {m.id for m in catalog.for_role("main")}
+    assert "qwen3.5-4b" in {m.id for m in catalog.for_role("main")}
+
+    store = ModelStore(tmp_path)
+    qwen = tmp_path / "Qwen3-4B-Q5_K_M.gguf"
+    qwen.write_bytes(dense_model(layers=36))
+    store.import_file(qwen, model_id="qwen3-4b")
+    merged = with_installed(catalog, store.list())
+    assert "qwen3-4b" not in {m.id for m in merged.for_role("main")}
+    profile = load_profile("laptop_cpu_only_8gb")
+    assert assign(profile, merged, "qwen3-4b", "Q5_K_M").model_id == "qwen3-4b"  # chosen by the user, it runs
+
+    # Without its successor (a catalog of its own) it is offered as before.
+    assert Catalog([catalog.get("qwen3-4b")]).for_role("main")
+
+
+def test_every_successor_is_in_the_catalog(catalog: Catalog):
+    ids = {m.id for m in catalog}
+    assert all(m.superseded_by in ids for m in catalog if m.superseded_by)

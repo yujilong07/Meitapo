@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Meitapo — макет: налаштування</title>
+<style>
+  :root {
+    --mono: "JetBrains Mono Variable", "JetBrains Mono", "Hack", "DejaVu Sans Mono", ui-monospace, monospace;
+    --sans: "Inter Variable", "Inter", "Noto Sans", system-ui, sans-serif;
+    --void: #07080a; --panel: #0c0d10; --raise: #111317; --rule: #1c1e24; --rule-2: #2a2d35;
+    --text: #d9dbe0; --bright: #f2f3f5; --dim: #7d828e; --faint: #474b55;
+    --acid: #d4ff3a; --on-acid: #0b0d00; --red: #ff4d4d;
+    --row-pad: 16px; --base: 13px;
+  }
+  body.light {
+    --void: #f4f4f1; --panel: #fbfbf9; --raise: #ffffff; --rule: #e2e2dc; --rule-2: #cfcfc7;
+    --text: #23252b; --bright: #0d0e11; --dim: #5d616b; --faint: #9a9da5;
+  }
+  body.compact { --row-pad: 10px; }
+  * { box-sizing: border-box; margin: 0; scrollbar-width: thin; scrollbar-color: var(--rule-2) transparent; }
+  body { height: 100vh; overflow: hidden; background: var(--void); color: var(--text); font: var(--base)/1.55 var(--mono);
+         display: grid; grid-template-rows: 44px 1fr; }
+  button, input { font: inherit; color: inherit; background: none; border: 0; }
+  button { cursor: pointer; }
+  .cap { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
+  .cut { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px)); }
+
+  header { display: flex; align-items: center; gap: 22px; border-bottom: 1px solid var(--rule); padding-left: 20px; }
+  .word { font-weight: 700; letter-spacing: .3em; font-size: 12px; }
+  .tab { color: var(--dim); }
+  .tab.on { color: var(--bright); box-shadow: inset 0 -1px 0 var(--acid); padding-bottom: 12px; margin-bottom: -13px; }
+  .run { margin-left: auto; margin-right: 20px; color: var(--dim); }
+  .run i { display: inline-block; width: 6px; height: 6px; background: var(--acid); margin-right: 8px; vertical-align: 1px; }
+
+  main { display: grid; grid-template-columns: 250px 1fr; min-height: 0; position: relative; }
+  nav { border-right: 1px solid var(--rule); padding: 16px 0; display: flex; flex-direction: column; min-height: 0; }
+  .search { margin: 0 16px 14px; border: 1px solid var(--rule-2); display: flex; align-items: center; padding: 6px 10px; gap: 8px; }
+  .search input { flex: 1; outline: none; color: var(--text); }
+  .search input::placeholder { color: var(--faint); }
+  .search kbd { font: inherit; color: var(--faint); }
+  nav a { display: flex; justify-content: space-between; padding: 7px 20px; color: var(--dim); text-decoration: none; }
+  nav a:hover { color: var(--text); background: var(--raise); }
+  nav a.on { color: var(--bright); box-shadow: inset 2px 0 0 var(--acid); }
+  nav a i { font-style: normal; color: var(--acid); font-size: 11px; }
+  nav .foot { margin-top: auto; padding: 14px 20px 0; border-top: 1px solid var(--rule); color: var(--faint); font-size: 11.5px; line-height: 1.7; }
+  nav .foot button { color: var(--dim); border-bottom: 1px solid var(--rule-2); }
+
+  .page { overflow: auto; min-height: 0; padding: 8px 40px 90px; }
+  .sec { max-width: 880px; padding-top: 26px; }
+  .sec > h2 { font: 300 22px/1.2 var(--sans); color: var(--bright); }
+  .sec > p { margin-top: 6px; color: var(--dim); font: 13px/1.5 var(--sans); max-width: 620px; }
+  .rows { margin-top: 14px; border-top: 1px solid var(--rule); }
+  .row { display: grid; grid-template-columns: 1fr 340px; gap: 28px; padding: var(--row-pad) 0; border-bottom: 1px solid var(--rule); align-items: start; }
+  .row .l { position: relative; }
+  .row .n { color: var(--bright); font: 500 13.5px/1.4 var(--sans); }
+  .row .n .chg { display: inline-block; width: 6px; height: 6px; background: var(--acid); margin-left: 8px; vertical-align: 2px; }
+  .row .d { margin-top: 3px; color: var(--dim); font: 12.5px/1.5 var(--sans); }
+  .row .tag { margin-top: 6px; font-size: 11px; color: var(--faint); }
+  .row .tag.re { color: var(--acid); }
+  .row .c { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .row .auto { font-size: 11.5px; color: var(--faint); }
+  .row .auto b { color: var(--dim); font-weight: 400; }
+  .reset { font-size: 11px; color: var(--faint); border-bottom: 1px dotted var(--faint); }
+  .hidden { display: none !important; }
+
+  /* controls */
+  .seg { display: inline-flex; border: 1px solid var(--rule-2); }
+  .seg button { padding: 5px 12px; color: var(--dim); border-right: 1px solid var(--rule-2); }
+  .seg button:last-child { border-right: 0; }
+  .seg button.on { background: var(--text); color: var(--void); }
+  .sw { width: 34px; height: 16px; border: 1px solid var(--rule-2); position: relative; cursor: pointer; flex: none; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; background: var(--faint); transition: left .12s; }
+  .sw.on { border-color: var(--acid); }
+  .sw.on::after { left: 20px; background: var(--acid); }
+  .swrow { display: flex; gap: 10px; align-items: center; }
+  .sel { border: 1px solid var(--rule-2); padding: 5px 10px; min-width: 240px; display: flex; justify-content: space-between; gap: 12px; }
+  .sel span:last-child { color: var(--faint); }
+  .slider { width: 300px; }
+  .slider .track { position: relative; height: 1px; background: var(--rule-2); margin: 10px 0 6px; }
+  .slider .fill { position: absolute; left: 0; top: 0; height: 1px; background: var(--acid); width: var(--v); }
+  .slider .thumb { position: absolute; top: -5px; left: calc(var(--v) - 5px); width: 11px; height: 11px; background: var(--acid); }
+  .slider .ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--faint); }
+  .slider .ticks b { color: var(--text); font-weight: 400; }
+  .field { border: 1px solid var(--rule-2); padding: 5px 10px; width: 300px; color: var(--faint); }
+  .lnk { color: var(--dim); border-bottom: 1px solid var(--rule-2); }
+  .btn { padding: 6px 14px; border: 1px solid var(--rule-2); color: var(--text); }
+  .btn.acid { background: var(--acid); border-color: var(--acid); color: var(--on-acid); font-weight: 700; letter-spacing: .06em; }
+  .list { width: 100%; border: 1px solid var(--rule-2); }
+  .list div { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--rule); }
+  .list div:last-child { border-bottom: 0; }
+  .list span:last-child { color: var(--dim); }
+  .conn { display: flex; align-items: center; gap: 10px; }
+  .conn i { width: 7px; height: 7px; background: var(--acid); display: inline-block; }
+  .conn i.off { background: none; border: 1px solid var(--faint); }
+  .perm { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; width: 100%; font-size: 12px; color: var(--dim); }
+  .swatches { display: flex; gap: 8px; }
+  .swatches button { width: 26px; height: 26px; border: 1px solid var(--rule-2); padding: 3px; }
+  .swatches button i { display: block; width: 100%; height: 100%; }
+  .swatches button.on { border-color: var(--text); }
+  .stagecfg { width: 100%; display: flex; flex-direction: column; gap: 0; border: 1px solid var(--rule-2); }
+  .stagecfg > div { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--rule); }
+  .stagecfg > div:last-child { border-bottom: 0; }
+  .stagecfg .no { color: var(--faint); font-size: 11px; }
+  .stagecfg .who { color: var(--dim); font-size: 11.5px; }
+
+  .bar { position: absolute; left: 250px; right: 0; bottom: 0; display: flex; align-items: center; gap: 18px; padding: 12px 40px;
+         background: var(--panel); border-top: 1px solid var(--acid); }
+  .bar .t { color: var(--text); }
+  .bar .t b { color: var(--acid); font-weight: 400; }
+  .bar .sp { margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <span class="word">MEITAPO</span>
+  <span class="tab">задачі</span>
+  <span class="tab on">налаштування</span>
+  <span class="run"><i></i>gemma-4-12b · gpu · 24 t/s</span>
+</header>
+
+<main>
+  <nav>
+    <label class="search"><input id="q" placeholder="знайти налаштування"><kbd>/</kbd></label>
+    <a href="#models" class="on">Моделі <i>●</i></a>
+    <a href="#pipeline">Конвеєр</a>
+    <a href="#access">Доступ</a>
+    <a href="#resources">Ресурси <i>●</i></a>
+    <a href="#integrations">Інтеграції</a>
+    <a href="#look">Вигляд</a>
+    <a href="#keys">Клавіші</a>
+    <a href="#system">Система</a>
+    <div class="foot">Змінено: 3<br><button>скинути все</button> · <button>експорт</button> · <button>імпорт</button></div>
+  </nav>
+
+  <div class="page" id="page">
+    <section class="sec" id="models">
+      <h2>Моделі</h2>
+      <p>Які моделі працюють і як. «Авто» — Meitapo обирає сам, за вимірами на цьому комп'ютері.</p>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">Головна модель<span class="chg"></span></div>
+          <div class="d">Виконує задачі й відповідає в розмові.</div><div class="tag re">↻ перезапуск моделі</div></div>
+          <div class="c"><div class="sel"><span>gemma-4-12b · Q4_0</span><span>▾</span></div>
+            <span class="auto">авто обрало б: <b>gemma-4-12b</b> · ollama</span><button class="reset">скинути на авто</button></div></div>
+        <div class="row"><div class="l"><div class="n">Наглядач</div>
+          <div class="d">Друга модель перевіряє зміни. На слабкому пристрої — та сама модель, після виконання.</div></div>
+          <div class="c"><div class="seg"><button class="on">авто</button><button>та сама</button><button>інша</button><button>вимкнено</button></div>
+            <span class="auto">зараз: <b>qwen3-4b</b>, коли вистачає пам'яті</span></div></div>
+        <div class="row"><div class="l"><div class="n">Швидкість чи якість</div>
+          <div class="d">Більша модель відповідає краще, але повільніше.</div></div>
+          <div class="c"><div class="seg"><button>швидко</button><button class="on">баланс</button><button>якість</button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Міркування перед відповіддю</div>
+          <div class="d">Моделі, що вміють думати, роблять це перед відповіддю: точніше, але довше.</div></div>
+          <div class="c"><div class="seg"><button class="on">авто</button><button>завжди</button><button>ніколи</button></div>
+            <span class="auto">авто: за вимірами на ваших задачах</span></div></div>
+        <div class="row"><div class="l"><div class="n">Довжина контексту</div>
+          <div class="d">Скільки тексту модель тримає в пам'яті за раз. Більше — довші задачі, але більше пам'яті.</div><div class="tag re">↻ перезапуск моделі</div></div>
+          <div class="c"><div class="slider" style="--v:50%"><div class="track"><div class="fill"></div><div class="thumb"></div></div>
+            <div class="ticks"><span>8K</span><b>16K · авто</b><span>32K</span><span>64K</span></div></div></div></div>
+        <div class="row"><div class="l"><div class="n">Встановлені моделі</div><div class="d">Завантажені Meitapo і знайдені в Ollama.</div></div>
+          <div class="c" style="width:100%"><div class="list">
+            <div><span>gemma-4-12b · Q4_0</span><span>ollama · 7.0 ГБ</span></div>
+            <div><span>gpt-oss-20b · MXFP4</span><span>12.1 ГБ · не влазить зараз</span></div>
+            <div><span>qwen3-1.7b · Q4_K_M</span><span>1.1 ГБ</span></div></div>
+            <button class="lnk">+ завантажити модель</button></div></div>
+      </div>
+    </section>
+
+    <section class="sec" id="pipeline">
+      <h2>Конвеєр</h2>
+      <p>Етапи, через які проходить кожна задача, і коли Meitapo питає вас.</p>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">Етапи</div><div class="d">Вимкнений етап пропускається. Перевірку без моделі вимикати не радимо: вона дешева й ловить більшість помилок.</div></div>
+          <div class="c" style="width:100%"><div class="stagecfg">
+            <div><span class="no">01</span><span>Виконання <span class="who">· головна модель</span></span><span class="sw on"></span></div>
+            <div><span class="no">02</span><span>Перевірка <span class="who">· тести, запуск</span></span><span class="sw on"></span></div>
+            <div><span class="no">03</span><span>Нагляд <span class="who">· лише для змін у коді</span></span><span class="sw on"></span></div>
+            <div><span class="no">04</span><span>Звіт і PR <span class="who">· якщо репозиторій на GitHub</span></span><span class="sw"></span></div></div></div></div>
+        <div class="row"><div class="l"><div class="n">Задач одночасно</div><div class="d">Одна модель у пам'яті робить одну задачу за раз; решта чекає в черзі.</div></div>
+          <div class="c"><div class="seg"><button class="on">1</button><button>2</button><button>3</button></div><span class="auto">2+ лише якщо вистачає пам'яті на дві моделі</span></div></div>
+        <div class="row"><div class="l"><div class="n">Спроб виправлення</div><div class="d">Скільки разів Meitapo виправляє і перевіряє знову, перш ніж віддати задачу вам із поясненням.</div></div>
+          <div class="c"><div class="seg"><button>2</button><button class="on">4</button><button>8</button></div></div></div>
+      </div>
+    </section>
+
+    <section class="sec" id="access">
+      <h2>Доступ</h2>
+      <p>Що модель може робити без вашого слова. До секретів (~/.ssh, сховища паролів) і даних самого Meitapo вона не має доступу ніколи.</p>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">Теки</div><div class="d">Читати можна будь-що з вашого дозволу; тут — теки, де питати не треба.</div></div>
+          <div class="c" style="width:100%"><div class="list">
+            <div><span>~/projects/shop-api</span><span>запис без питань</span></div>
+            <div><span>~/Документи</span><span>лише читання</span></div></div><button class="lnk">+ додати теку</button></div></div>
+        <div class="row"><div class="l"><div class="n">Зміни у файлах</div><div class="d">Кожна зміна — різниця, яку ви бачите до запису.</div></div>
+          <div class="c"><div class="seg"><button class="on">питати</button><button>у довірених теках — ні</button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Команди</div><div class="d">Запуск програм і тестів.</div></div>
+          <div class="c"><div class="seg"><button class="on">питати</button><button>тести без питань</button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Інтернет</div><div class="d">Пошук і читання сторінок. Адреси цього комп'ютера й локальної мережі не відкриваються ніколи.</div></div>
+          <div class="c"><div class="seg"><button class="on">питати</button><button>вимкнено</button></div></div></div>
+      </div>
+    </section>
+
+    <section class="sec" id="resources">
+      <h2>Ресурси</h2>
+      <p>Скільки пристрою віддати моделям. Решта — вашим програмам.</p>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">Пам'ять для інших програм<span class="chg"></span></div>
+          <div class="d">Meitapo не займе цю частину оперативної пам'яті, навіть якщо модель працюватиме повільніше.</div><div class="tag re">↻ перезапуск моделі</div></div>
+          <div class="c"><div class="slider" style="--v:35%"><div class="track"><div class="fill"></div><div class="thumb"></div></div>
+            <div class="ticks"><span>2</span><b>5.5 ГБ</b><span>8</span><span>12 ГБ</span></div></div>
+            <span class="auto">авто: <b>4 ГБ</b></span><button class="reset">скинути на авто</button></div></div>
+        <div class="row"><div class="l"><div class="n">Відеокарта</div><div class="d">Де працює модель. «Авто» вимірює і обирає швидше.</div></div>
+          <div class="c"><div class="seg"><button class="on">авто</button><button>лише GPU</button><button>лише CPU</button></div>
+            <span class="auto">виміряно: <b>GPU у 3.4× швидше</b></span></div></div>
+        <div class="row"><div class="l"><div class="n">Від батареї<span class="chg"></span></div><div class="d">Без зарядки — менша модель або пауза черги.</div></div>
+          <div class="c"><div class="seg"><button>як завжди</button><button class="on">менша модель</button><button>пауза</button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Вивантажувати модель</div><div class="d">Звільнити пам'ять, коли нічого не відбувається.</div></div>
+          <div class="c"><div class="seg"><button>ніколи</button><button class="on">через 15 хв</button><button>одразу</button></div></div></div>
+      </div>
+    </section>
+
+    <section class="sec" id="integrations">
+      <h2>Інтеграції</h2>
+      <p>Ключі зберігаються в системному сховищі паролів; модель їх не бачить. Кожна дія назовні — після вашого схвалення.</p>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">GitHub</div><div class="d">Issues стають задачами; готову задачу можна віддати як PR.</div></div>
+          <div class="c" style="width:100%"><div class="conn"><i></i><span>підключено як <b style="font-weight:400;color:var(--text)">shop-dev</b></span><button class="lnk">від'єднати</button></div>
+            <div class="perm"><span>читати issues і PR</span><span class="sw on"></span><span>відкривати PR</span><span class="lnk">з вашого схвалення</span><span>коментувати</span><span class="sw"></span></div></div></div>
+        <div class="row"><div class="l"><div class="n">Jira</div><div class="d">Задачі з проєкту Jira в черзі Meitapo.</div></div>
+          <div class="c"><div class="conn"><i class="off"></i><span>не підключено</span></div><button class="btn">підключити</button></div></div>
+        <div class="row"><div class="l"><div class="n">Пошук в інтернеті</div><div class="d">Без ключа — DuckDuckGo і Вікіпедія; з ключем Brave — надійніше.</div></div>
+          <div class="c"><div class="field">ключ Brave Search API</div></div></div>
+      </div>
+    </section>
+
+    <section class="sec" id="look">
+      <h2>Вигляд</h2>
+      <p>Змінюється одразу — спробуйте.</p>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">Тема</div></div>
+          <div class="c"><div class="seg" id="theme"><button class="on" data-v="dark">темна</button><button data-v="light">світла</button><button data-v="system">як у системі</button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Акцент</div><div class="d">Колір того, що працює зараз і чекає на вас.</div></div>
+          <div class="c"><div class="swatches" id="accent">
+            <button class="on" data-c="#d4ff3a" data-o="#0b0d00"><i style="background:#d4ff3a"></i></button>
+            <button data-c="#38f2e0" data-o="#001a17"><i style="background:#38f2e0"></i></button>
+            <button data-c="#ff3fa4" data-o="#1a0010"><i style="background:#ff3fa4"></i></button>
+            <button data-c="#ffb020" data-o="#1a1000"><i style="background:#ffb020"></i></button>
+            <button data-c="#e8e8e8" data-o="#0b0b0b"><i style="background:#e8e8e8"></i></button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Щільність</div></div>
+          <div class="c"><div class="seg" id="density"><button class="on" data-v="normal">звичайна</button><button data-v="compact">щільна</button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Розмір тексту</div></div>
+          <div class="c"><div class="seg" id="size"><button data-v="12px">12</button><button class="on" data-v="13px">13</button><button data-v="14px">14</button><button data-v="15px">15</button></div></div></div>
+        <div class="row"><div class="l"><div class="n">Мова</div></div>
+          <div class="c"><div class="seg"><button class="on">українська</button><button>english</button></div></div></div>
+      </div>
+    </section>
+
+    <section class="sec" id="keys">
+      <h2>Клавіші</h2>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">Нова задача</div></div><div class="c"><div class="sel"><span>Ctrl+N</span><span>змінити</span></div></div></div>
+        <div class="row"><div class="l"><div class="n">Схвалити зміну</div></div><div class="c"><div class="sel"><span>Ctrl+Enter</span><span>змінити</span></div></div></div>
+        <div class="row"><div class="l"><div class="n">Пошук</div></div><div class="c"><div class="sel"><span>/</span><span>змінити</span></div></div></div>
+      </div>
+    </section>
+
+    <section class="sec" id="system">
+      <h2>Система</h2>
+      <div class="rows">
+        <div class="row"><div class="l"><div class="n">Цей комп'ютер</div><div class="d">Визначено автоматично.</div></div>
+          <div class="c" style="width:100%"><div class="list"><div><span>i5-12450H · 8 ядер</span><span>16 ГБ</span></div><div><span>RTX 4060 Laptop</span><span>8 ГБ · Vulkan</span></div></div></div></div>
+        <div class="row"><div class="l"><div class="n">Виміри швидкості</div><div class="d">Після зміни драйверів чи заліза.</div></div>
+          <div class="c"><button class="btn">виміряти знову</button></div></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="bar"><span class="t"><b>2 зміни</b> застосуються після перезапуску моделі (~20 с)</span>
+    <button class="lnk sp">пізніше</button><button class="btn acid cut">ПЕРЕЗАПУСТИТИ</button></div>
+</main>
+
+<script>
+  const seg = (id, apply) => document.querySelectorAll(`#${id} button`).forEach((b) => b.addEventListener("click", () => {
+    b.parentElement.querySelectorAll("button").forEach((x) => x.classList.remove("on"));
+    b.classList.add("on"); apply(b);
+  }));
+  seg("theme", (b) => document.body.classList.toggle("light", b.dataset.v === "light"));
+  seg("density", (b) => document.body.classList.toggle("compact", b.dataset.v === "compact"));
+  seg("size", (b) => document.documentElement.style.setProperty("--base", b.dataset.v));
+  seg("accent", (b) => { document.documentElement.style.setProperty("--acid", b.dataset.c); document.documentElement.style.setProperty("--on-acid", b.dataset.o); });
+  document.querySelectorAll(".seg:not([id]) button").forEach((b) => b.addEventListener("click", () => {
+    b.parentElement.querySelectorAll("button").forEach((x) => x.classList.remove("on")); b.classList.add("on");
+  }));
+  document.querySelectorAll(".sw").forEach((s) => s.addEventListener("click", () => s.classList.toggle("on")));
+  // search: keep only the rows (and their sections) that match
+  document.getElementById("q").addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll(".sec").forEach((sec) => {
+      let any = false;
+      sec.querySelectorAll(".row").forEach((row) => {
+        const hit = !q || row.textContent.toLowerCase().includes(q) || sec.querySelector("h2").textContent.toLowerCase().includes(q);
+        row.classList.toggle("hidden", !hit); any ||= hit;
+      });
+      sec.classList.toggle("hidden", !any);
+    });
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "/" && document.activeElement.id !== "q") { e.preventDefault(); document.getElementById("q").focus(); } });
+  // the section in view is marked in the menu
+  const page = document.getElementById("page");
+  page.addEventListener("scroll", () => {
+    let current = "models";
+    document.querySelectorAll(".sec").forEach((s) => { if (s.offsetTop - page.scrollTop < 120) current = s.id; });
+    document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.getAttribute("href") === `#${current}`));
+  });
+  if (location.hash === "#look-light") { document.body.classList.add("light"); }
+</script>
+</body>
+</html>

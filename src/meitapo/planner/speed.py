@@ -1,9 +1,10 @@
 """Speed model used to predict how fast a model runs on a machine.
 
 Generating one token reads every active weight once, plus the KV cache of
-all the context so far. So the time per token is
+all the context so far, and costs a fixed time besides (launching kernels,
+synchronising threads). So the time per token is
 
-    t = active_bytes / weight_bandwidth + kv_bytes_in_context / attention_bandwidth
+    t = fixed + active_bytes / weight_bandwidth + kv_bytes_in_context / attention_bandwidth
 
 Attention is compute-heavy as well as memory-heavy, so on a CPU its
 effective bandwidth is far below the weights' (measured on a 2017 laptop:
@@ -13,8 +14,9 @@ Processing a prompt is compute-bound instead: tokens/s ≈ rate / active
 parameters, where the rate (billion parameters x tokens per second) is a
 property of the machine.
 
-Until `meitapo bench` has measured this machine, all three numbers come
-from spec tables or conservative defaults.
+Until `meitapo bench` has measured this machine, the numbers come from spec
+tables or conservative defaults, with no fixed cost (it needs models of two
+sizes measured, calibration.py).
 """
 
 from __future__ import annotations
@@ -56,9 +58,10 @@ class PoolSpeed:
     weight_gbs: float  # effective bandwidth reading weights
     attention_gbs: float  # effective bandwidth reading the KV cache
     prefill_rate: float | None  # billion params x tokens/s; None = unknown
+    token_seconds: float = 0.0  # fixed time per generated token when the pool works
 
     def decode_seconds(self, active_bytes: float, kv_bytes: float) -> float:
-        return active_bytes / (self.weight_gbs * 1e9) + kv_bytes / (self.attention_gbs * 1e9)
+        return self.token_seconds + active_bytes / (self.weight_gbs * 1e9) + kv_bytes / (self.attention_gbs * 1e9)
 
     def prefill_seconds(self, active_params_b: float) -> float | None:
         return active_params_b / self.prefill_rate if self.prefill_rate else None
@@ -68,22 +71,26 @@ def cpu_speed(profile: HardwareProfile, calibration: Calibration | None = None) 
     weight = _cpu_weight_gbs(profile)
     attention = weight * DEFAULT_ATTENTION_SHARE["cpu"]
     prefill = _cpu_prefill_rate(profile)
+    fixed = 0.0
     if calibration:
         weight = calibration.cpu_bandwidth_gbs or weight
         attention = calibration.cpu_attention_gbs or weight * DEFAULT_ATTENTION_SHARE["cpu"]
         prefill = calibration.cpu_prefill_rate or prefill
-    return PoolSpeed(weight, attention, prefill)
+        fixed = calibration.cpu_token_seconds or 0.0
+    return PoolSpeed(weight, attention, prefill, fixed)
 
 
 def gpu_speed(gpus: list[GpuInfo], calibration: Calibration | None = None) -> PoolSpeed:
     """Speed of a group of GPUs splitting a model by layers (the slowest sets the pace)."""
     weight = min(gpu_bandwidth_gbs(g) for g in gpus)
     prefill = None  # GPU compute varies too much to guess; measured by bench
+    fixed = 0.0
     if calibration:
         weight = calibration.gpu_bandwidth_gbs or weight
         prefill = calibration.gpu_prefill_rate
+        fixed = calibration.gpu_token_seconds or 0.0
     attention = (calibration.gpu_attention_gbs if calibration else None) or weight * DEFAULT_ATTENTION_SHARE["gpu"]
-    return PoolSpeed(weight, attention, prefill)
+    return PoolSpeed(weight, attention, prefill, fixed)
 
 
 def _cpu_weight_gbs(profile: HardwareProfile) -> float:

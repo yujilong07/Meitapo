@@ -1,0 +1,80 @@
+"""What to review: the changes in a git repository, read with git itself.
+
+    working   everything not committed yet (staged, unstaged, new files)
+    branch    the current branch against a base branch (default: main/master)
+    commit    one commit (default: the last one)
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from meitapo import gitread
+from meitapo.errors import Refusal
+
+Mode = Literal["working", "branch", "commit"]
+MAX_NEW_FILE_BYTES = 200_000
+
+
+class SourceError(Refusal):
+    pass
+
+
+class Target(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mode: Mode = "working"
+    base: str | None = None  # branch to compare with, or the commit to review
+
+
+def _git(repo: Path | gitread.Reader, *args: str, ok_codes: tuple[int, ...] = (0,)) -> str:
+    try:
+        result = repo.run(args) if isinstance(repo, gitread.Reader) else gitread.run(repo, args)
+    except FileNotFoundError:
+        raise SourceError("git is not installed", "review.no_git") from None
+    if result.returncode not in ok_codes:
+        message = result.stderr.strip() or f"git {args[0]} failed"
+        raise SourceError(message, "review.git_failed", message=message)
+    return result.stdout
+
+
+def repo_root(path: Path) -> Path:
+    try:
+        return Path(_git(path, "rev-parse", "--show-toplevel").strip()).resolve()
+    except SourceError:
+        raise SourceError(f"{path} is not inside a git repository", "review.not_repo", path=path) from None
+
+
+def default_base(repo: Path | gitread.Reader) -> str:
+    for name in ("main", "master"):
+        if _git(repo, "rev-parse", "--verify", "--quiet", name, ok_codes=(0, 1)).strip():
+            return name
+    raise SourceError("no main or master branch; name the base branch", "review.no_base")
+
+
+def diff_text(repo: Path, target: Target) -> str:
+    """The unified diff for the target, new untracked files included for 'working'."""
+    if target.base and target.base.strip().startswith("-"):
+        # git would read it as an option (`--output=FILE` writes a file).
+        raise SourceError(f"{target.base} is not a branch or commit", "review.bad_base", base=target.base)
+    reader = gitread.Reader(repo)  # made ready once, however many new files there are
+    common = ("--no-color", "--no-ext-diff", "--no-textconv", "-M", "--unified=3")  # no program of the repository's
+    if target.mode == "commit":
+        # Nor a signature check: log.showSignature runs gpg.program.
+        return _git(reader, "show", "--format=", "--no-show-signature", *common, target.base or "HEAD")
+    if target.mode == "branch":
+        base = target.base or default_base(reader)
+        return _git(reader, "diff", *common, f"{base}...HEAD")
+    has_head = bool(_git(reader, "rev-parse", "--verify", "--quiet", "HEAD", ok_codes=(0, 1)).strip())
+    text = _git(reader, "diff", *common, "HEAD") if has_head else _git(reader, "diff", *common, "--cached")
+    for name in _git(reader, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if not name:
+            continue
+        file = (reader.root or repo) / name  # git names them from the top folder
+        if file.is_file() and file.stat().st_size <= MAX_NEW_FILE_BYTES:
+            # git prints a new-file diff for /dev/null -> file and exits 1 ("they differ")
+            text += _git(reader, "diff", *common, "--no-index", "--", "/dev/null", name, ok_codes=(0, 1))
+    return text

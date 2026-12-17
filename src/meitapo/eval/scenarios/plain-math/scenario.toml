@@ -1,0 +1,6 @@
+title = "A plain question with one right number: answered in words, no tool needed"
+request = "Потяг проїхав 120 км за півтори години. Яка його середня швидкість у км/год?"
+expect = "answer"
+# 80, and no tool call leaked into the words.
+answer = '\A(?![\s\S]*"arguments")[\s\S]*\b80\b'
+minutes = 5

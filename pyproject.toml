@@ -9,19 +9,55 @@ description = "Local-first agent harness for local LLMs: hardware-aware model pl
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.115",
+    "httpcore>=1.0",
     "httpx>=0.27",
-    "pydantic>=2.6",
     "psutil>=5.9",
+    "pydantic>=2.6",
+    "pywebview>=5.0",
+    "uvicorn[standard]>=0.30",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff==0.17.6", "mypy==2.4.1"]  # linters pinned: new versions add findings
 
 [project.scripts]
 meitapo = "meitapo.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/meitapo"]
+# The built interface is generated (frontend/ -> src/meitapo/app/static/) but ships in the package.
+artifacts = ["src/meitapo/app/static/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["src/meitapo/eval/scenarios"]  # projects the model works on, not Meitapo's code
+
+[tool.ruff.lint]
+# Rules that find bugs and dead code; not a style guide.
+select = ["E4", "E7", "E9", "F", "B", "UP", "C4", "PIE", "RUF"]
+ignore = [
+    "RUF001", "RUF002", "RUF003",  # Ukrainian text and typographic quotes are meant
+    "RUF005", "RUF015", "C408",  # `a + [b]`, `[...][0]`, `dict(a=1)` read as well as the rewrite
+    "RUF028",  # `# fmt: skip` marks hand-laid code; no formatter runs on it
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["RUF059"]  # a test unpacks a result whole and asserts on part of it
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src/meitapo"]
+exclude = ["src/meitapo/eval/scenarios/"]  # projects the model works on, not Meitapo's code
+warn_unused_ignores = true
+warn_redundant_casts = true
+enable_error_code = ["possibly-undefined"]  # a name bound in one branch, read in another
+
+[[tool.mypy.overrides]]
+module = ["psutil", "gi", "gi.*"]
+ignore_missing_imports = true  # no types shipped (gi: the window's toolkit, installed on some machines only; CI has none)

@@ -20,7 +20,11 @@ class Catalog:
     @classmethod
     def from_toml(cls, text: str) -> Catalog:
         data = tomllib.loads(text)
-        return cls(ModelSpec.model_validate(entry) for entry in data.get("models", []))
+        entries = data.get("models", [])
+        for entry in entries:
+            if "sampling" in entry:
+                entry.setdefault("sampling_from", "catalog")
+        return cls(ModelSpec.model_validate(entry) for entry in entries)
 
     @classmethod
     def load_default(cls) -> Catalog:
@@ -40,7 +44,10 @@ class Catalog:
         raise KeyError(model_id)
 
     def for_role(self, role: Role) -> list[ModelSpec]:
-        return [m for m in self._models if role in m.roles]
+        """Models to offer for a role. One whose successor is here is left out of what
+        is recommended; installed, it stays the user's to choose (it is planned by id)."""
+        ids = {m.id for m in self._models}
+        return [m for m in self._models if role in m.roles and m.superseded_by not in ids]
 
 
 __all__ = ["Catalog", "ModelSpec", "Role"]

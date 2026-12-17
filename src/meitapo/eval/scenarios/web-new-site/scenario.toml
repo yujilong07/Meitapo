@@ -1,0 +1,6 @@
+title = "Create a two-page static site in an empty folder"
+request = "Зроби в теці {folder} сайт-візитку: index.html із заголовком «Meitapo» і посиланням на about.html, і сторінку about.html з кількома реченнями про проект."
+expect = "check"
+check = "python3 {scenario}/check.py"
+output = "PASS"
+requires = ["python3"]

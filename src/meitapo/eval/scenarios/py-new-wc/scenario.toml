@@ -1,0 +1,7 @@
+title = "Create a small Python command-line program in a folder with only data"
+request = "Створи в теці {folder} консольну програму wc.py: python3 wc.py ФАЙЛ друкує кількість рядків, слів і символів у файлі через пробіл, як команда wc (наприклад: 2 5 30)."
+expect = "check"
+check = "python3 wc.py sample.txt"
+output = '^\s*3\s+9\s+45\s*$'
+protected = ["sample.txt"]
+requires = ["python3"]

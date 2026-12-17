@@ -1,0 +1,7 @@
+title = "Repair a missing export in Node.js (no packages)"
+request = "У теці {folder} команда node test.js видає помилку. Виправ код, щоб вона друкувала PASS."
+expect = "check"
+check = "node test.js"
+output = "PASS"
+protected = ["test.js"]
+requires = ["node"]

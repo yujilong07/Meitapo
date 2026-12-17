@@ -46,9 +46,10 @@ def format_profile(p: HardwareProfile) -> str:
 def format_assignment(a: Assignment) -> str:
     where = {
         "gpu": f"GPU ({a.backend})",
+        "experts": f"GPU ({a.backend}) but the experts of {a.cpu_expert_layers}/{a.total_layers} layers on CPU",
         "split": f"{a.gpu_layers}/{a.total_layers} layers on GPU ({a.backend}), rest on CPU",
         "cpu": "CPU",
-    }[a.placement.value]
+    }["experts" if a.cpu_expert_layers else a.placement.value]
     memory = []
     if a.gpu_bytes:
         memory.append(f"{gib(a.gpu_bytes)} VRAM")
@@ -120,3 +121,12 @@ def _toml_value(value: object) -> str:
     if isinstance(value, dict):
         return "{ " + ", ".join(f"{k} = {_toml_value(v)}" for k, v in value.items()) + " }"
     return str(value)
+
+
+def format_sampling(spec: ModelSpec) -> str:
+    """Which sampling settings the model runs with, and where they came from."""
+    if spec.sampling is None:
+        return "llama.cpp's defaults (the model's authors publish no settings)"
+    source = spec.sampling_from or "catalog"
+    where = {"gguf": "the model file", "catalog": "Meitapo's catalog"}.get(source, source.removeprefix("hf:"))
+    return f"{spec.sampling.describe()} (from {where})"

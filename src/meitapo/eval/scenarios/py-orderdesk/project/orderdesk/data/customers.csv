@@ -1,0 +1,13 @@
+id,name,country,group,vat_id
+C001,Anna Ricci,IT,retail,
+C002,Bottega Verdi srl,IT,wholesale,IT01234567890
+C003,Jonas Weber,DE,retail,
+C004,Papierhaus GmbH,DE,wholesale,DE123456789
+C005,Claire Martin,FR,retail,
+C006,Librairie du Port SARL,FR,wholesale,FR12345678901
+C007,Olena Kovalenko,UA,retail,
+C008,Tea Corner Ltd,GB,wholesale,GB123456789
+C009,Marta Nowak,PL,retail,
+C010,Studio Lente,IT,wholesale,
+C011,Emma Johnson,US,retail,
+C012,Kaffeerösterei Süd GmbH,AT,wholesale,ATU12345678

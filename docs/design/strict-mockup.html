@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Meitapo — макет «Суворий»</title>
+<style>
+  :root {
+    --mono: "JetBrains Mono Variable", "JetBrains Mono", "Hack", "DejaVu Sans Mono", ui-monospace, monospace;
+    --sans: "Inter Variable", "Inter", "Noto Sans", system-ui, sans-serif;
+    --void: #07080a;
+    --panel: #0c0d10;
+    --rule: #1c1e24;
+    --rule-2: #2a2d35;
+    --text: #d9dbe0;
+    --dim: #7d828e;
+    --faint: #474b55;
+    --acid: #d4ff3a;     /* the one accent: what wants you, what runs now */
+    --red: #ff4d4d;
+  }
+  * { box-sizing: border-box; margin: 0; scrollbar-width: thin; scrollbar-color: var(--rule-2) transparent; }
+  body { height: 100vh; overflow: hidden; background: var(--void); color: var(--text); font: 13px/1.55 var(--mono);
+         display: grid; grid-template-rows: 44px auto 1fr 28px; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  .cap { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
+  .cut { clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px)); }
+
+  header { display: flex; align-items: center; border-bottom: 1px solid var(--rule); padding: 0 0 0 20px; }
+  .word { font-weight: 700; letter-spacing: .3em; font-size: 12px; }
+  .path { margin-left: 28px; color: var(--dim); }
+  .path b { color: var(--text); font-weight: 500; }
+  .run { margin-left: auto; margin-right: 24px; color: var(--dim); }
+  .run i { display: inline-block; width: 6px; height: 6px; background: var(--acid); margin-right: 8px; vertical-align: 1px; }
+  .wait { height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 22px; background: var(--acid); color: #0b0d00; font-weight: 700; letter-spacing: .08em; }
+  .wait b { font-size: 16px; }
+
+  /* the line */
+  .line { display: grid; grid-template-columns: 300px 1fr; border-bottom: 1px solid var(--rule); }
+  .now { padding: 22px 20px 20px; border-right: 1px solid var(--rule); }
+  .now .id { color: var(--faint); }
+  .now h1 { margin-top: 6px; font: 300 21px/1.25 var(--sans); letter-spacing: -.01em; }
+  .now .meta { margin-top: 12px; color: var(--dim); }
+  .stations { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); padding: 0 40px 0 0; }
+  .stations::before { content: ""; position: absolute; left: 0; right: 40px; top: 74px; height: 1px; background: var(--rule-2); }
+  .st { position: relative; padding: 22px 0 18px 28px; }
+  .st .no { color: var(--faint); }
+  .st .nm { margin-top: 2px; font-size: 11.5px; letter-spacing: .16em; text-transform: uppercase; }
+  .st .sq { position: absolute; left: 24px; top: 70px; width: 9px; height: 9px; border: 1px solid var(--dim); background: var(--void); }
+  .st .who { margin-top: 34px; color: var(--dim); }
+  .st .tasks { margin-top: 6px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .st .tasks span { color: var(--text); }
+  .st .tasks em { font-style: normal; color: var(--faint); }
+  .st.on .nm { color: var(--acid); }
+  .st.on .sq { background: var(--acid); border-color: var(--acid); }
+  .st.on::after { content: ""; position: absolute; left: 33px; right: 0; top: 74px; height: 1px; background: var(--acid); }
+  .st .bad { color: var(--red); }
+
+  /* below */
+  .work { display: grid; grid-template-columns: 1fr 440px; min-height: 0; }
+  .talk { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); }
+  .feed { flex: 1; overflow: auto; padding: 22px 20px 10px 20px; }
+  .m { display: grid; grid-template-columns: 74px 1fr; gap: 0 16px; padding: 14px 0; border-top: 1px solid var(--rule); }
+  .m:first-child { border-top: 0; padding-top: 0; }
+  .m .w { color: var(--faint); }
+  .m .t { font: 14px/1.6 var(--sans); max-width: 640px; }
+  .m.me .t { color: #f2f3f5; }
+  .m.bot .t { color: var(--text); }
+  .m .refs { margin-top: 8px; font: 12.5px/1.7 var(--mono); color: var(--dim); }
+  .m .refs span { color: var(--text); }
+  .prompt { display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--rule); padding: 14px 20px; }
+  .prompt .gt { color: var(--acid); }
+  .prompt .ph { flex: 1; color: var(--faint); font-family: var(--sans); font-size: 14px; }
+  .prompt .k { color: var(--faint); }
+  .go { padding: 8px 18px; background: var(--text); color: var(--void); font-weight: 700; letter-spacing: .1em; }
+
+  .side { overflow: auto; min-height: 0; }
+  .blk { padding: 18px 20px; border-bottom: 1px solid var(--rule); }
+  .blk .h { display: flex; justify-content: space-between; }
+  .ask { margin-top: 12px; }
+  .ask .what { color: var(--text); }
+  .ask .file { color: var(--dim); margin-top: 8px; }
+  .diff { margin-top: 6px; padding: 8px 0 8px 12px; border-left: 1px solid var(--rule-2); font-size: 12px; line-height: 1.6; color: var(--dim); }
+  .diff .a { color: var(--text); } .diff .a::before { content: "+ "; color: var(--acid); }
+  .diff .r { color: var(--faint); text-decoration: line-through; text-decoration-color: var(--red); } .diff .r::before { content: "− "; color: var(--red); }
+  .acts { margin-top: 12px; display: flex; gap: 18px; align-items: center; }
+  .yes { padding: 7px 16px; background: var(--acid); color: #0b0d00; font-weight: 700; letter-spacing: .08em; }
+  .no, .all { color: var(--dim); border-bottom: 1px solid var(--rule-2); padding-bottom: 1px; }
+  .q { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--rule-2); }
+  .q .what { font: 14px/1.5 var(--sans); }
+  .opts { margin-top: 10px; display: flex; gap: 10px; }
+  .opts button { border: 1px solid var(--rule-2); padding: 6px 12px; color: var(--text); }
+  .log { margin-top: 12px; font-size: 12px; line-height: 1.85; }
+  .log div { display: grid; grid-template-columns: 62px 1fr auto; gap: 10px; color: var(--dim); }
+  .log .ts { color: var(--faint); }
+  .log .ok { color: var(--faint); }
+  .log .cur { color: var(--text); } .log .cur .ok { color: var(--acid); }
+  .log .sep { display: block; margin-top: 8px; color: var(--faint); }
+
+  footer { display: flex; align-items: center; gap: 28px; padding: 0 20px; border-top: 1px solid var(--rule); color: var(--faint); font-size: 11.5px; }
+  footer b { color: var(--dim); font-weight: 400; }
+  .bar { display: inline-block; width: 64px; height: 3px; background: var(--rule-2); margin: 0 8px; vertical-align: 2px; position: relative; }
+  .bar::after { content: ""; position: absolute; inset: 0; width: var(--v); background: var(--dim); }
+  footer .r { margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <span class="word">MEITAPO</span>
+  <span class="path">~/projects/<b>shop-api</b></span>
+  <span class="run"><i></i>gemma-4-12b · gpu · 24 t/s</span>
+  <button class="wait cut"><b>2</b> ЧЕКАЮТЬ НА ВАС</button>
+</header>
+
+<section class="line">
+  <div class="now">
+    <div class="id">#14 · крок 4</div>
+    <h1>Ключі ідемпотентності для /refunds</h1>
+    <div class="meta">черга: #16 #17</div>
+  </div>
+  <div class="stations">
+    <div class="st on">
+      <div class="no">01</div><div class="nm">Виконання</div><span class="sq"></span>
+      <div class="who">gemma-4-12b + tools</div>
+      <div class="tasks"><span>#14</span></div>
+    </div>
+    <div class="st">
+      <div class="no">02</div><div class="nm">Перевірка</div><span class="sq"></span>
+      <div class="who">тести, запуск</div>
+      <div class="tasks"><span>#15</span><em class="bad">1 failed</em></div>
+    </div>
+    <div class="st">
+      <div class="no">03</div><div class="nm">Нагляд</div><span class="sq"></span>
+      <div class="who">qwen3-4b</div>
+      <div class="tasks"><span>#12</span><em>питання</em></div>
+    </div>
+    <div class="st">
+      <div class="no">04</div><div class="nm">Готово</div><span class="sq"></span>
+      <div class="who">звіт · PR</div>
+      <div class="tasks"><span>#11</span><span>#10</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="work">
+  <div class="talk">
+    <div class="feed">
+      <div class="m me"><span class="w">ви</span><div class="t">Повернення мають витримувати повтори: додай ключі ідемпотентності й повтори вебхуків з паузою.</div></div>
+      <div class="m bot"><span class="w">meitapo</span><div class="t">Три задачі, по черзі. Кожну зміну у файлах покажу перед записом.
+        <div class="refs"><span>#14</span> ключі ідемпотентності<br><span>#15</span> повтори вебхуків<br><span>#16</span> тести на повторні запити</div></div></div>
+      <div class="m me"><span class="w">ви</span><div class="t">І issue #9 з GitHub.</div></div>
+      <div class="m bot"><span class="w">meitapo</span><div class="t">Взяв як #17, після #16.</div></div>
+    </div>
+    <div class="prompt"><span class="gt">›</span><span class="ph">що зробити</span><span class="k">@ issue</span><button class="go cut">ПУСК</button></div>
+  </div>
+
+  <aside class="side">
+    <div class="blk">
+      <div class="h"><span class="cap" style="color:var(--acid)">Чекають на вас</span><span class="cap">2</span></div>
+      <div class="ask">
+        <div class="what">#14 хоче змінити файл</div>
+        <div class="file">app/refunds.py</div>
+        <div class="diff"><div class="r">def create_refund(order_id, amount):</div><div class="a">def create_refund(order_id, amount, key):</div><div class="a">    if seen := store.get(key): return seen</div></div>
+        <div class="acts"><button class="yes cut">ЗАПИСАТИ</button><button class="no">відхилити</button><button class="all">усе в #14</button></div>
+      </div>
+      <div class="q">
+        <div class="cap">#12 · нагляд питає</div>
+        <div class="what" style="margin-top:6px">Ліміт рахувати на IP чи на обліковий запис?</div>
+        <div class="opts"><button>на IP</button><button>на обліковий запис</button></div>
+      </div>
+    </div>
+    <div class="blk">
+      <div class="h"><span class="cap">Хід #14</span><span class="cap">2:14 · 1 840 tok</span></div>
+      <div class="log">
+        <div><span class="ts">15:41:02</span><span>read app/refunds.py</span><span class="ok">ok</span></div>
+        <div><span class="ts">15:41:05</span><span>search "refund" app/</span><span class="ok">6</span></div>
+        <div><span class="ts">15:41:09</span><span>read app/models.py</span><span class="ok">ok</span></div>
+        <div class="cur"><span class="ts">15:41:31</span><span>edit app/refunds.py</span><span class="ok">чекає</span></div>
+        <span class="sep">далі: pytest -q → POST /refunds ×2 з одним ключем → нагляд</span>
+      </div>
+    </div>
+  </aside>
+</section>
+
+<footer>
+  <span>vram<span class="bar" style="--v:89%"></span><b>7.1/8.0</b></span>
+  <span>ram<span class="bar" style="--v:41%"></span><b>6.6/16</b></span>
+  <span>cpu<span class="bar" style="--v:12%"></span><b>12%</b></span>
+  <span class="r">локально · без мережі</span>
+</footer>
+</body>
+</html>

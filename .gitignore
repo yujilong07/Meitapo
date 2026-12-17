@@ -5,7 +5,13 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Model weights never go into git.
 *.gguf
 /models/
+
+# Frontend
+frontend/node_modules/
+src/meitapo/app/static/

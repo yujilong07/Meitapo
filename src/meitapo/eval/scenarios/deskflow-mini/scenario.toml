@@ -1,0 +1,30 @@
+title = "Build a small booking service with nine business rules (DeskFlow, cut down)"
+request = """У теці {folder} створи Python-пакет deskflow для бронювання коворкінгу в Римі. Лише стандартна бібліотека Python (час — через zoneinfo, зона Europe/Rome).
+
+Інтерфейс (саме такі назви):
+- deskflow/__init__.py експортує Resource, Booking, BookingService, BookingError.
+- Resource(name, kind, capacity): kind — "desk" або "room".
+- BookingError(code): виняток з атрибутом code (рядок).
+- BookingService(resources, credits): resources — список Resource, credits — словник {користувач: кредити}.
+  - book(user, resource_name, start, end) -> Booking з полями id, user, resource, start, end, status ("confirmed"), charged (скільки кредитів списано).
+  - cancel(booking_id, now) -> скільки кредитів повернуто.
+  - check_in(booking_id, now).
+  - expire_no_shows(now) -> список id бронювань, які стали "no_show".
+  - balance(user) -> кредити.
+start, end і now — datetime з часовою зоною (будь-якою, наприклад UTC).
+
+Правила (code — код помилки):
+1. Працюємо пн–пт з 08:00 до 20:00 за римським часом, інакше "closed". Зважай на перехід на літній час.
+2. Початок і кінець кратні 30 хвилинам, інакше "unaligned".
+3. Кімната: від 30 хв до 4 год. Стіл: лише 08–14, 14–20 або 08–20. Інакше "duration".
+4. Інтервали напіввідкриті [start, end): бронювання до 10:00 не заважає бронюванню з 10:00. Два активних бронювання (confirmed або checked_in) одного ресурсу не можуть перетинатись: "conflict".
+5. Користувач не може мати два активних бронювання, що перетинаються, навіть на різних ресурсах: "user_conflict".
+6. Ціна: стіл на пів дня — 1 кредит, на весь день — 2. Кімната — 1 кредит за 30 хв, а кімната більш ніж на 6 місць — удвічі дорожче. Не вистачає кредитів — "credits", і нічого не списано.
+7. Скасувати можна лише confirmed (інакше "state"). Повернення: більше 24 год до початку — 100%, від 2 до 24 год — 50% з округленням донизу, менше 2 год — 0.
+8. Check-in — від 15 хв до початку до 15 хв після ("window"), лише для confirmed ("state"). expire_no_shows(now) робить "no_show" ті confirmed, у яких now пізніше за початок + 15 хв; кредити не повертаються, ресурс знову вільний.
+9. Скасовані й no_show бронювання не заважають новим."""
+expect = "check"
+check = "python3 {scenario}/check.py"
+output = '^RULES 9/9$'
+requires = ["python3"]
+minutes = 40

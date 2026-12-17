@@ -1,0 +1,43 @@
+sku,name,category,price,weight_g,vat_class,active
+BK-001,The Quiet Garden (hardcover),books,24.90,780,reduced,yes
+BK-002,The Quiet Garden (paperback),books,14.50,420,reduced,yes
+BK-003,Atlas of Small Rivers,books,39.00,1450,reduced,yes
+BK-004,Field Notes on Moss,books,18.20,390,reduced,yes
+BK-005,Cooking with Seasons,books,29.95,1120,reduced,yes
+BK-006,A Short History of Paper,books,21.00,510,reduced,yes
+BK-007,Children's Book of Birds,books,12.40,300,reduced,yes
+BK-008,Pocket Guide to Ferns,books,9.90,180,reduced,no
+EB-001,The Quiet Garden (e-book),ebooks,9.99,0,standard,yes
+EB-002,Atlas of Small Rivers (e-book),ebooks,19.99,0,standard,yes
+EB-003,Field Notes on Moss (e-book),ebooks,7.49,0,standard,yes
+NB-001,Notebook A5 dotted,stationery,8.40,260,standard,yes
+NB-002,Notebook A5 lined,stationery,8.40,260,standard,yes
+NB-003,Notebook A4 grid,stationery,11.20,410,standard,yes
+NB-004,Pocket notebook (3 pack),stationery,9.60,210,standard,yes
+PN-001,Fountain pen steel nib,stationery,32.00,95,standard,yes
+PN-002,Fountain pen gold nib,stationery,148.00,110,standard,yes
+PN-003,Gel pen black (10 pack),stationery,6.30,120,standard,yes
+PN-004,Ink bottle blue 50 ml,stationery,11.90,180,standard,yes
+PN-005,Ink bottle black 50 ml,stationery,11.90,180,standard,yes
+PN-006,Ink cartridges (20 pack),stationery,4.20,40,standard,yes
+PA-001,Writing paper (100 sheets),stationery,7.80,520,standard,yes
+PA-002,Envelopes C6 (50 pack),stationery,5.10,300,standard,yes
+PA-003,Wrapping paper roll,stationery,6.90,350,standard,no
+TE-001,Green tea sencha 100 g,tea,8.90,130,reduced,yes
+TE-002,Black tea assam 250 g,tea,11.50,290,reduced,yes
+TE-003,Herbal tea camomile 80 g,tea,6.40,110,reduced,yes
+TE-004,Tea gift box,tea,34.00,900,reduced,yes
+TE-005,Teapot cast iron 0.8 l,kitchen,58.00,1650,standard,yes
+TE-006,Tea strainer,kitchen,7.20,60,standard,yes
+KI-001,Mug stoneware 300 ml,kitchen,12.00,380,standard,yes
+KI-002,Mug enamel 350 ml,kitchen,10.50,240,standard,yes
+KI-003,Coffee grinder manual,kitchen,46.00,700,standard,yes
+KI-004,Coffee beans 500 g,kitchen,13.80,540,reduced,yes
+KI-005,Linen tea towel,kitchen,9.40,90,standard,yes
+GI-001,Gift card 25,gifts,25.00,10,zero,yes
+GI-002,Gift card 50,gifts,50.00,10,zero,yes
+GI-003,Greeting card,gifts,3.20,25,standard,yes
+GI-004,Candle beeswax,gifts,15.60,320,standard,yes
+GI-005,Bookmark brass,gifts,8.00,20,standard,yes
+NP-001,Daily newspaper (single),press,2.80,180,super_reduced,yes
+NP-002,Weekly magazine,press,5.50,260,super_reduced,yes

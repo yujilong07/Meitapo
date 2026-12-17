@@ -1,0 +1,20 @@
+[
+  {"id": "O-2026-0211", "customer": "C001", "day": "2026-02-11", "currency": "EUR", "lines": [["BK-001", 1], ["TE-001", 2]], "code": "", "state": "delivered", "history": []},
+  {"id": "O-2026-0218", "customer": "C007", "day": "2026-02-18", "currency": "UAH", "lines": [["BK-003", 1], ["NB-001", 2]], "code": "BOOKS15", "state": "delivered", "history": []},
+  {"id": "O-2026-0227", "customer": "C004", "day": "2026-02-27", "currency": "EUR", "lines": [["NB-001", 40], ["PN-003", 20]], "code": "", "state": "delivered", "history": []},
+  {"id": "O-2026-0302", "customer": "C001", "day": "2026-03-02", "currency": "EUR", "lines": [["PN-001", 1], ["PN-004", 1], ["NB-002", 1]], "code": "SPRING10", "state": "delivered", "history": []},
+  {"id": "O-2026-0304", "customer": "C002", "day": "2026-03-04", "currency": "EUR", "lines": [["TE-002", 12], ["TE-004", 3], ["KI-001", 10]], "code": "", "state": "shipped", "history": []},
+  {"id": "O-2026-0306", "customer": "C005", "day": "2026-03-06", "currency": "EUR", "lines": [["BK-005", 1], ["BK-002", 2], ["NP-002", 1]], "code": "BOOKS15", "state": "delivered", "history": []},
+  {"id": "O-2026-0309", "customer": "C004", "day": "2026-03-09", "currency": "EUR", "lines": [["PN-002", 2], ["PN-004", 12], ["PN-006", 60]], "code": "", "state": "paid", "history": []},
+  {"id": "O-2026-0310", "customer": "C011", "day": "2026-03-10", "currency": "USD", "lines": [["BK-003", 2], ["EB-002", 1], ["KI-003", 1]], "code": "", "state": "shipped", "history": []},
+  {"id": "O-2026-0312", "customer": "C002", "day": "2026-03-12", "currency": "EUR", "lines": [["NB-003", 25], ["PA-001", 10]], "code": "INK3FOR2", "state": "paid", "history": []},
+  {"id": "O-2026-0314", "customer": "C009", "day": "2026-03-14", "currency": "PLN", "lines": [["TE-005", 1], ["TE-003", 3]], "code": "TEA5", "state": "delivered", "history": []},
+  {"id": "O-2026-0316", "customer": "C003", "day": "2026-03-16", "currency": "EUR", "lines": [["EB-001", 1], ["EB-003", 1]], "code": "", "state": "paid", "history": []},
+  {"id": "O-2026-0317", "customer": "C008", "day": "2026-03-17", "currency": "GBP", "lines": [["TE-001", 30], ["TE-002", 20]], "code": "", "state": "shipped", "history": []},
+  {"id": "O-2026-0319", "customer": "C006", "day": "2026-03-19", "currency": "EUR", "lines": [["BK-001", 10], ["BK-006", 6]], "code": "", "state": "placed", "history": []},
+  {"id": "O-2026-0320", "customer": "C011", "day": "2026-03-20", "currency": "USD", "lines": [["GI-002", 1], ["GI-004", 2]], "code": "WELCOME", "state": "paid", "history": []},
+  {"id": "O-2026-0323", "customer": "C010", "day": "2026-03-23", "currency": "EUR", "lines": [["KI-004", 6], ["KI-002", 4]], "code": "", "state": "returned", "history": []},
+  {"id": "O-2026-0326", "customer": "C012", "day": "2026-03-26", "currency": "EUR", "lines": [["KI-004", 30], ["TE-006", 15]], "code": "", "state": "delivered", "history": []},
+  {"id": "O-2026-0330", "customer": "C001", "day": "2026-03-30", "currency": "EUR", "lines": [["GI-001", 2], ["GI-003", 3]], "code": "", "state": "cancelled", "history": []},
+  {"id": "O-2026-0402", "customer": "C003", "day": "2026-04-02", "currency": "EUR", "lines": [["BK-004", 1], ["TE-003", 1]], "code": "TEA5", "state": "draft", "history": []}
+]

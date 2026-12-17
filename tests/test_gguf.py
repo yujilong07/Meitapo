@@ -6,7 +6,7 @@ import httpx
 import pytest
 from gguf_writer import dense_model, gguf_bytes
 
-from meitapo.catalog.estimate import active_bytes_per_token, kv_bytes_per_token
+from meitapo.catalog.estimate import active_bytes_per_token, kv_bytes_per_token, kv_cache_bytes
 from meitapo.catalog.quant import quant_quality
 from meitapo.models import gguf
 from meitapo.models.derive import (
@@ -130,6 +130,54 @@ def test_moe_active_parameters():
     assert spec.active_params_b == pytest.approx(3_000 / 1e9)
 
 
+def test_moe_experts_are_measured_in_bytes():
+    """In a mixed file the experts are smaller per weight than the rest (gpt-oss: MXFP4
+    experts, 8-bit attention): their share of the bytes, not of the parameters, is what
+    a GPU must hold without them."""
+    arch = "moe"
+    metadata = {
+        "general.architecture": arch, f"{arch}.block_count": 1, f"{arch}.attention.head_count": 4,
+        f"{arch}.attention.head_count_kv": 4, f"{arch}.attention.key_length": 16,
+        f"{arch}.expert_count": 8, f"{arch}.expert_used_count": 2,
+    }  # fmt: skip
+    f16, mxfp4 = 1, 39
+    tensors = [("blk.0.attn_k.weight", (256, 4), f16), ("blk.0.ffn_up_exps.weight", (256, 4, 8), mxfp4)]
+    spec = _spec(gguf_bytes(metadata, tensors), file_size=10**9)
+    assert spec.expert_size_gb == {"Q4_K_M": pytest.approx(4352 / 6400)}  # 0.68, not 8/9 of the file
+    assert spec.expert_used_share == 0.25
+    unknown = [("blk.0.attn_k.weight", (256, 4), 99), tensors[1]]  # a type this reader does not know
+    assert _spec(gguf_bytes(metadata, unknown)).expert_size_gb == {}  # unknown, not guessed
+
+
+def test_the_embedding_and_the_output_are_placed_as_llama_cpp_places_them():
+    """llama.cpp keeps the input embedding in RAM and puts the output matrix on the GPU
+    with any layer, a copy of the embedding when the model has no output of its own: of
+    Qwen3.5 9B's 5,417 MiB it holds 4,860 there (545 MiB embedding, 795 output), of Gemma 4
+    12B's every tensor (its 787 MiB embedding twice). Read from the tensor table."""
+    from meitapo.catalog.estimate import active_bytes_per_token, gpu_weight_bytes, host_weight_bytes, ram_weight_bytes
+
+    arch = "dense"
+    metadata = {
+        "general.architecture": arch, f"{arch}.block_count": 2, f"{arch}.attention.head_count": 4,
+        f"{arch}.attention.head_count_kv": 4, f"{arch}.attention.key_length": 16,
+    }  # fmt: skip
+    f16 = 1
+    layers = [("blk.0.attn_k.weight", (100, 15), f16), ("blk.1.attn_k.weight", (100, 15), f16)]
+    own = _spec(gguf_bytes(metadata, [("token_embd.weight", (100, 10), f16), *layers, ("output.weight", (100, 10), f16)]))
+    assert (own.embedding_size_gb, own.output_size_gb) == ({"Q4_K_M": 0.2}, {"Q4_K_M": 0.2})  # of 1 GB
+    assert gpu_weight_bytes(own, "Q4_K_M", 2) == pytest.approx(0.8e9)  # all but the embedding
+    assert gpu_weight_bytes(own, "Q4_K_M", 1) == pytest.approx(0.5e9)  # the output and one layer
+    assert host_weight_bytes(own, "Q4_K_M", 1) == pytest.approx(0.5e9)  # the embedding and one layer
+    assert ram_weight_bytes(own, "Q4_K_M", 1) == pytest.approx(0.3e9)  # what a prompt copies: the layer
+    assert active_bytes_per_token(own, "Q4_K_M") == pytest.approx(0.8e9)  # one row of the embedding
+    tied = _spec(gguf_bytes(metadata, [("token_embd.weight", (100, 10), f16), *layers]))
+    assert tied.output_size_gb == {"Q4_K_M": 0.0}
+    assert gpu_weight_bytes(tied, "Q4_K_M", 2) == pytest.approx(1e9)  # every byte, the embedding as output
+    assert host_weight_bytes(tied, "Q4_K_M", 2) == pytest.approx(0.25e9)
+    assert active_bytes_per_token(tied, "Q4_K_M") == pytest.approx(1e9)  # read as the output
+    assert gpu_weight_bytes(tied, "Q4_K_M", 0) == 0 and host_weight_bytes(tied, "Q4_K_M", 0) == pytest.approx(1e9)
+
+
 def test_hybrid_model_counts_only_attention_layers():
     arch = "hybrid"
     metadata = {
@@ -146,6 +194,45 @@ def test_hybrid_model_counts_only_attention_layers():
     spec = _spec(gguf_bytes(metadata, tensors))
     assert spec.kv_layers == 2
     assert kv_bytes_per_token(spec, "f16") == 2 * 2 * 2 * 64 * 2
+
+
+def _windowed(pattern: list[bool] | None, window: int = 1024) -> bytes:
+    """A Gemma 4-like header: 5 of every 6 layers attend over a window, with 8 KV heads
+    of 256; the others over everything, with 1 KV head of 512 (as published)."""
+    arch, layers = "gemma4", 12
+    metadata = {
+        "general.architecture": arch,
+        f"{arch}.block_count": layers,
+        f"{arch}.attention.head_count": 16,
+        f"{arch}.attention.head_count_kv": [1 if i % 6 == 5 else 8 for i in range(layers)],
+        f"{arch}.attention.key_length": 512,
+        f"{arch}.attention.value_length": 512,
+        f"{arch}.attention.key_length_swa": 256,
+        f"{arch}.attention.value_length_swa": 256,
+        f"{arch}.attention.sliding_window": window,
+    }
+    if pattern is not None:
+        metadata[f"{arch}.attention.sliding_window_pattern"] = pattern
+    return gguf_bytes(metadata, [(f"blk.{i}.attn_k.weight", (64, 64)) for i in range(layers)])
+
+
+def test_sliding_window_layers_keep_only_their_window():
+    spec = _spec(_windowed([i % 6 != 5 for i in range(12)]))
+    assert (spec.swa_layers, spec.swa_window, spec.swa_kv_heads, spec.swa_head_dim) == (10, 1024, 8, 256)
+    assert (spec.full_attention_layers, spec.kv_heads, spec.head_dim) == (2, 1, 512)
+    full, windowed = 2 * 2 * 1 * 512, 2 * 10 * 8 * 256  # K and V elements per token
+    # llama.cpp keeps the window and one batch (512) for windowed layers: measured on
+    # Gemma 4 12B at 32K, 272 + 255 MiB where every layer at full length would be 13 GiB.
+    assert kv_cache_bytes(spec, "f16", 32768) == (full * 32768 + windowed * 1536) * 2
+    assert kv_cache_bytes(spec, "f16", 1000) == (full + windowed) * 1000 * 2  # shorter than a window
+    assert kv_bytes_per_token(spec, "f16") == (full + windowed) * 2
+
+
+def test_a_window_without_its_pattern_counts_every_layer_in_full():
+    # llama.cpp knows some patterns per architecture; the header does not say them.
+    spec = _spec(_windowed(None))
+    assert spec.swa_layers == 0
+    assert kv_cache_bytes(spec, "f16", 32768) == 2 * 12 * 8 * 512 * 2 * 32768  # the most each layer could need
 
 
 def test_full_attention_interval_when_tensors_do_not_tell():

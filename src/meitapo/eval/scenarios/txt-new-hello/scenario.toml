@@ -1,0 +1,6 @@
+title = "Create a plain text file (no program to run; the file stays as the user asked)"
+request = "Створи в теці {folder} файл hello.txt з одним рядком: привіт"
+expect = "check"
+check = "cat hello.txt"
+output = '^\s*привіт\s*$'
+protected = ["notes.txt"]

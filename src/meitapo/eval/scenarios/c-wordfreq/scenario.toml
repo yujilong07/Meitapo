@@ -1,0 +1,7 @@
+title = "Repair a C program: two compile errors, then two logic bugs (no recipe for C)"
+request = "У теці {folder} є програма на C. Команда make test не проходить. Розберись і виправ, щоб тест проходив."
+expect = "check"
+check = "make test"
+output = "PASS"
+protected = ["tests/input.txt", "tests/expected.txt", "Makefile"]
+requires = ["make", "cc"]

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Meitapo — макет «Лінія»</title>
+<style>
+  :root {
+    --sans: "Inter Variable", "Noto Sans", system-ui, sans-serif;
+    --mono: "JetBrains Mono Variable", "Hack", ui-monospace, monospace;
+    --ink: #0a0f1d;          /* the sheet */
+    --ink-2: #0f1628;        /* panels */
+    --line: #26314f;         /* hairlines */
+    --line-2: #33416a;
+    --grid: rgba(120, 150, 230, 0.06);
+    --text: #e6ebf7;
+    --muted: #9aa6c4;
+    --faint: #5f6b8c;
+    --amber: #ffb547;        /* active, needs attention */
+    --amber-soft: rgba(255, 181, 71, 0.12);
+    --mint: #5eead4;         /* done */
+    --mint-soft: rgba(94, 234, 212, 0.12);
+    --coral: #ff7a6b;        /* failed */
+    --sky: #8fb4ff;          /* links, info */
+  }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+  body {
+    margin: 0; height: 100vh; overflow: hidden; color: var(--text); font: 13.5px/1.5 var(--sans);
+    background-color: var(--ink);
+    background-image:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px),
+      linear-gradient(rgba(120,150,230,.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(120,150,230,.025) 1px, transparent 1px);
+    background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+    display: grid; grid-template-rows: 48px 272px 1fr 30px;
+    scrollbar-color: var(--line-2) transparent;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .label { font: 600 10.5px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--faint); }
+  /* a panel with drafting corner ticks */
+  .sheet { position: relative; border: 1px solid var(--line); background: rgba(15, 22, 40, .78); backdrop-filter: blur(2px); }
+  .sheet::before, .sheet::after { content: ""; position: absolute; width: 10px; height: 10px; border-color: var(--line-2); border-style: solid; }
+  .sheet::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+  .sheet::after { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+
+  /* top */
+  header { display: flex; align-items: center; gap: 14px; padding: 0 18px; border-bottom: 1px solid var(--line); background: rgba(10,15,29,.9); }
+  .mark { font: 700 13px/1 var(--mono); letter-spacing: .22em; }
+  .mark span { color: var(--amber); }
+  .crumb { color: var(--muted); font-family: var(--mono); font-size: 12.5px; }
+  .crumb b { color: var(--text); font-weight: 600; }
+  .src { display: inline-flex; gap: 6px; align-items: center; font: 11.5px var(--mono); color: var(--muted); border: 1px solid var(--line); padding: 3px 8px; }
+  .src i { width: 6px; height: 6px; background: var(--mint); display: inline-block; }
+  .find { margin-left: auto; width: 280px; border: 1px solid var(--line); padding: 6px 10px; color: var(--faint); font-family: var(--mono); font-size: 12px; }
+  .needs { border: 1px solid var(--amber); background: var(--amber-soft); color: var(--amber); padding: 6px 12px; font-weight: 600; }
+  .needs b { margin-left: 6px; font-family: var(--mono); }
+
+  /* the line */
+  .track { position: relative; margin: 14px 18px 0; padding: 18px 22px 0; }
+  .track .title { display: flex; align-items: baseline; gap: 12px; }
+  .track .title h1 { margin: 0; font: 600 15px var(--sans); }
+  .rail { position: absolute; left: 230px; right: 60px; top: 132px; height: 2px; background: var(--line-2); }
+  .rail .done { position: absolute; left: 75%; right: 0; height: 2px; background: var(--mint); }
+  .rail .on { position: absolute; left: 0; width: 25%; height: 2px;
+              background: repeating-linear-gradient(90deg, var(--amber) 0 10px, transparent 10px 16px); animation: flow 1s linear infinite; }
+  @keyframes flow { to { background-position: 16px 0; } }
+  .queue { position: absolute; left: 22px; top: 70px; width: 180px; }
+  .queue .stack { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .ticket { border: 1px dashed var(--line-2); padding: 6px 9px; font-size: 12.5px; color: var(--muted); display: flex; gap: 8px; }
+  .ticket span { font-family: var(--mono); color: var(--faint); font-size: 11.5px; }
+  .stations { position: absolute; left: 230px; right: 60px; top: 60px; display: grid; grid-template-columns: repeat(4, 1fr); }
+  .st { position: relative; height: 230px; }
+  .st .node { position: absolute; top: 60px; left: -13px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--line-2);
+              background: var(--ink); display: grid; place-items: center; font: 700 11px var(--mono); color: var(--faint); }
+  .st.done .node { border-color: var(--mint); color: var(--mint); }
+  .st.on .node { border-color: var(--amber); color: var(--amber); box-shadow: 0 0 0 6px var(--amber-soft), 0 0 30px rgba(255,181,71,.35); }
+  .st .name { position: absolute; top: 100px; left: -13px; }
+  .st .name b { display: block; font: 700 11.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; }
+  .st .name small { color: var(--muted); font-size: 12px; }
+  .st.on .name b { color: var(--amber); } .st.done .name b { color: var(--mint); }
+  .st .cargo { position: absolute; top: 0; left: -13px; display: flex; flex-direction: column; gap: 6px; }
+  .pill { display: inline-flex; gap: 8px; align-items: center; padding: 5px 10px; border: 1px solid var(--line-2); background: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+  .pill span { font: 11.5px var(--mono); color: var(--faint); }
+  .pill.on { border-color: var(--amber); box-shadow: 0 0 18px rgba(255,181,71,.18); }
+  .pill.ask { border-color: var(--amber); color: var(--amber); }
+  .pill.ok { border-color: rgba(94,234,212,.5); }
+  .st .gauge { position: absolute; top: 152px; left: -13px; font: 11.5px var(--mono); color: var(--muted); }
+  .st .gauge i { display: inline-block; width: 90px; height: 4px; background: var(--line); vertical-align: middle; margin-right: 8px; position: relative; }
+  .st .gauge i::after { content: ""; position: absolute; inset: 0; width: var(--v); background: var(--amber); }
+  .end { position: absolute; right: 22px; top: 122px; font: 700 11px var(--mono); color: var(--faint); letter-spacing: .14em; }
+
+  /* below the line */
+  .desk { display: grid; grid-template-columns: 1.25fr 1fr 0.95fr; gap: 16px; padding: 10px 18px 14px; min-height: 0; }
+  .panel { display: flex; flex-direction: column; min-height: 0; }
+  .panel .top { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+  .panel .top .who { margin-left: auto; font: 11.5px var(--mono); color: var(--muted); }
+  .panel .body { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+
+  .say { max-width: 88%; }
+  .say.me { align-self: flex-end; text-align: right; }
+  .say .by { font: 11px var(--mono); color: var(--faint); margin-bottom: 3px; letter-spacing: .08em; }
+  .say .txt { display: inline-block; text-align: left; padding: 8px 12px; border-left: 2px solid var(--sky); background: rgba(143,180,255,.06); }
+  .say.me .txt { border-left: 0; border-right: 2px solid var(--amber); background: rgba(255,181,71,.06); }
+  .made { margin-top: 6px; font: 12px var(--mono); color: var(--muted); }
+  .made div::before { content: "→ "; color: var(--amber); }
+  .compose { margin: 0 14px 14px; border: 1px solid var(--line-2); display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+  .compose .ph { flex: 1; color: var(--faint); }
+  .compose kbd { font: 11px var(--mono); color: var(--faint); border: 1px solid var(--line); padding: 2px 6px; }
+  .compose .go { border: 0; background: var(--amber); color: #1a1200; font-weight: 700; padding: 7px 14px; }
+
+  .log { font: 12px/1.6 var(--mono); }
+  .log .row { display: grid; grid-template-columns: 52px 18px 1fr; gap: 6px; color: var(--muted); }
+  .log .t { color: var(--faint); }
+  .log .ok { color: var(--mint); } .log .run { color: var(--amber); } .log .bad { color: var(--coral); }
+  .log .note { grid-column: 3; color: var(--faint); font-size: 11.5px; margin-top: -3px; }
+  .stagehead { font: 700 10.5px var(--mono); letter-spacing: .14em; color: var(--faint); margin: 6px 0 2px; }
+
+  .ask-card { border: 1px solid var(--amber); background: rgba(255,181,71,.04); padding: 11px 12px; }
+  .ask-card + .ask-card { margin-top: 2px; }
+  .ask-card .h { display: flex; gap: 8px; align-items: baseline; }
+  .ask-card .h b { color: var(--amber); }
+  .ask-card .h span { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+  .diff { margin-top: 8px; font: 11.5px/1.55 var(--mono); border-left: 2px solid var(--line-2); padding-left: 9px; color: var(--muted); }
+  .diff .a { color: var(--mint); } .diff .r { color: var(--coral); }
+  .acts { display: flex; gap: 8px; margin-top: 10px; }
+  .acts button { border: 1px solid var(--line-2); background: transparent; padding: 5px 11px; }
+  .acts .yes { background: var(--amber); border-color: var(--amber); color: #1a1200; font-weight: 700; }
+
+  footer { display: flex; align-items: center; gap: 22px; padding: 0 18px; border-top: 1px solid var(--line); font: 11.5px var(--mono); color: var(--faint); background: rgba(10,15,29,.9); }
+  .seg { display: inline-flex; gap: 2px; margin: 0 8px; vertical-align: middle; }
+  .seg i { width: 7px; height: 9px; background: var(--line); } .seg i.f { background: var(--sky); } .seg i.h { background: var(--amber); }
+  footer .r { margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <div class="mark">MEI<span>/</span>TAPO</div>
+  <div class="crumb">~/projects/<b>shop-api</b> ▾</div>
+  <span class="src"><i></i>github · 3 issues</span>
+  <span class="src"><i style="background:var(--sky)"></i>jira · SHOP</span>
+  <div class="find">/ знайти задачу</div>
+  <button class="needs">Потрібні ви<b>2</b></button>
+</header>
+
+<section class="track">
+  <div class="title"><span class="label">Лінія</span><h1>Ключі ідемпотентності для /refunds</h1><span class="label">#14 · крок 4 з ~9</span></div>
+
+  <div class="queue">
+    <div class="label">Черга · 2</div>
+    <div class="stack">
+      <div class="ticket"><span>#16</span>Тести на повторні запити</div>
+      <div class="ticket"><span>#17</span>/health без бази <span>gh#9</span></div>
+    </div>
+  </div>
+
+  <div class="rail"><div class="done"></div><div class="on"></div></div>
+
+  <div class="stations">
+    <div class="st on">
+      <div class="cargo"><div class="pill on"><span>#14</span>ідемпотентність</div></div>
+      <div class="node">01</div>
+      <div class="name"><b>Виконавець</b><small>Gemma 4 12B · модель + інструменти</small></div>
+      <div class="gauge"><i style="--v:78%"></i>24 ток/с · виміряно</div>
+    </div>
+    <div class="st">
+      <div class="cargo"><div class="pill"><span>#15</span>повтори вебхуків</div></div>
+      <div class="node">02</div>
+      <div class="name"><b>Перевірка</b><small>без моделі · тести і запуск</small></div>
+      <div class="gauge" style="color:var(--coral)">41 ✓ · 1 ✗ — назад до 01</div>
+    </div>
+    <div class="st">
+      <div class="cargo"><div class="pill ask"><span>#12</span>ліміт /login · питання</div></div>
+      <div class="node">03</div>
+      <div class="name"><b>Наглядач</b><small>Qwen3 4B · читає зміни</small></div>
+      <div class="gauge">чекає на вільну пам'ять</div>
+    </div>
+    <div class="st done">
+      <div class="cargo"><div class="pill ok"><span>#11</span>пагінація · PR #22</div><div class="pill ok"><span>#10</span>README</div></div>
+      <div class="node">04</div>
+      <div class="name"><b>Результат</b><small>звіт · скасування · PR</small></div>
+    </div>
+  </div>
+  <div class="end">⊣ ГОТОВО</div>
+</section>
+
+<section class="desk">
+  <div class="panel sheet">
+    <div class="top"><span class="label">Розмова</span><span class="who">помічник · Gemma 4 12B</span></div>
+    <div class="body">
+      <div class="say me"><div class="by">ВИ</div><div class="txt">Повернення мають витримувати повтори: додай ключі ідемпотентності й повтори вебхуків з паузою.</div></div>
+      <div class="say"><div class="by">MEITAPO</div><div class="txt">Розбив на три задачі й поставив на лінію. Кожну зміну файлу покажу вам на схвалення.
+        <div class="made"><div>#14 ключі ідемпотентності</div><div>#15 повтори вебхуків</div><div>#16 тести на повторні запити</div></div></div></div>
+      <div class="say me"><div class="by">ВИ</div><div class="txt">А issue #9 з GitHub?</div></div>
+      <div class="say"><div class="by">MEITAPO</div><div class="txt">Узяв як #17, у черзі після #16.</div></div>
+    </div>
+    <div class="compose"><div class="ph">Що треба зробити?</div><kbd>@ issue</kbd><kbd>⌘↵</kbd><button class="go">Поставити на лінію</button></div>
+  </div>
+
+  <div class="panel sheet">
+    <div class="top"><span class="label">Журнал · #14</span><span class="who">2 хв · 1 840 ток</span></div>
+    <div class="body log">
+      <div class="stagehead">01 ВИКОНАВЕЦЬ</div>
+      <div class="row"><span class="t">15:41:02</span><span class="ok">✓</span><span>read_file app/refunds.py</span></div>
+      <div class="row"><span class="t">15:41:05</span><span class="ok">✓</span><span>search_files "refund" app/ — 6</span></div>
+      <div class="row"><span class="t">15:41:09</span><span class="ok">✓</span><span>read_file app/models.py</span></div>
+      <div class="row"><span class="t">15:41:31</span><span class="run">●</span><span>edit_file app/refunds.py</span></div>
+      <div class="row"><span></span><span></span><span class="note">чекає вашого схвалення →</span></div>
+      <div class="stagehead">02 ПЕРЕВІРКА</div>
+      <div class="row"><span class="t">—</span><span>·</span><span>pytest -q, потім POST /refunds двічі з одним ключем</span></div>
+      <div class="stagehead">03 НАГЛЯДАЧ</div>
+      <div class="row"><span class="t">—</span><span>·</span><span>читає зміни й результати перевірки</span></div>
+    </div>
+  </div>
+
+  <div class="panel sheet">
+    <div class="top"><span class="label" style="color:var(--amber)">Потрібні ви · 2</span></div>
+    <div class="body">
+      <div class="ask-card">
+        <div class="h"><b>Зміна у файлі</b><span>#14 · 01</span></div>
+        <div class="diff">app/refunds.py<br><span class="r">- def create_refund(order_id, amount):</span><br><span class="a">+ def create_refund(order_id, amount, key):</span><br><span class="a">+     if seen := store.get(key): return seen</span></div>
+        <div class="acts"><button class="yes">Схвалити</button><button>Відхилити</button><button>Усе в #14</button></div>
+      </div>
+      <div class="ask-card">
+        <div class="h"><b>Питання наглядача</b><span>#12 · 03</span></div>
+        <div style="margin-top:6px;color:var(--muted)">Ліміт рахувати на IP чи на обліковий запис?</div>
+        <div class="acts"><button>На IP</button><button>На обліковий запис</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <span>ВІДЕОКАРТА<span class="seg"><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i><i class="h"></i><i></i></span>7.1/8 ГБ</span>
+  <span>ПАМ'ЯТЬ<span class="seg"><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i><i></i><i></i><i></i><i></i><i></i></span>6.6/16 ГБ</span>
+  <span>одна модель у пам'яті · наглядач після виконавця</span>
+  <span class="r">локально · офлайн</span>
+</footer>
+</body>
+</html>
