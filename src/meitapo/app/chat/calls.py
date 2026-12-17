@@ -208,10 +208,10 @@ def _tag_arguments(name: str, arguments: dict, body: str) -> dict | None:
     return None
 
 
-def _known_facts(root: Path, output: str) -> str:
+def _known_facts(root: Path, output: str, contained: bool = False) -> str:
     """What the code defines that a failure's output names, and the settings the failing code reads, after the
-    project's outline."""
-    return facts.outline(root) + facts.definitions(output, root) + facts.settings(output, root)
+    project's outline. `contained`: the failure is a container's."""
+    return facts.outline(root) + facts.definitions(output, root) + facts.settings(output, root, contained)
 
 
 def _json_call(value: str | object) -> tuple[str, dict] | None:

@@ -960,12 +960,15 @@ def apply_edit(current: str, old: str, new: str) -> str | None:
     return "".join(lines[:start]) + replacement + "".join(lines[start + len(wanted) :])
 
 
+FAILURE_CHARS = 3000  # of a failure's output in the request for a fix
+
+
 async def think_fix(
     client: httpx.AsyncClient,
     base_url: str,
     request: str,
     command: str,
-    output: str,
+    output: str,  # at most FAILURE_CHARS of it (facts.end_of)
     files: dict[str, str],
     language: str | None,
     facts: str = "",
@@ -997,7 +1000,7 @@ async def think_fix(
             },
             {
                 "role": "user",
-                "content": f"Task: {request}\nCommand: {command}\nOutput:\n{output[-3000:]}\n\n{facts}"
+                "content": f"Task: {request}\nCommand: {command}\nOutput:\n{output}\n\n{facts}"
                 + (
                     "Already tried in this check (do not repeat these):\n" + "\n".join(f"- {t}" for t in tried) + "\n\n"
                     if tried

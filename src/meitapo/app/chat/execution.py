@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from meitapo import running
-from meitapo.agent import guard, guided, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
+from meitapo.agent import facts, guard, guided, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView, view as _view
 from meitapo.agent.tools import QUOTED, Command, Toolbox, applied_message, run_command
 from meitapo.app.chat.models import (
@@ -197,7 +197,7 @@ async def _containers_after(
     elif asks is not None and not asks.up and not call.app:
         # The list showed the model what it asked for, unless another command of the line started them.
         failed = failed and any(c.id in came.started for c in broken)
-    return _came_to(came, asks, _last_change(self.changes, chat)), failed
+    return await asyncio.to_thread(_came_to, came, asks, _last_change(self.changes, chat), folder), failed
 
 
 def _lists_none(output: str) -> bool:
@@ -206,11 +206,11 @@ def _lists_none(output: str) -> bool:
     return not lines or (len(lines) == 1 and lines[0].startswith(("NAME ", "CONTAINER ID ")))
 
 
-def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[str, float] | None) -> str:
+def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[str, float] | None, root: Path) -> str:
     """What a command's containers came to, as facts after its output: the ones it started and the services it asks
-    about. A list of services that all work needs no word of ours. `changed`: the file the chat changed last, and when.
-    The last line names each that does not work with the last thing it said: it is what a check compares to tell the same
-    failure from the next one."""
+    about. A list of services that all work needs no word of ours. `changed`: the file the chat changed last, and when;
+    `root`: the project, whose own files a container's output may name. The last line names each that does not work with
+    the last thing it said: it is what a check compares to tell the same failure from the next one."""
 
     def names(some: Iterable[running.Container], between: str = ", ") -> str:
         return between.join(sorted(c.service or c.name for c in some))
@@ -228,6 +228,7 @@ def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[st
     if came.finished:
         text += f" Ended with exit code 0: {names(came.finished)}."
     last: dict[str, list[str]] = {}
+    ends = {container.id: facts.end_of(log, FELL_CHARS // len(broken), root) for container, log in broken}
     for container, log in broken:
         name, lines = container.service or container.name, [line.strip() for line in log.splitlines() if line.strip()]
         how, state, ago = f"ended with exit code {container.exit_code}", "Not running", ""
@@ -242,11 +243,13 @@ def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[st
             ago = f", {_ago(time.time() - container.ended)}"
         said = " It wrote nothing." if container.started else ""
         if lines:
-            said = f" The end of its output:\n{_clip_start(log.strip(), FELL_CHARS // len(broken))}"
+            said = f" The end of its output:\n{ends[container.id]}"
         elif container.error:
             said = f" The engine says: {container.error}"
         text += f"\n--- {name} {how}{ago}.{said}"
         last.setdefault(state, []).append(f"{name} ({(lines[-1] if lines else container.error or how)[:200]})")
+    if settings := facts.settings("\n".join(ends.values()), root, contained=True):
+        text += f"\n{settings.rstrip()}"
     stale = [c for c, _ in broken if changed and 0 < came.last.get(c.id, 0) < changed[1]]
     if stale and changed and asks is not None:
         again = f"{asks.compose} up -d --build --force-recreate {names(stale, ' ')}"
@@ -276,10 +279,6 @@ def _last_change(changes: ChangeLog, chat: Chat) -> tuple[str, float] | None:
         return (change.path, os.path.getmtime(changes.get(change.id).path)) if change else None
     except (ChangeError, OSError):
         return None
-
-
-def _clip_start(text: str, limit: int) -> str:
-    return text if len(text) <= limit else "[…] " + text[-limit:].partition("\n")[2]
 
 
 _READ_ONLY_FAILURE = re.compile(r"read-only file ?system|EROFS", re.IGNORECASE)

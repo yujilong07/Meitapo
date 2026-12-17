@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from meitapo import running
-from meitapo.agent import facts, guided, launch, sandbox, supervisor, toolchains, trial
+from meitapo.agent import facts, guided, launch, permissions, sandbox, supervisor, toolchains, trial
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app import project_files
 from meitapo.app.chat.calls import _known_facts, _tail
@@ -234,9 +234,7 @@ async def _check_and_debug(
             if asks is not None and not asks.up and call.command is not None and call.command.exit_code == 0:
                 # It lists the containers as they were started: run again after a fix in a file, it would say that the
                 # fix did nothing. The model makes the change and starts them with it.
-                output = call.command.output
-                hint = await asyncio.to_thread(facts.settings, output, root)
-                return CheckResult(answer, "services", start, output, settings=hint)
+                return CheckResult(answer, "services", start, call.command.output)  # which holds the settings, too
             failed = call
         if failed is None and start and kind != "library":
             if _served_before(chat, start):
@@ -267,10 +265,11 @@ async def _check_and_debug(
             command, output, signature = start, outcome.report(), outcome.signature()
         server = outcome is not None and (kind == "server" or outcome.url is not None)
         failed_states.append({path: _read_text(path) or "" for path in before})
-        hint = await asyncio.to_thread(facts.settings, output, root)  # for whoever takes over
+        contained = permissions.runs(command, running.PROGRAMS)
+        hint = await asyncio.to_thread(facts.settings, output, root, contained)  # for whoever takes over
 
-        # Exact fixes: no model needed.
-        package = toolchains.missing_package(chain, output, root) if chain and chain.install else None
+        # Exact fixes: no model needed. Not for a package a container lacks: installed here, it is not in the container.
+        package = toolchains.missing_package(chain, output, root) if chain and chain.install and not contained else None
         if chain and package and package not in installs:
             installs.add(package)
             install = await self._tool(
@@ -306,10 +305,11 @@ async def _check_and_debug(
         seen.add(signature)
         # The diagnosis shows between the failure and the fix, from the moment the model
         # starts on it (on a slow machine that takes minutes), with what it is given.
-        files = await asyncio.to_thread(_diagnosis_files, root, written, output, command)
-        if hint:  # the failing code reads settings: the sample that holds their values is among the files
+        manifest = chain.manifest if chain else ""
+        files = await asyncio.to_thread(_diagnosis_files, root, written, output, command, manifest)
+        if facts.SAMPLE in hint:  # the failing code reads settings: the sample that holds their values is among the files
             files = _with_sample(root, files)
-        known = await asyncio.to_thread(_known_facts, root, output)
+        known = await asyncio.to_thread(_known_facts, root, output, contained)
         known += hint if hint and hint not in known else ""  # the failure may have been replaced by an install's
         note = Message(role="note", kind="diagnosis", status="streaming", detail={
             "round": str(round_ + 1), "rounds": str(guided.FIX_ROUNDS), "command": command,
@@ -318,8 +318,9 @@ async def _check_and_debug(
         self._add_note(chat, answer, note)
         try:
             room = max(guided.CONTEXT_BUDGET, min(guided.CONTEXT_MOST, supervisor.budget(self._context()) // 3))
+            shown = await asyncio.to_thread(facts.end_of, output, guided.FAILURE_CHARS, root)
             remedy = await guided.think_fix(
-                client, base_url, request, command, output, files, self._language, known, tuple(tried), room
+                client, base_url, request, command, shown, files, self._language, known, tuple(tried), room
             )
         except (guided.GuidedError, httpx.HTTPError):
             remedy = guided.Remedy(cause="", action="give_up")

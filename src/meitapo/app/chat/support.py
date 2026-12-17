@@ -100,18 +100,21 @@ def _listing(root: Path) -> list[str]:
         return []
 
 
-_RECIPES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", "Dockerfile", "Containerfile")
+_RECIPES = (*facts.COMPOSE_FILES, "Dockerfile", "Containerfile")
 
 
-def _diagnosis_files(root: Path, written: dict[str, str], output: str, command: str) -> dict[str, str]:
+def _diagnosis_files(root: Path, written: dict[str, str], output: str, command: str, manifest: str = "") -> dict[str, str]:
     """What the model sees when diagnosing, as it is on disk now, the most telling first (only the first may
     fit): the files the failure names, the last named first; the ones the command names (`app.main:app` is
     app/main.py); those this task wrote; then the other code files (a failing test names only itself, while
-    the bug is in the code it tests). For a command that starts containers, the files that describe them come first."""
+    the bug is in the code it tests). For a command that starts containers, the files that describe them come first,
+    with the `manifest` of the packages an image installs."""
     code = [path.relative_to(root).as_posix() for path in facts.code_files(root)]
-    named = {relative: _named_at(output, relative, root) for relative in code}
+    paths_at = facts.named_files(output, root)  # by a path in a container, too
+    named = {relative: max(_named_at(output, relative, root), paths_at.get(relative, -1)) for relative in code}
     entries = [r for r in code if _named_at(command, r, root) >= 0 or (r.endswith(".py") and _module_in(command, r))]
-    recipes = [name for name in _RECIPES if (root / name).is_file()] if permissions.runs(command, running.PROGRAMS) else []
+    recipes = [name for name in (*_RECIPES, manifest) if name and (root / name).is_file()]
+    recipes = recipes if permissions.runs(command, running.PROGRAMS) else []
     paths = recipes + sorted((r for r in code if named[r] >= 0), key=lambda r: -named[r]) + entries + list(written) + code
     files = {}
     for relative in list(dict.fromkeys(paths))[:8]:

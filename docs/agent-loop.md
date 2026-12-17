@@ -183,9 +183,13 @@ The same way in every language, never per framework:
   package to download); then a diagnosis (`think_fix`)
   with exact facts from `agent/facts.py` and the list of what was already tried; then
   one action; then run again.
+- An output that has to be cut keeps its end and the lines that name the project's own files (`facts.end_of`: a command's
+  result, a trial's report, a diagnosis, a container that fell). `/app/app/main.py` in a container is the project's
+  `app/main.py`; a path in `site-packages`, `node_modules` or `/usr/lib` is a library's (decision 142).
 - What a repair is given as facts (found on the 9B model's DeskFlow runs, not framework code):
   the settings the failing code reads (`facts.settings`: env reads in the files the failure names, with the values of
-  the project's sample `.env.example`, never the real `.env`); that pip does not record what it installs
+  the project's sample `.env.example`, never the real `.env`, and with what the compose file gives the containers, which
+  a container's own failure says first); that pip does not record what it installs
   (`toolchains.unrecorded`: the result of a command says the requirements file lacks the package); and, for a
   line that holds a masked secret, the edit may hold its `[hidden: ...]` stand-in: the app puts the secret back (decision 138). A guided fix that
   would throw most of a file away (`SHRINK_FROM` lines or more, under half kept) is refused once. A repair whose

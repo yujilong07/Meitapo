@@ -43,7 +43,7 @@ import httpx
 from meitapo import secretfiles
 
 from meitapo.agent import pages as html_pages
-from meitapo.agent import permissions, sandbox, serving
+from meitapo.agent import facts, permissions, sandbox, serving
 
 SERVER_WAIT = 30.0  # seconds a server gets to start: a slow laptop imports a framework slowly
 PROGRAM_WAIT = 20.0
@@ -225,7 +225,7 @@ def trial(
         finally:
             serving.stop(process)
             output.join()
-        result.output = _trim(output.text()).replace(str(copy), str(root))
+        result.output = _trim(output.text(), copy).replace(str(copy), str(root))
         result.ok = not result.problems
         return result
 
@@ -483,9 +483,8 @@ def _copy_file(source: str | os.PathLike[str], target: str | os.PathLike[str], *
     return shutil.copy2(source, target, follow_symlinks=follow_symlinks)
 
 
-def _trim(text: str) -> str:
-    """The program's output without successful request logs (they would push its error
-    messages out), cut to the end, where errors are."""
-    lines = [line for line in text.splitlines() if not _ACCESS_LOG.search(line)]
-    kept = "\n".join(lines)
-    return kept if len(kept) <= OUTPUT_LIMIT else "[…]\n" + kept[-OUTPUT_LIMIT:]
+def _trim(text: str, root: Path) -> str:
+    """The program's output without successful request logs (they would push its error messages out), cut to the end,
+    where errors are, and the lines that name the files of the project in `root`."""
+    kept = "\n".join(line for line in text.splitlines() if not _ACCESS_LOG.search(line))
+    return kept if len(kept) <= OUTPUT_LIMIT else facts.end_of(kept, OUTPUT_LIMIT, root)
