@@ -31,7 +31,12 @@ questions are answered in words, as the model would answer them on its own.
   a blank. Tools are closed by then, but models still try to call one: Qwen writes the
   call as text (cut by `_clean`), gpt-oss calls `answer` again in its own format and the
   server drops it, leaving only reasoning. The check is on the empty words, not on any
-  one model's markup.
+  one model's markup. The note says what the reply lacked, never that the tools are
+  closed: Qwen3 1.7B told the user so, and again at the next message.
+- **A step with no words and no call** (a call the server could not read is lost) is not
+  the end of the work: it gets one `empty_step` push, with the tools open, and again
+  after each step that did something. Only what comes empty after the work is over
+  falls to `words_only`.
 - **Last words that copy an earlier answer** (a sentence window of `COPIED_SENTENCE`
   characters, word for word) are cut and asked once more in the model's own words
   (`copied`); a small model with nothing new to say repeats an old answer's ending.

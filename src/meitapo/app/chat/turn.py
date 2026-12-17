@@ -206,6 +206,11 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                 push = "looped"  # words that went round are not an answer (Qwen3 1.7B, a step's words)
             elif answer.kind == "cut" and answer.detail.get("reason") == "narrated" and not answer.tool_calls:
                 push = "narrated"  # calls told in words, none made: nothing it tells happened
+            elif (
+                control is None and not answer.tool_calls and not answer.content.strip()
+                and answer.detail.get("wrote") != "answer"
+            ):
+                push = "empty_step"  # nothing came out (a lost call): not the end of the work, the tools stay open
             elif control is not None and control.name == "ask_user" and not acted and guided.named_paths(request):
                 push = "look_first"  # it names something to look at, and nothing was looked at
             elif control is not None and control.name == "ask_user" and last_failed:
@@ -440,6 +445,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                 if not last_failed:
                     pushed.pop("goes_on", None)  # it did something: the next stop may be pushed again
                     pushed.pop("narrated", None)
+                    pushed.pop("empty_step", None)
                 if did and not last_failed:
                     plan_armed = True  # work since the last plan_open push (a failed run is none)
                 if last_failed:

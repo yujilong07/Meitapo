@@ -206,9 +206,15 @@ PUSHES = {
     "file, use the path and text the result names). Ask the user only for a decision only they can make",
     "ask_where": "the user has not said what to build or where. Call ask_user with one question that gets what "
     "is missing: what the program should do, and in which folder",
-    # Short and plain: a small model repeats explanations ("the call was not shown") to the user.
-    "words_only": "tools are closed now. Answer the user in plain words, from what the steps above found. "
-    "Nothing runs after this answer, so do not say you will check or change something next",
+    # Short and plain: a small model repeats explanations ("the call was not shown") to the user, and
+    # "tools are closed" (Qwen3 1.7B) was told to the user as the state of the session, turn after turn.
+    # Facts: what the reply lacked, and what to write; not what the app did to the tools.
+    "words_only": "your last reply had no words for the user. Write the answer to the user now, in plain "
+    "words, from what the steps above found. Say what was found and done, not what you will do next",
+    # Facts: the step held nothing, so nothing ran (a call the server could not read is lost, as is a
+    # call written as text that is no known tool).
+    "empty_step": "your last step had no words and no tool call, so nothing ran. Make the next step now "
+    "with a tool call. Reply in words when the whole request is done",
     "copied": "that repeated an earlier answer word for word. Answer the user's last message itself, in new "
     "words",
     # Facts first: the words said the work goes on, and no tool ran, so none was done.
@@ -233,7 +239,7 @@ PUSHES = {
 # goes_on: again after each step that did something (a long build stops more than once).
 PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
-    "looped": 1, "narrated": 1,
+    "looped": 1, "narrated": 1, "empty_step": 1,
 }  # fmt: skip
 
 
