@@ -669,6 +669,24 @@ def test_the_diagnosis_sees_the_files_the_failure_names(tmp_path: Path):
     assert files["notes.md"] == "old"  # not on disk: as written
 
 
+def test_the_diagnosis_sees_the_sample_of_the_settings_the_failing_code_reads(tmp_path: Path):
+    """Qwen3.5 9B (DeskFlow) was told the URL the engine was given and still changed packages, again and again: the
+    line that held it was not among the files it could edit. The sample (.env.example) comes second, after the file
+    the failure names, only when the failing code reads a setting."""
+    from meitapo.app.chat import _diagnosis_files, _with_sample
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "database.py").write_text('import os\nURL = os.getenv("DATABASE_URL")\n')
+    (tmp_path / "app" / "main.py").write_text("x = 1\n")
+    (tmp_path / ".env.example").write_text("DATABASE_URL=postgresql://app:app@db/app\n")
+    output = f'  File "{tmp_path}/app/database.py", line 2\nRuntimeError: bad url\n'
+    files = _diagnosis_files(tmp_path, {}, output, "uvicorn app.main:app")
+    assert list(_with_sample(tmp_path, files)) == ["app/database.py", ".env.example", "app/main.py"]
+    assert _with_sample(tmp_path, files)[".env.example"].startswith("DATABASE_URL=")
+    (tmp_path / ".env.example").unlink()
+    assert _with_sample(tmp_path, files) == files  # no sample: nothing to add
+
+
 def test_a_librarys_file_name_does_not_bring_the_projects_file_of_that_name_first(tmp_path: Path):
     """A 9B model was shown `repositories/base.py` for starlette's `middleware/base.py`; the file to fix came
     third, was cut mid-line at the budget, and the model "found" a missing parenthesis in it."""

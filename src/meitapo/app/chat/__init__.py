@@ -75,6 +75,7 @@ from meitapo.app.chat.shaping import history
 from meitapo.app.chat.support import (
     _closed,
     _diagnosis_files,
+    _with_sample,
     _entered,
     _named_at,
     _outcome,
@@ -127,6 +128,7 @@ __all__ = [
     "_outcome",
     "_project_root",
     "_read_text",
+    "_with_sample",
     "_written_calls",
     "history",
     "title_of",

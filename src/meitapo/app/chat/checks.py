@@ -22,6 +22,7 @@ from meitapo.app.chat.notes import SHRINK_FROM, TRIAL_SKIPPED, UNCHECKED, _not_a
 from meitapo.app.chat.support import (
     _changed_check,
     _diagnosis_files,
+    _with_sample,
     _failed,
     _inside,
     _listing,
@@ -283,6 +284,8 @@ async def _check_and_debug(
         # The diagnosis shows between the failure and the fix, from the moment the model
         # starts on it (on a slow machine that takes minutes), with what it is given.
         files = await asyncio.to_thread(_diagnosis_files, root, written, output, command)
+        if hint:  # the failing code reads settings: the sample that holds their values is among the files
+            files = _with_sample(root, files)
         known = await asyncio.to_thread(_known_facts, root, output)
         known += hint if hint and hint not in known else ""  # the failure may have been replaced by an install's
         note = Message(role="note", kind="diagnosis", status="streaming", detail={

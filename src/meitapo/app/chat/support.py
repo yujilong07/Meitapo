@@ -117,6 +117,18 @@ def _diagnosis_files(root: Path, written: dict[str, str], output: str, command: 
     return files
 
 
+def _with_sample(root: Path, files: dict[str, str]) -> dict[str, str]:
+    """The project's sample of its settings (`.env.example`) among the files to diagnose, second: after the file the
+    failure names, before the rest. The line to change is in it, and a model not shown it changes packages instead."""
+    sample = secretfiles.sample_for(root / ".env")
+    text = _read_text(sample) if sample is not None else None
+    if sample is None or text is None:
+        return files
+    items = list(files.items())
+    items.insert(1, (sample.relative_to(root).as_posix(), text))
+    return dict(items)
+
+
 def _named_at(text: str, relative: str, root: PurePath) -> int:
     """Where `text` last names the project's file, or -1: by its whole path, by its path in the project, or by
     the end of that path (from a folder of the project, or the bare name), never as the end of another file's
