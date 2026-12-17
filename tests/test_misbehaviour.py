@@ -143,6 +143,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     installs the package that a wrong address      the end of an output keeps the project's own lines,
     asks for, takes it out, installs it again      and a container's failure says what the compose file
     (Qwen3.5 9B, DeskFlow: psycopg2)               gives the settings that those lines read
+    makes a new file with edit_file and an empty   nothing to replace in a file that is not there, or is
+    old_text (Qwen3.5 9B, DeskFlow)                empty: new_text is the file
     changes the CMD of a Dockerfile again and      a container's failure says what it ran, and the line of
     again while the compose file's `command:`      the compose file whose `command:` that is
     runs (Qwen3.5 9B, DeskFlow)
@@ -1097,6 +1099,25 @@ def test_installs_the_package_a_wrong_address_asks_for(home: Path, tmp_path: Pat
     assert 'database.py", line 4, in init_db\n    engine = create_async_engine(URL)' in first.output
     assert "DATABASE_URL (read in app/database.py): compose.yml gives the containers postgresql://postgres/desk (line 4)" in first.output
     assert first.output.splitlines()[-1].startswith("Not running: app (ModuleNotFoundError")  # what a check compares
+
+
+def test_edits_a_file_that_is_not_there_to_make_it(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): it made `app/workers/__init__.py` with edit_file and an empty old_text. The file "does
+    not exist", it was told, and that was the failure that closed its tools. Nothing to replace in a file that is not
+    there, or is empty: new_text is the file. Where the file has text an empty old_text still says nothing."""
+    project = home / "project"
+    (project / "empty.py").write_text("")
+    (project / "full.py").write_text("x = 1\n")
+    made = call("edit_file", {"path": "~/project/pkg/__init__.py", "old_text": "", "new_text": "from pkg.main import run\n"})
+    filled = call("edit_file", {"path": "~/project/empty.py", "old_text": "", "new_text": "y = 2\n"})
+    refused = call("edit_file", {"path": "~/project/full.py", "old_text": "", "new_text": "z = 3\n"})
+    lost = call("edit_file", {"path": "~/project/gone.py", "old_text": "a = 1", "new_text": "a = 2"})
+    steps = [sse(made), sse(filled), sse(refused), sse(lost), words("Створив.")]
+    chat, _ = run_task(home, tmp_path, "створи пакет pkg у ~/project", steps, trusted=(("project", "auto"),))
+    assert [c.status for m in chat.messages for c in m.tool_calls if not c.app] == ["done", "done", "error", "error"]
+    assert (project / "pkg" / "__init__.py").read_text() == "from pkg.main import run\n"
+    assert (project / "empty.py").read_text() == "y = 2\n" and (project / "full.py").read_text() == "x = 1\n"
+    assert not (project / "gone.py").exists()
 
 
 def test_changes_a_command_that_is_not_the_one_that_runs(home: Path, tmp_path: Path):
