@@ -170,6 +170,36 @@ def with_package(chain: Toolchain, root: Path, package: str) -> str | None:
     return text + ("" if not text or text.endswith("\n") else "\n") + package + "\n"
 
 
+_PIP_INSTALL = re.compile(r"\bpip3?\s+install\b([^|;&\n]*)")
+_PIP_TAKES_VALUE = {"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-t", "--target"}
+_PIP_OWN = {"pip", "setuptools", "wheel"}  # installed or updated with the tool itself, never a project's dependency
+
+
+def unrecorded(chain: Toolchain, root: Path, command: str) -> list[str]:
+    """The packages a command pip-installs that the project's requirements file does not list, as written in the
+    command (`pytz==2024.1`). [] for a toolchain whose install records itself, a project with no manifest, and
+    an install from a file, a path or a URL: those name no package."""
+    if chain.records or not chain.manifest:
+        return []
+    try:
+        listed = {_normal(line) for line in (root / chain.manifest).read_text(encoding="utf-8").splitlines()}
+    except OSError:
+        return []
+    found: list[str] = []
+    for match in _PIP_INSTALL.finditer(command.replace("'", "").replace('"', "")):
+        words = match.group(1).split()
+        skip = False
+        for word in words:
+            if skip:
+                skip = False
+            elif word in _PIP_TAKES_VALUE:
+                skip = True
+            elif not word.startswith("-") and "/" not in word and ":" not in word and "." not in word.split("==")[0]:
+                if _normal(word) not in listed | _PIP_OWN and word not in found:
+                    found.append(word)
+    return found
+
+
 def _normal(requirement: str) -> str:
     """The name in a requirements line, as pip compares it: `Flask_SQLAlchemy[x]>=2` -> `flask-sqlalchemy`."""
     name = re.split(r"[\s\[<>=!~;@#]", requirement.strip(), maxsplit=1)[0]

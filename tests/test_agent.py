@@ -1059,6 +1059,27 @@ def test_a_package_pip_installs_is_added_to_the_requirements_file(tmp_path: Path
     assert node is not None and node.records and with_package(node, tmp_path, "express") is None
 
 
+def test_packages_a_command_installed_that_the_requirements_file_lacks(tmp_path: Path):
+    from meitapo.agent.toolchains import detect, unrecorded
+
+    python = detect(["app.py", "requirements.txt"])
+    assert python is not None
+    (tmp_path / "requirements.txt").write_text("fastapi==0.109.0\nJinja2\n")
+    assert unrecorded(python, tmp_path, ".venv/bin/pip install jinja2 psycopg2-binary") == ["psycopg2-binary"]
+    assert unrecorded(python, tmp_path, "python3 -m venv .venv && .venv/bin/python -m pip install --quiet 'pydantic[email]'") == [
+        "pydantic[email]"
+    ]
+    assert unrecorded(python, tmp_path, "pip install -r requirements.txt") == []  # the file is the source
+    assert unrecorded(python, tmp_path, "pip install -U pip setuptools") == []  # the tools, not the project's
+    assert unrecorded(python, tmp_path, "pip install ./local/pkg git+https://example.org/x.git") == []  # not names
+    assert unrecorded(python, tmp_path, "pip install --index-url https://example.org/simple pytz==2024.1") == ["pytz==2024.1"]
+    assert unrecorded(python, tmp_path, "pip list | grep jinja2") == []
+    (tmp_path / "requirements.txt").unlink()
+    assert unrecorded(python, tmp_path, "pip install pytz") == []  # no requirements file to keep
+    node = detect(["index.js"])
+    assert node is not None and unrecorded(node, tmp_path, "npm install express") == []  # npm records it
+
+
 # -- checking any project: toolchains, trial runs, facts -------------------------------------
 
 

@@ -156,6 +156,13 @@ REPEATED = (
 )
 
 
+# Facts: pip leaves the requirements file as it was, and a build that installs from it lacks the package.
+UNRECORDED = (
+    "\n[Meitapo] pip does not record what it installs: {manifest} does not list {packages}, so the next install "
+    "from it (a container's build, another machine) will not have it. Add the line to {manifest} with edit_file."
+)
+
+
 REPEATED_WRITE = (
     "Not written again: this exact change was already applied above, so {path} holds it now and writing "
     "it again would change nothing. Writing is not blocked: a change with other content is applied as "

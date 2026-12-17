@@ -26,7 +26,16 @@ from meitapo.app.chat.models import (
     WebView,
     _id,
 )
-from meitapo.app.chat.notes import HOOK_END, HOOK_REFUSED, RULE_DENIED, STOPPED, STOP_WAIT, WRITES, _not_allowed
+from meitapo.app.chat.notes import (
+    HOOK_END,
+    HOOK_REFUSED,
+    RULE_DENIED,
+    STOPPED,
+    STOP_WAIT,
+    UNRECORDED,
+    WRITES,
+    _not_allowed,
+)
 from meitapo.app.chat.support import _language_code, _listing
 
 if TYPE_CHECKING:
@@ -403,8 +412,10 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
             f"Meitapo ran this in the project's {chain.bin.removesuffix('/bin')} environment.\n"
             if chain is not None and command.command != original_command else ""
         )
+        lacking = toolchains.unrecorded(chain, project_root, original_command) if chain is not None and code == 0 else []
+        recorded = UNRECORDED.format(packages=", ".join(lacking), manifest=chain.manifest) if lacking and chain else ""
         return self._finish(
-            chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}"
+            chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}" + recorded
         )
 
     if result.web is not None:

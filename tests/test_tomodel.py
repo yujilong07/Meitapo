@@ -280,8 +280,33 @@ def test_the_stand_in_is_never_written_into_a_file_so_a_secret_is_not_replaced_b
     new = box.run("edit_file", json.dumps({"path": "~/project/settings.py", "old_text": "DEBUG", "new_text": "[hidden: password]"}))
     assert new.failed and "stand" in new.output
     old = box.run("edit_file", json.dumps({"path": "~/project/settings.py", "old_text": 'TOKEN = "[hidden: token]"', "new_text": "X"}))
-    assert old.failed and "stand-in" in old.output and "lines without it" in old.output
+    assert old.failed and "stand-in" in old.output
     assert (home / "project" / "settings.py").read_text() == original
+
+
+def test_a_stand_in_inside_the_line_to_change_is_walked_around_with_the_text_before_it(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): it knew the URL in `.env.example` had to name another driver, but the
+    line holds a password, which it sees as `[hidden: password]`; its edit was refused, and the refusal said to
+    choose lines without the stand-in, so it never made the change. The refusal now gives the edit that works:
+    the text before the stand-in, which leaves the secret in the file as it is."""
+    box = Toolbox(
+        Policy(home=home, trusted=(Workspace(path=str(home / "project"), access="auto"),), base=home / "project"),
+        ChangeLog(tmp_path / "changes"), "chat1",
+    )
+    sample = home / "project" / ".env.example"
+    sample.write_text("DATABASE_URL=postgresql://app:hunter2pw@localhost/db\nDEBUG=1\n")
+    seen = "DATABASE_URL=postgresql://app:[hidden: password]@localhost/db"
+    wanted = seen.replace("postgresql://", "postgresql+asyncpg://")
+    refused = box.run("edit_file", json.dumps({"path": "~/project/.env.example", "old_text": seen, "new_text": wanted}))
+    assert refused.failed and "`DATABASE_URL=postgresql://app:`" in refused.output
+    assert "`DATABASE_URL=postgresql+asyncpg://app:`" in refused.output
+    assert sample.read_text().startswith("DATABASE_URL=postgresql://app:hunter2pw@")  # nothing written
+    done = box.run("edit_file", json.dumps({
+        "path": "~/project/.env.example", "old_text": "DATABASE_URL=postgresql://app:",
+        "new_text": "DATABASE_URL=postgresql+asyncpg://app:",
+    }))  # fmt: skip
+    assert not done.failed
+    assert sample.read_text() == "DATABASE_URL=postgresql+asyncpg://app:hunter2pw@localhost/db\nDEBUG=1\n"  # the secret is as it was
 
 
 def test_a_refusal_to_show_a_secret_file_is_noted_with_its_name(home: Path, tmp_path: Path, noted):

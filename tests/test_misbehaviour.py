@@ -114,6 +114,12 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     fixes the run by putting a setting before it   that is how the check runs from then on: run
     (`export PYTHONPATH=. && pytest`), in a        once on its own it passed, and the next check
     command of its own                             ran the old line and failed the same way
+    "fixes" a file by writing a short one over it   refused once, told what is thrown away; a fix
+    (Qwen3.5 9B, DeskFlow: requirements, 36 -> 9)   that keeps the file's lines is applied
+    installs packages with pip and calls the        the result says the requirements file lacks
+    project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
+    cannot edit the line a masked secret is on      told the edit that works: the text before the
+    (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text
     asks the user in words instead of ask_user     words with a question mark are checked (one
     (Gemma 4 after tool_choice "auto")             short request): a question gets its options;
                                                    a closing offer stays an answer
@@ -492,6 +498,25 @@ def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path,
     checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
     assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's command
     assert kinds(chat, "stuck") == []
+
+
+def test_a_pip_install_that_the_requirements_file_lacks_is_told_to_the_model(home: Path, tmp_path: Path):
+    """pip does not record what it installs. A model that installed jinja2 into the environment and called the
+    project fixed left a requirements file the container's build would install without it (DeskFlow). The result
+    of the command says which packages the file lacks, as a fact, and that the file is where they go."""
+    project = home / "project"
+    (project / ".venv" / "bin").mkdir(parents=True)
+    for name in ("python", "pip"):
+        tool = project / ".venv" / "bin" / name
+        tool.write_text("#!/bin/sh\necho \"Successfully installed $@\"\n")
+        tool.chmod(0o755)
+    (project / "requirements.txt").write_text("fastapi==0.109.0\n")
+    install = call("run_command", {"command": "pip install jinja2", "cwd": "~/project"})
+    chat, model = run_task(
+        home, tmp_path, "доінсталюй jinja2 у проєкт ~/project", [sse(install), sse(call("answer", {})), words("Готово.")]
+    )
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert "requirements.txt" in told and "jinja2" in told and "does not record" in told
 
 
 def test_leaks_think_tags(home: Path, tmp_path: Path):
