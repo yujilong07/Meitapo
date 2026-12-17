@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 STATIC_DIR = Path(__file__).parent / "static"
 # Present only in a source checkout: <repo>/frontend
 FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend"
-ICON_SVG = Path(__file__).parent / "icon.svg"
+ICON = Path(__file__).parent / "icon.png"  # the axolotl on the M: a 512 px PNG with transparent corners (decision 127)
 
 
 class AppError(RuntimeError):
@@ -246,7 +246,7 @@ def _open_window(url: str, picker: FolderPicker, previews: PreviewWindows, *, de
         raise AppError("the window was not made")
     picker.window = window
     window.events.closed += previews.close_all  # the app ends with its window, not when the last preview is closed
-    webview.start(gui=_gui(), debug=debug, private_mode=True)
+    webview.start(gui=_gui(), debug=debug, private_mode=True, icon=str(ICON))  # the icon: GTK and Qt only
 
 
 class PreviewWindows:
@@ -353,9 +353,11 @@ def install_shortcut() -> Path:
     if not sys.platform.startswith("linux"):
         raise AppError("shortcuts are only created on Linux so far")
     share = Path.home() / ".local" / "share"
-    icon = share / "icons" / "hicolor" / "scalable" / "apps" / "meitapo.svg"
+    icons = share / "icons" / "hicolor"
+    icon = icons / "512x512" / "apps" / "meitapo.png"
     icon.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ICON_SVG, icon)
+    shutil.copyfile(ICON, icon)
+    (icons / "scalable" / "apps" / "meitapo.svg").unlink(missing_ok=True)  # the old icon would win over a PNG
     launcher = Path(sys.argv[0]).resolve()
     entry = share / "applications" / "meitapo.desktop"
     entry.parent.mkdir(parents=True, exist_ok=True)

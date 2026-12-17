@@ -76,7 +76,7 @@
     {#if dismissible}
       <button class="icon-btn close" title={t("setup.close")} aria-label={t("setup.close")} onclick={onClose}><X size={17} /></button>
     {/if}
-    {#if first}<img class="logo" src="./icon.svg" alt="" />{/if}
+    {#if first}<img class="logo" src="./icon.png" alt="" />{/if}
     <h1 id="setup-title">{first ? t("setup.welcome") : t("setup.change.title")}</h1>
     <p class="lead">
       {#if first}{t("setup.subtitle")} {t("chat.welcome.text")}{:else}{t("setup.change.subtitle")}{/if}
@@ -208,8 +208,8 @@
 
   .logo {
     display: block;
-    width: 64px;
-    height: 64px;
+    width: 84px;
+    height: 84px;
     filter: drop-shadow(0 6px 14px rgba(13, 106, 120, 0.25));
   }
 
