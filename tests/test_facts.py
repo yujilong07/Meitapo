@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -131,6 +132,31 @@ def test_the_end_of_an_output_keeps_the_projects_own_lines(tmp_path: Path):
     assert "DATABASE_URL (read in app/database.py)" in facts.settings(shown, root)
     assert facts.end_of("one\ntwo\n", 1000, root) == "one\ntwo"
     assert facts.end_of("x" * 3000, 1000, root) == "[…] " + "x" * 996  # one line longer than the limit
+
+
+@pytest.mark.parametrize(
+    ("line", "ran", "number"),
+    [
+        ("command: arq run app.main:app", "arq run app.main:app", 6),
+        ("command: 'arq run app.main:app'  # the queue", "arq run app.main:app", 6),
+        ('command: ["arq", "run", "app.main:app"]', "arq run app.main:app", 6),
+        ("command: arq run app.main:app", "docker-entrypoint.sh arq run app.main:app", 6),  # the image's entrypoint before it
+        ("command: sh -c \"alembic upgrade head && arq run\"", "sh -c 'alembic upgrade head && arq run'", 6),
+        ("command:\n      - arq\n      # the queue\n      - 'run'\n      - app.main:app", "arq run app.main:app", 6),
+        ("command:\n    - arq\n    environment:\n    - A=b", "arq", 6),
+        ("command: arq app.main", "arq run app.main:app", 0),  # the file was changed after the container was made
+        ("image: tool", "arq run app.main:app", 0),  # the image's own command
+        ("image: tool", "uvicorn app.main:app", 0),  # another service's, above it and below it
+        ("image: tool", "celery beat", 0),
+    ],
+)
+def test_finds_the_line_of_a_compose_file_that_a_container_ran(tmp_path: Path, line: str, ran: str, number: int):
+    (tmp_path / "docker-compose.yml").write_text(
+        f"services:\n  web:\n    command: uvicorn app.main:app\n  worker: &worker\n    image: x\n    {line}\n"
+        "  beat:\n    command: celery beat\nvolumes:\n  data:\n"
+    )
+    file, found = facts.composed_command(tmp_path, "worker", shlex.split(ran))
+    assert (file, found) == (("docker-compose.yml", number) if number else ("", 0))
 
 
 @pytest.mark.parametrize(

@@ -245,6 +245,16 @@ def test_knows_a_folder_the_system_keeps_a_container_from_reading(
     assert seen.kept_out == kept
 
 
+def test_what_a_container_ran_is_read_and_not_sent_to_the_window(tmp_path: Path):
+    """Its program and arguments, as the engine started it. They may hold a password (`redis-server --requirepass ...`)
+    and the window has no use for them."""
+    here = {COMPOSE: str(tmp_path)}
+    engines = Engines(docker=[box("worker", labels=here, ran=["arq", ["run", "app.main:app"]]), box("old", labels=here)])
+    seen = {c.name: c for c in running.Watcher(runner=engines, which=engines.which).look(tmp_path).containers}
+    assert seen["worker"].ran == ("arq", "run", "app.main:app") and seen["old"].ran == ()
+    assert "app.main:app" not in seen["worker"].model_dump_json()
+
+
 def test_a_command_that_started_no_container_is_not_waited_for(tmp_path: Path):
     engines = Engines(docker=[box("db", started="2026-12-16T10:00:00Z", labels={COMPOSE: str(tmp_path)})])
     began = time.monotonic()

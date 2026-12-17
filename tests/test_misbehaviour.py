@@ -143,6 +143,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     installs the package that a wrong address      the end of an output keeps the project's own lines,
     asks for, takes it out, installs it again      and a container's failure says what the compose file
     (Qwen3.5 9B, DeskFlow: psycopg2)               gives the settings that those lines read
+    changes the CMD of a Dockerfile again and      a container's failure says what it ran, and the line of
+    again while the compose file's `command:`      the compose file whose `command:` that is
+    runs (Qwen3.5 9B, DeskFlow)
     (the app) installs on the computer a package   not for a container: the diagnosis sees the compose
     that a container lacks                         file, the manifest and the project's file it names
     looks at containers after an edit that they    told that what they wrote is from before the change,
@@ -1094,6 +1097,46 @@ def test_installs_the_package_a_wrong_address_asks_for(home: Path, tmp_path: Pat
     assert 'database.py", line 4, in init_db\n    engine = create_async_engine(URL)' in first.output
     assert "DATABASE_URL (read in app/database.py): compose.yml gives the containers postgresql://postgres/desk (line 4)" in first.output
     assert first.output.splitlines()[-1].startswith("Not running: app (ModuleNotFoundError")  # what a check compares
+
+
+def test_changes_a_command_that_is_not_the_one_that_runs(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): it wrote a Dockerfile for the worker and changed its CMD five times, while the compose
+    file's `command:` was what ran. The error stayed word for word the same; the model took that for a stale cache and
+    built all images anew (64 s). The result says what the container ran, and which line says so."""
+    tool, command = _engine(home)
+    (tool / "Dockerfile").write_text('FROM python\nCMD ["arq", "run", "worker"]\n')
+
+    class Ran(_Containers):
+        def _started(self, since: float) -> running.Started:
+            came, ran = super()._started(since), {"ran": ("arq", "run", "worker")}
+            return came.model_copy(update={"fell": tuple((c.model_copy(update=ran), log) for c, log in came.fell)})
+
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    wrong = call("edit_file", {"path": "~/tool/Dockerfile", "old_text": '"run", ', "new_text": ""})
+    right = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "arq run worker", "new_text": "arq worker"})
+    chat, _ = run_task(
+        home, tmp_path, "запусти контейнери в ~/tool", [sse(up), sse(wrong), sse(up), sse(right), sse(up), words("Працюють.")],
+        trusted=(("tool", "auto"),), containers=Ran(tool),
+    )  # fmt: skip
+    first, again, last = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    for one in (first, again):
+        assert "It ran `arq run worker` (`command:` in compose.yml, line 3" in one.output
+    assert last.status == "done" and "It ran" not in last.output
+
+
+@pytest.mark.parametrize(
+    ("started", "said"),
+    [(5.0, "ended with exit code 127. It ran `ark run worker`. It wrote nothing."), (0.0, "was never started. Its command is `ark run worker`.")],
+)
+def test_the_command_of_a_container_that_never_ran_is_not_said_to_have_run(tmp_path: Path, started: float, said: str):
+    """DeskFlow's first state: `exec: "ark": executable file not found`. The container is made and never started."""
+    from meitapo.app.chat.execution import _came_to
+
+    worker = running.Container(
+        engine="docker", id="a" * 64, name="tool-worker-1", image="tool", service="worker", state="created", running=False,
+        health="", listens=(), started=started, exit_code=127, ran=("ark", "run", "worker"),
+    )  # fmt: skip
+    assert f"--- worker {said}" in _came_to(running.Started(fell=((worker, ""),), started=(worker.id,)), None, None, tmp_path)
 
 
 def test_the_diagnosis_of_a_container_starts_from_the_projects_own_file(home: Path, tmp_path: Path):
