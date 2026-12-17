@@ -225,7 +225,7 @@ def test_every_place_that_asks_the_model_goes_through_the_gate():
     """A new request that forgets the gate would send what the others hide: found here, not in a log."""
     root = Path(__file__).parent.parent / "src" / "meitapo"
     asking = [p for p in root.rglob("*.py") if "/v1/chat/completions" in p.read_text()]
-    assert {p.name for p in asking} >= {"chat.py", "structured.py", "explainer.py"}
+    assert {p.name for p in asking} >= {"stream.py", "service.py", "structured.py", "explainer.py"}  # the chat package: the steps, and the naming
     for path in asking:
         tree = ast.parse(path.read_text())
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "outgoing"]

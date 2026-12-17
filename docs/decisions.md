@@ -1849,7 +1849,7 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   features (title and details, from the request only); each becomes a feature with its own chat, none
   started. The user starts each with the existing start, so every feature begins with a fresh context
   and no run begins without a click. In the new-task sheet, with a project chosen, "Split into features"
-  sends the request there instead ([split.py](src/meitapo/agent/split.py), [chat.py](src/meitapo/app/chat.py)).
+  sends the request there instead ([split.py](src/meitapo/agent/split.py), [projects.py](src/meitapo/app/chat/projects.py)).
 - Refused, never cut: a request longer than 12000 characters ("split it in parts"); no model running;
   a form with no feature. Nothing is created in those cases.
 - Rejected: starting the features one after another (a run the user did not choose; each start stays
@@ -1979,7 +1979,7 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   one that runs now, without cancelling and sending it again.
 - Fix: `Task.first_at` is set by `POST /api/tasks/{id}/next` (for a waiting task only). `TaskStore.queued()`
   sorts the waiting tasks by the time they were put next, the latest first, then by number; the interface
-  sorts the queue the same way ([tasks.py](src/meitapo/app/tasks.py), [chat.py](src/meitapo/app/chat.py) `run_next`,
+  sorts the queue the same way ([tasks.py](src/meitapo/app/tasks.py), [service.py](src/meitapo/app/chat/service.py) `run_next`,
   [store.svelte.ts](frontend/src/lib/store.svelte.ts) `inQueue`). A request cannot be put next while an earlier
   request of its own chat waits (`task.chat_order`): the chat's messages would be answered out of order. A
   task sent back to the queue (after a stop) is back in the order it was sent.
@@ -2131,7 +2131,7 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   places (`SECRET_PLACES`) and Meitapo's own data; a hidden folder is emptied, a hidden file has /dev/null bound
   over it (its reads are refused). `/tmp` is private to the command, so a socket there (ssh-agent's) is not
   reachable. Network is not confined: each command and each web request is still approved.
-- Probed once, at the first command ([chat.py](src/meitapo/app/chat.py) `_sandbox_result`): bwrap must be on PATH
+- Probed once, at the first command ([execution.py](src/meitapo/app/chat/execution.py) `_sandbox_result`): bwrap must be on PATH
   and make a sandbox here. Where it does not (missing, or a container that forbids user namespaces) the command
   runs as before, and its card says so with the reason's code (`sandbox.missing`, `sandbox.failed`). A probe never
   raises.
@@ -2225,7 +2225,7 @@ Meitapo, not for one in daily use, and only the user knows which it is.
   copy as the only writable folder: `sandbox.confine(…, project=False)` leaves out the project's own folder, so the
   program cannot touch the original, and a write to an absolute path (a database at `/home/…`), which the copy could
   not redirect before, is refused. A server in the sandbox is still reached on 127.0.0.1 (the network is not
-  confined). A hook runs in the same confinement as a command in its folder ([chat.py](src/meitapo/app/chat.py)
+  confined). A hook runs in the same confinement as a command in its folder ([execution.py](src/meitapo/app/chat/execution.py)
   `_run_hook`). Both cards say "in a sandbox" or "without a sandbox" and why, through the same `_sandbox_state`.
 - Decision, guard: `deletes` now also covers `dd`, `truncate`, `mkfs*`, `wipefs`, `fdisk`, `parted`, and git
   commands that throw work away (`checkout -- …` and `checkout .`, `restore` of the working tree, `stash drop` and
@@ -2942,3 +2942,27 @@ Not taken: sending the output as it is on one press (the owner's rule: what goes
 secret under any name); a checkbox to "not ask again" (each press is a decision about a different text); explaining a program
 started outside Meitapo (its output is not seen); keeping the explanations (they would age the moment the container prints
 a line); a separate model call for a "summary of everything" over several containers (one at a time: the small model's room).
+
+## 126. `app/chat.py` is a package: the class stays, its groups of methods are modules (2026-12-17)
+
+`chat.py` had grown to 4,369 lines: one class of 141 methods, the notes and limits of the loop, the values of a chat, the
+helpers. Nobody could read it in order, and a change in one part meant scrolling past the others. It is now the package
+`app/chat/`, split with no change of behaviour (the whole suite, unchanged but for the names the tests patch, is the
+check): `service.py` holds `ChatService` (the chats, the queue, naming); `models.py` the values; `notes.py` what the app says to
+the model and the limits; `shaping.py` the history sent to the model; `calls.py` tool calls written as text; `support.py`
+small helpers; and the loop's pieces, each a group of methods: `turn`, `steps`, `stream`, `checks`, `execution`, `review`,
+`access`, `projects`. The largest module is `service.py` (about 700 lines); the others stay under 510.
+
+How: a group's methods became functions in its module whose first parameter is `self: ChatService`, and the class takes
+them back by name (`_turn = turn._turn`, a staticmethod where it was one). So `ChatService._record_change` and every
+`self._x()` call are as before, mypy checks each function against the whole class, and a test that patches a method on the
+class still works. The names the rest of the code imports from `meitapo.app.chat` are re-exported by its `__init__`.
+
+Not taken: mixin classes (mypy cannot see a method that another mixin defines, so each would declare the others' methods
+again); a second class per group that holds a reference to the service (the groups share almost all of the state: the
+split would be a pretence); splitting by size alone (a module per 500 lines, whatever it holds). What a test patched in the
+old module is now patched where it is read (`turn.MAX_STEPS`, `execution.run_command`): the constant is bound in each
+module that imports it.
+
+Next, if it is wanted: the groups still share one object, so the next cut is on state (what is the queue's, what is a
+task's), which is a change of behaviour and gets its own decision.

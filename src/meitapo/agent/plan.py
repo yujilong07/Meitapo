@@ -6,7 +6,7 @@ model decided again what to do, redid parts that were done and left others. The 
 the state that survives: the model writes it with `update_plan` (the whole list each
 time), the app keeps the latest one, shows it again where the history is shortened and
 at the start of the next task, and does not let the task end with steps still open
-without a word on why (app/chat.py).
+without a word on why (app/chat/).
 
 Pure: the plan is read from the chat's tool calls, never stored apart from them, so the
 same chat always gives the same plan and the same prompt.

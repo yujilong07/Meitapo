@@ -16,7 +16,7 @@ Only the user makes hooks: they live in the settings, which the model can never 
 or a cloned repository, run anything. Each hook counts in one folder (its project), runs
 there, and is shown in the task as a step of the app's.
 
-Pure: which hooks fit, the command line, what the model is told; app/chat.py runs them.
+Pure: which hooks fit, the command line, what the model is told; app/chat/execution.py runs them.
 """
 
 from __future__ import annotations

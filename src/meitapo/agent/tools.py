@@ -110,7 +110,7 @@ TOOL_SPECS = [
 
 
 # Actions that steer the task instead of touching files: ask the user, or hand a build to
-# the guided workflow. A reply in words is the answer (decision 18). app/chat.py handles
+# the guided workflow. A reply in words is the answer (decision 18). app/chat/ handles
 # them; Toolbox never sees them.
 CONTROL_SPECS = [
     _fn(
@@ -131,7 +131,7 @@ CONTROL_SPECS = [
 # `answer` is no longer offered (words are the answer), but models still call it: from
 # habit, from older chats, or in their own format. It ends the task like words do.
 CONTROL_TOOLS = {spec["function"]["name"] for spec in CONTROL_SPECS} | {"answer"}
-# update_plan keeps the task's checklist (agent/plan.py); app/chat.py handles it, as the
+# update_plan keeps the task's checklist (agent/plan.py); app/chat/ handles it, as the
 # controls: it touches no file.
 STEP_SPECS = TOOL_SPECS + [plan.SPEC] + CONTROL_SPECS
 

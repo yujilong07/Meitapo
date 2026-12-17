@@ -5,7 +5,7 @@ Read README.md first (goal, layout, roadmap). The details live in `docs/`:
 | Read | When |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | before touching more than one module: layers, boundaries, where state lives |
-| [docs/agent-loop.md](docs/agent-loop.md) | before changing `app/chat.py`, `agent/guided.py`, `agent/tools.py`, `agent/web.py` |
+| [docs/agent-loop.md](docs/agent-loop.md) | before changing `app/chat/`, `agent/guided.py`, `agent/tools.py`, `agent/web.py` |
 | [docs/testing.md](docs/testing.md) | before writing tests or reading an eval round |
 | [docs/decisions-index.md](docs/decisions-index.md) | to find a decision: one line each; then read only that entry of [docs/decisions.md](docs/decisions.md) (`sed -n '/^## 45\./,/^## 46\./p'`), before reversing a design choice; add an entry for a new one, then `.venv/bin/python tools/decisions_index.py` |
 | [docs/practices.md](docs/practices.md) | before adding a working habit for the models: what is done, what is next |
