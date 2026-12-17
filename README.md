@@ -1,3 +1,5 @@
+<p align="center"><img src="src/meitapo/app/icon.png" width="144" alt="Meitapo: an axolotl on the letter M"></p>
+
 # Meitapo
 
 A local-first agent harness for local LLMs. The goal: get as close as possible

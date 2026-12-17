@@ -2942,3 +2942,21 @@ Not taken: sending the output as it is on one press (the owner's rule: what goes
 secret under any name); a checkbox to "not ask again" (each press is a decision about a different text); explaining a program
 started outside Meitapo (its output is not seen); keeping the explanations (they would age the moment the container prints
 a line); a separate model call for a "summary of everything" over several containers (one at a time: the small model's room).
+
+## 127. The app's icon is the axolotl on the M, one PNG (2026-12-17)
+
+The owner chose the picture: a pink axolotl made of blocks, holding the letter M, in a rounded square under water. It
+replaces the drawn SVG everywhere the icon was used: the window (pywebview's `icon`, which GTK and Qt honour), the
+application menu entry (`meitapo shortcut` installs it as `hicolor/512x512/apps/meitapo.png` and removes the old
+`scalable/.../meitapo.svg`, which the icon theme would have preferred), the system notifications (`notify-send --icon`),
+the interface's favicon and the first-run welcome.
+
+The source is a 1024 px picture on white; the white outside the rounded square was made transparent (a flood fill from the
+four corners, the edge rounded and taken in two pixels so no white fringe is left, then softened), and the 512 px copy is what
+the app ships: it keeps the package small and is sharp at every size a desktop asks for. The 1024 px master with the
+transparent corners is `docs/design/avatar-1024.png` (for the installer, a social-preview image or an account avatar).
+
+Not taken: keeping the SVG as well (two icons drift apart; a picture like this cannot be an honest vector); many pre-scaled
+sizes (the desktop scales one 512 px file well, and nothing here may depend on an image library at run time); `.ico` and
+`.icns` files (they belong to the installers, issue #11). GitHub's repository image (social preview) and the account's avatar
+are set in the web settings, not by the API: use the master above.

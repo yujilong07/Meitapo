@@ -29,7 +29,7 @@ TITLE_LENGTH = 120  # characters shown of the title; the rest is cut with "…"
 BODY_LENGTH = 300
 TIMEOUT = 5.0  # seconds a system call may take
 APP_NAME = "Meitapo"
-ICON = Path(__file__).parent / "icon.svg"
+ICON = Path(__file__).parent / "icon.png"
 # A toast needs an app the system knows; PowerShell's own is there on every Windows 10+.
 WINDOWS_APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
 WINDOWS_TOAST = (
