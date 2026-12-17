@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import shlex
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -186,15 +187,15 @@ async def _check_and_debug(
         if chain and chain.setup and manifest is not None and manifest not in setups:
             setups.add(manifest)
             call = await self._tool(chat, answer, "run_command", command=toolchains.fill(chain.setup, root, chain), cwd=folder)
-            if call.status == "rejected" or (call.command and call.command.status == "timeout"):
-                return CheckResult(answer)
+            if (ended := _cut_off(answer, call)) is not None:
+                return ended
             failed = call if _failed(call) else None
             failed_states.clear()
         if failed is None and chain and chain.check:
             command = toolchains.local_command(toolchains.fill(chain.check, root, chain), root, chain)
             call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-            if call.status == "rejected" or (call.command and call.command.status == "timeout"):
-                return CheckResult(answer)
+            if (ended := _cut_off(answer, call)) is not None:
+                return ended
             failed = call if _failed(call) else None
         usage = chain.usage if chain and chain.use else ""
         own = [path for path in written if path != usage]
@@ -205,8 +206,8 @@ async def _check_and_debug(
             # as "done" with nothing run).
             command = toolchains.local_command(toolchains.fill(chain.load, root, chain, modules=", ".join(modules)), root, chain)
             call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-            if call.status == "rejected" or (call.command and call.command.status == "timeout"):
-                return CheckResult(answer)
+            if (ended := _cut_off(answer, call)) is not None:
+                return ended
             failed = call if _failed(call) else None
         if failed is None and chain and modules and usage and (usage in written or not used):
             # Loading runs none of its functions: it is also used, by a script the model
@@ -218,9 +219,17 @@ async def _check_and_debug(
             if usage in written:
                 command = toolchains.local_command(toolchains.fill(chain.use, root, chain, file=usage), root, chain)
                 call = await self._tool(chat, answer, "run_command", command=command, cwd=folder)
-                if call.status == "rejected" or (call.command and call.command.status == "timeout"):
-                    return CheckResult(answer)
+                if (ended := _cut_off(answer, call)) is not None:
+                    return ended
                 failed = call if _failed(call) else None
+        if failed is None and start and kind != "library" and trial.works_outside(start):
+            # Run where the user would run it: a container engine works outside any copy of the project.
+            call = await self._tool(chat, answer, "run_command", command=start, cwd=folder)
+            if (ended := _cut_off(answer, call)) is not None:
+                return ended
+            if not _failed(call):
+                return CheckResult(answer)
+            failed = call
         if failed is None and start and kind != "library":
             if _served_before(chat, start):
                 kind = "server"  # it served: passing without serving is not passing
@@ -230,6 +239,8 @@ async def _check_and_debug(
             if outcome.skipped:
                 self._add_note(chat, answer, Message(role="note", kind="unchecked", content=TRIAL_SKIPPED))
                 return CheckResult(answer)
+            if outcome.unfinished:
+                return CheckResult(answer, unfinished=True)
             if outcome.ok:
                 if outcome.url:
                     self._remember_start(chat, root, chain, start)
@@ -402,6 +413,12 @@ async def _check_and_debug(
     return CheckResult(answer)
 
 
+def _cut_off(answer: Message, call: ToolCall) -> CheckResult | None:
+    """How the check ends at a step that gave no result: the user said no, or its time ran out. None: it gave one."""
+    timed_out = call.command is not None and call.command.status == "timeout"
+    return CheckResult(answer, unfinished=timed_out) if timed_out or call.status == "rejected" else None
+
+
 def _given_back(round_: int, gifts: int) -> tuple[int, int]:
     """An install is no attempt at the failure itself: its round is given back, up to MAX_INSTALL_ROUNDS times."""
     return (round_ - 1, gifts + 1) if gifts < guided.MAX_INSTALL_ROUNDS else (round_, gifts)
@@ -420,6 +437,7 @@ async def _trial(
     call.command = CommandView(command=start, cwd=policy.show(root), **self._sandbox_state(found))
     answer.tool_calls.append(call)
     self._doing(chat, call)
+    stopped = threading.Event()
     try:
         if await self._ask(chat, answer, call) == "reject":
             call.command = call.command.model_copy(update={"status": "rejected"})
@@ -431,9 +449,10 @@ async def _trial(
         started = time.monotonic()
         outcome = await asyncio.to_thread(
             trial.trial, start, root, kind, chain.bin if chain else "",
-            confine=lambda copy: sandbox.confine(found, policy, copy, project=False),
+            confine=lambda copy: sandbox.confine(found, policy, copy, project=False), stop=stopped,
         )  # fmt: skip
     except asyncio.CancelledError:
+        stopped.set()  # the thread goes on without the task: it must not keep the program going
         call.command = call.command.model_copy(update={"status": "rejected"})
         self._cut_short(chat, answer, call)
         raise

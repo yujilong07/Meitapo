@@ -1389,6 +1389,68 @@ def test_a_program_that_keeps_running_after_it_failed_is_not_passed(tmp_path: Pa
     assert trial(f"{shlex.quote(sys.executable)} wait.py", tmp_path, "program", wait=2).ok  # still only waiting
 
 
+def test_a_check_still_at_work_is_waited_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A test suite of 24 s that ends in a failure passed: after 20 s the trial said "still running, it may be
+    waiting for input". A program that is at work is waited for; one that only waits is not."""
+    import sys
+
+    from meitapo.agent import trial
+
+    monkeypatch.setattr(trial, "STEP", 0.5)
+    python = shlex.quote(sys.executable)
+    work = "import time\nend = time.time() + {seconds}\nwhile time.time() < end: sum(range(1000))\nraise SystemExit('a test fails')\n"
+    (tmp_path / "slow.py").write_text(work.format(seconds=4))
+    result = trial.trial(f"{python} slow.py", tmp_path, "program", wait=1)
+    assert not result.ok and "a test fails" in result.output
+
+    (tmp_path / "prints.py").write_text(  # at work elsewhere (a build in a container): it only prints
+        "import time\nfor n in range(20):\n    print(n, flush=True)\n    time.sleep(0.2)\nraise SystemExit('the build fails')\n"
+    )
+    assert "the build fails" in trial.trial(f"{python} prints.py", tmp_path, "program", wait=2).output
+
+    monkeypatch.setattr(trial, "BUSY_WAIT", 2.0)
+    (tmp_path / "long.py").write_text(work.format(seconds=60))
+    result = trial.trial(f"{python} long.py", tmp_path, "program", wait=1)
+    assert result.ok and result.unfinished and "waiting for input" not in result.report()
+
+    (tmp_path / "wait.py").write_text("import time\ntime.sleep(60)\n")
+    assert not trial.trial(f"{python} wait.py", tmp_path, "program", wait=1).unfinished
+
+
+def test_a_stopped_task_ends_its_trial(tmp_path: Path):
+    """The trial runs on a thread: without being told, it would keep a busy program going for minutes."""
+    import sys
+    import threading
+    import time
+
+    from meitapo.agent import trial
+
+    (tmp_path / "long.py").write_text("while True: pass\n")
+    stop = threading.Event()
+    threading.Timer(0.5, stop.set).start()
+    started = time.monotonic()
+    trial.trial(f"{shlex.quote(sys.executable)} long.py", tmp_path, "program", wait=1, stop=stop)
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    ("command", "outside"),
+    [
+        ("docker compose up -d --build", True),
+        ("cd web && sudo docker-compose up", True),
+        ("NAME=$(date) podman run x", True),  # a line the rules cannot read
+        ("kubectl apply -f k8s/", True),
+        ("python3 docker.py", False),
+        ("cat docker-compose.yml", False),
+        ("pytest -k docker", False),
+    ],
+)
+def test_knows_a_command_whose_work_a_copy_does_not_hold(command: str, outside: bool):
+    from meitapo.agent.trial import works_outside
+
+    assert works_outside(command) is outside
+
+
 _TRACE = ["Traceback (most recent call last):", '  File "a.py", line 1, in <module>']
 
 

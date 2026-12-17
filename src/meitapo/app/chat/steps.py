@@ -42,6 +42,7 @@ from meitapo.app.chat.notes import (
     STUCK_REASONS,
     STUCK_REVIEW,
     NOT_SHOWN,
+    NOT_SHOWN_HOW,
     UNREACHED,
     UNREAD,
 )
@@ -53,6 +54,7 @@ from meitapo.app.chat.support import (
     _digest,
     _edit_texts,
     _edited_content,
+    _failed,
     _listing,
     _read_text,
 )
@@ -463,9 +465,13 @@ async def _repair(
         result = await self._guided_check(chat, answer, client, base_url, request, plan, {}, ran=ran)
     if check and not any(c.status == "error" for m in chat.messages for c in m.tool_calls):
         return None
-    if not check and not result.problem and all(c.status == "done" for m in self._current(chat) for c in m.tool_calls):
-        note = Message(role="note", kind="not_shown", detail={"command": command}, content=NOT_SHOWN.format(command=command))
-        self._add_note(chat, result.answer, note)
+    made = [c for m in self._current(chat) for c in m.tool_calls]
+    if not check and not result.problem and not any(_failed(c) or c.status == "rejected" for c in made):
+        how = NOT_SHOWN_HOW["unfinished" if result.unfinished else "passed"].format(command=command)
+        detail = {"command": command, **({"unfinished": "1"} if result.unfinished else {})}
+        self._add_note(chat, result.answer, Message(
+            role="note", kind="not_shown", detail=detail, content=NOT_SHOWN.format(how=how),
+        ))  # fmt: skip
         return None
     if self._missed(chat, result):
         return None

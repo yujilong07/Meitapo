@@ -10,7 +10,10 @@ Whatever the language or framework, a program is checked from the outside:
   last), the pages again once they have data, the GET endpoints of an OpenAPI
   description if it publishes one, and the route-like paths written in its code.
 - A program that is not a server must exit cleanly, or still be running when the
-  time is up (it may be waiting for input).
+  time is up (it may be waiting for input). One that is still at work then (a test
+  suite, a build) is waited for longer: how it ends is what the trial is for.
+- A command that hands its work to a service of the computer (a container engine) is not
+  for a trial: no copy holds what it does (`works_outside`).
 
 What goes wrong is reported in plain words, followed by the program's own output:
 that is where its error messages and stack traces are, in any language.
@@ -27,7 +30,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 import tempfile
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,10 +43,12 @@ import httpx
 from meitapo import secretfiles
 
 from meitapo.agent import pages as html_pages
-from meitapo.agent import sandbox, serving
+from meitapo.agent import permissions, sandbox, serving
 
 SERVER_WAIT = 30.0  # seconds a server gets to start: a slow laptop imports a framework slowly
 PROGRAM_WAIT = 20.0
+BUSY_WAIT = 120.0  # a program still at work when its time is up gets this long, as a command does
+STEP = 5.0  # between two looks at whether it is at work
 REQUEST_TIMEOUT = 15.0
 MAX_REQUESTS = 60
 OUTPUT_LIMIT = 3000  # characters of the program's output kept for the report
@@ -73,6 +81,12 @@ _SAYS_IT_SERVES = re.compile(
 _GOES_WITH_THE_LAST = re.compile(r"^(?:\s|[{}\[\]()]|Node\.js v|exit status )|^$")
 _LAST_LINES = 30
 _ROUTE_LITERAL = re.compile(r"""["'`](/[A-Za-z0-9_\-./{}<>:]{0,60})["'`]""")
+# Programs that hand the work to a service of the computer, or of another one.
+_OUTSIDE = (
+    "docker", "docker-compose", "podman", "podman-compose", "nerdctl", "kubectl", "helm", "minikube", "vagrant",
+    "systemctl", "terraform", "tofu",
+)  # fmt: skip
+_SAYS_OUTSIDE = re.compile(rf"(?:^|[\s;&|(])(?:{'|'.join(_OUTSIDE)})(?=\s)")  # in a line the rules cannot read
 _NOT_ROUTES = re.compile(r"^/(usr|home|tmp|etc|dev|bin|var|opt|proc|sys|static|assets)\b|//|\.\w{2,4}$")
 _PARAMETER = re.compile(r"<(?:\w+(?:\([^)]*\))?:)?\w+>|\{\w+(?::\w+)?\}|:\w+")
 
@@ -88,6 +102,7 @@ class TrialResult:
     pages: int = 0
     forms: int = 0
     note: str = ""
+    unfinished: bool = False  # it was still at work when the time was up: how it ends is not known
     requests: set[str] = field(default_factory=set)  # "GET /x" of each one the server answered, without queries
 
     def report(self) -> str:
@@ -114,6 +129,33 @@ class TrialResult:
         return re.sub(r"\d+", "#", "\n".join(self.problems) + "\n" + last)
 
 
+def works_outside(command: str) -> bool:
+    """The command's work is done by a service outside the project's folder, so a copy of the folder holds none of
+    it: `docker compose up` in a copy replaced the project's running containers with ones mounted on the copy."""
+    found = permissions.commands_in(command)
+    if found is None:
+        return _SAYS_OUTSIDE.search(command) is not None
+    return any(permissions.program(words[0]) in _OUTSIDE for words in found)
+
+
+def _wait(
+    process: subprocess.Popen, output: serving.Output, port: int, busy_before: set[int], limit: float,
+    stop: threading.Event | None,
+) -> tuple[tuple[str, int] | None, bool, float]:  # fmt: skip
+    """Where the program serves (None: nowhere), whether it was still at work at the end, and the seconds waited:
+    until it serves, exits, or only waits at `limit`; at work, until BUSY_WAIT."""
+    started, step = time.monotonic(), min(STEP, limit / 4)
+    while True:
+        work = serving.Work(process, output)
+        served = serving.wait_for_server(process, output, port, busy_before, step)
+        waited = time.monotonic() - started
+        if served or process.poll() is not None or (stop is not None and stop.is_set()):
+            return served, False, waited
+        busy = work.went_on()
+        if waited >= (max(limit, BUSY_WAIT) if busy else limit):
+            return None, busy, waited
+
+
 def trial(
     command: str,
     root: Path,
@@ -121,10 +163,12 @@ def trial(
     bin_dir: str = "",
     wait: float | None = None,
     confine: Callable[[Path], sandbox.Confinement | None] | None = None,
+    stop: threading.Event | None = None,
 ) -> TrialResult:
     """Run `command` (a shell command; {port} is filled in) as a trial of the project in
     `root`. `kind` is what the plan expects: "server" or "program". `confine` gives the
-    sandbox for the copy's folder (None, or returning None: no sandbox)."""
+    sandbox for the copy's folder (None, or returning None: no sandbox). `stop`: set when
+    the task was stopped, so a busy program is not kept going."""
     with tempfile.TemporaryDirectory(prefix="meitapo-trial-") as temp:
         copy = Path(temp) / (root.name or "project")
         in_copy = _copy_project(root, copy)
@@ -150,7 +194,7 @@ def trial(
         result = TrialResult(ok=True)
         try:
             limit = wait if wait is not None else (SERVER_WAIT if kind == "server" else PROGRAM_WAIT)
-            served = serving.wait_for_server(process, output, port, busy_before, limit)
+            served, busy, waited = _wait(process, output, port, busy_before, limit, stop)
             if served:
                 host, served_port = served
                 result.url = f"http://{host}:{served_port}"
@@ -173,12 +217,15 @@ def trial(
                         "without running it. Change the start command, or make the program start its server."
                     )
             elif kind == "server":
-                result.problems.append(f"`{command}` kept running but opened no port within {limit:.0f} s.")
+                result.problems.append(f"`{command}` kept running but opened no port within {waited:.0f} s.")
             elif _broke_down(output.text()):
                 # Running is not working: a server's reloader outlives the server it failed to start.
                 result.problems.append(f"`{command}` kept running but served nothing, and printed an error.")
+            elif busy:
+                result.unfinished = True
+                result.note = f"Still at work after {waited:.0f} s, when it was stopped: how it would have ended is not known."
             else:
-                result.note = f"Still running after {limit:.0f} s (stopped); it may be waiting for input."
+                result.note = f"Still running after {waited:.0f} s (stopped); it may be waiting for input."
         finally:
             serving.stop(process)
             output.join()

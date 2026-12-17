@@ -142,10 +142,16 @@ UNREACHED = (
 
 # Said before the model's first step, when the command it named to show the problem passed with nothing changed.
 NOT_SHOWN = (
-    "[Meitapo] Note from the app: `{command}` ran without an error and nothing was changed, so it does not show the "
-    "problem of the request, and nothing is fixed yet. Look for the problem with the tools: read the files the request "
-    "is about and run what it says fails."
+    "[Meitapo] Note from the app: {how}, so it does not show the problem of the request, and nothing is fixed yet. "
+    "Look for the problem with the tools: read the files the request is about and run what it says fails."
 )
+
+
+NOT_SHOWN_HOW = {
+    "passed": "`{command}` ran without an error and nothing was changed",
+    "unfinished": "the check with `{command}` did not come to an end (a step was still at work when its time was up, "
+    "its result says which) and nothing was changed",
+}
 
 
 TRIAL_SKIPPED = (

@@ -87,7 +87,7 @@
 {:else if m.kind === "unreached"}
   <Row tone="warn" icon={TriangleAlert} verb={t("act.meitapo")}><div class="atext">{tf("message.unreached", d)}</div></Row>
 {:else if m.kind === "not_shown"}
-  <Row tone="warn" icon={TriangleAlert} verb={t("act.meitapo")}><div class="atext">{tf("message.not_shown", d)}</div></Row>
+  <Row tone="warn" icon={TriangleAlert} verb={t("act.meitapo")}><div class="atext">{tf(d.unfinished ? "message.not_shown.unfinished" : "message.not_shown", d)}</div></Row>
 {:else if m.kind === "checkpoint"}
   <Row tone="app" icon={Shrink} verb={t("act.meitapo")}><div class="atext">{t("message.checkpoint")}</div></Row>
 {:else if m.kind === "import_fix"}

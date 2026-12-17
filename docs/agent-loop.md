@@ -165,7 +165,9 @@ The same way in every language, never per framework:
   it from the outside (pages, links, forms, OpenAPI), one connection a request. Running is
   not working: a program that opened no port and ends its output in an error has failed
   (a server's reloader outlives its server), and what was served before in the chat must
-  be served again (decision 106). If the project is too large to
+  be served again (decision 106). A program still at work when its time is up (a test suite, a build) is
+  waited for, up to 120 s; cut off there, it neither passed nor failed (`unfinished`). A container engine's
+  command runs in the project's folder, not in a copy (`works_outside`; decision 135). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against
   the user's original files as a fallback.
 - A plan of text documents has nothing to run: a start command that names a `.txt`, `.md`,
