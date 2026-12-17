@@ -2942,3 +2942,22 @@ Not taken: sending the output as it is on one press (the owner's rule: what goes
 secret under any name); a checkbox to "not ask again" (each press is a decision about a different text); explaining a program
 started outside Meitapo (its output is not seen); keeping the explanations (they would age the moment the container prints
 a line); a separate model call for a "summary of everything" over several containers (one at a time: the small model's room).
+
+## 129. A command may write the two folders docker writes before every build (2026-12-17)
+
+`docker compose up --build` failed in the sandbox: "failed to update builder last activity time: open
+~/.docker/buildx/activity/...: read-only file system". The whole system is read-only there and only the project's
+folders and `~/.cache` are writable (decision 93), so no model, whatever its size, could build an image from a command, and
+the containers of a project could not be shown. A 9B model spent ten steps on it, among them `rm -rf ~/.docker/buildx`.
+
+Now `CACHES` also holds `.docker/buildx/activity` (the time of the last build per builder) and `.docker/buildx/refs` (the
+history of builds, 40 KB): a real `docker build` and `docker compose build` run in the sandbox with these two and fail
+without either. The owner allowed it (2026-12-17), the second after seeing that the first alone was not enough. The rest of
+`~/.docker` stays read-only (the builders' settings in `instances` and `current` are not changed by a command), and
+`config.json`, the registry login, stays hidden (`SECRET_PLACES`). A folder counts only where docker has made it already
+(`writable` takes only what exists), so on a machine that never built an image nothing changes.
+
+Not taken: the whole of `~/.docker/buildx` (a command could define a builder that sends builds elsewhere); the whole of
+`~/.docker` (the login); `DOCKER_BUILDKIT=0` for every build (the legacy builder sent a 26 MB context with `.venv`
+in it); creating the folders for the user (a write in the home folder that nobody asked for).
+

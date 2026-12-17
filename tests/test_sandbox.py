@@ -115,6 +115,23 @@ def test_the_work_folder_and_the_project_are_writable_but_never_home(home: Path)
     assert sandbox.writable(policy, home) == (project, cache.resolve())  # the project still counts
 
 
+def test_docker_may_note_the_time_of_a_build_and_nothing_else_of_its_folder(home: Path):
+    """`docker compose up --build` in the sandbox failed with "failed to update builder last activity time ... read-only
+    file system" (Qwen3.5 9B, DeskFlow): buildx writes a timestamp under ~/.docker/buildx/activity before it builds.
+    That folder is writable (the owner's decision, 2026-12-17); the rest of ~/.docker is not, and its login stays hidden."""
+    activity = home / ".docker" / "buildx" / "activity"
+    refs = home / ".docker" / "buildx" / "refs"
+    activity.mkdir(parents=True)
+    refs.mkdir()
+    (home / ".docker" / "buildx" / "instances").mkdir()
+    policy = policy_for(home, base=(home / "project").resolve())
+    places = sandbox.writable(policy, (home / "project").resolve())
+    assert activity.resolve() in places and refs.resolve() in places
+    assert (home / ".docker" / "buildx" / "instances").resolve() not in places  # the builders' settings
+    assert (home / ".docker").resolve() not in places and (home / ".docker" / "buildx").resolve() not in places
+    assert (home / ".docker" / "config.json").resolve() in sandbox.hidden(policy)  # the registry login
+
+
 def test_secret_places_and_meitapos_data_are_hidden(home: Path):
     hidden = sandbox.hidden(policy_for(home))
     for place in (".ssh", ".config/gh", ".local/share/meitapo", ".netrc"):
@@ -195,6 +212,19 @@ def test_a_confined_command_cannot_read_a_secret_folder_or_file(outside_tmp: Pat
     # Four refusals, and no text of any of them: the folders are emptied, .netrc has /dev/null
     # bound over it (its reads are refused). cat says them in the system's language.
     assert out.count("cat:") == 4
+
+
+@needs_bubblewrap
+def test_a_confined_command_notes_a_build_time_for_docker_and_changes_nothing_else_there(outside_tmp: Path):
+    home = outside_tmp
+    (home / ".docker" / "buildx" / "activity").mkdir(parents=True)
+    (home / ".docker" / "buildx" / "current").write_text("{}")
+    code, out = _confined(
+        home, f"touch {home}/.docker/buildx/activity/default; echo first $?; echo x > {home}/.docker/buildx/current; echo second $?"
+    )
+    assert "first 0" in out and "second 0" not in out
+    assert (home / ".docker" / "buildx" / "activity" / "default").exists()
+    assert (home / ".docker" / "buildx" / "current").read_text() == "{}"
 
 
 @needs_bubblewrap
