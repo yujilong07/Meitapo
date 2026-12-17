@@ -120,7 +120,7 @@ def dbus_notify(title: str, body: str, replaces: int, sound: str | None) -> int 
     to start), with a sound of the desktop's theme (None: silent). The shown
     notification's id, or None where it cannot be reached."""
     try:
-        from gi.repository import Gio, GLib  # type: ignore[import-untyped]  # the window's toolkit brings it
+        from gi.repository import Gio, GLib  # the window's toolkit brings it
     except ImportError:
         return None
     try:
