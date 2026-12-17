@@ -3083,3 +3083,29 @@ The cost: a repair of something that is not broken takes a few steps of the mode
 
 Not taken: a list of commands that prove nothing (`ps`, `status`, `--version`): it never covers the next one, and whether
 the command failed is a fact the app has.
+
+## 135. A check says what it saw: commands of a container engine run in place, and a program at work is waited for (2026-12-17)
+
+Two false results of the trial run, found in a run of the DeskFlow containers (Qwen3.5 9B).
+
+- **A container engine works outside the copy.** The trial starts a program in a temporary copy of the project, so that what
+  it writes does not touch the user's files. `docker compose up` hands the work to a service, and the copy has the
+  project's name: tried on a project whose container was running, the trial replaced that container with one mounted on the
+  copy, which is then deleted. A command whose work is done by a service (`trial.works_outside`: docker, podman,
+  kubectl, systemctl, terraform and their like) now runs in the project's folder through `run_command`, with the same
+  approval, the guard's risks and a command's time limit.
+- **Still running after 20 s was a pass.** A test suite of 24 s that ends in a failure "passed", and so did a build that had
+  not finished. A program that is at work when its time is up (it printed, or used a fifth of a processor core, it or
+  anything it started: `serving.Work`) is waited for, up to 120 s, as a command is. One that only waits (for input, a file to
+  change) is stopped at 20 s as before. The same for a server that still compiles before it opens its port.
+- **No end is neither a pass nor a failure.** A check cut off at its limit is `unfinished`: the app says nothing about how
+  it ended, gives no "run it yourself" note, and in a repair the model takes the request, told that the check did not end.
+
+The cost: a program that never stops working (a clock that prints each second) is watched for 120 s instead of 20.
+A task the user stops ends its trial within a few seconds.
+
+Not covered: a script or a make target that calls the engine inside (`make up`) is still tried in a copy. The words of the
+command do not show it.
+
+Not taken: a longer limit for every program (each watcher and each prompt would cost two minutes); hiding the engine's socket from
+the trial (the check would fail with "cannot connect to the daemon", and the model would go and repair that).

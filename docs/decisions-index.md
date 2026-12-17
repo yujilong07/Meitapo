@@ -135,3 +135,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 132. The diagnosis's steps are finished by the app: edits around secrets, installs recorded, installs not counted (2026-12-17)
 - 133. A repair is checked again after any file it changed (2026-12-17)
 - 134. A check that passes before anything was changed does not end a repair (2026-12-17)
+- 135. A check says what it saw: commands of a container engine run in place, and a program at work is waited for (2026-12-17)

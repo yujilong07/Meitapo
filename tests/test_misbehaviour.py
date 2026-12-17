@@ -122,6 +122,10 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     (three models: 6 and 4 of 81 answers)
     names a check that passes while the fault is     told the command does not show the problem; it
     there (`docker compose ps`; Qwen3.5 9B)         takes the report with its tools
+    names a container command as the check         run in the project's folder: tried in a copy, it
+    (Qwen3.5 9B, DeskFlow)                         replaced the containers that ran
+    names a check that takes longer than the       waited for while it is at work; cut off, the model is
+    trial's time (a build, a test suite)           told it did not end, not that it passed
     edits a page's template in a repair, then is      the failing check is run again after any file the
     stopped as stuck (Qwen3.5 9B, DeskFlow)         repair changed, a template or compose file too
     installs what a project lacks one package per    an install gives its round back (six at most);
@@ -702,6 +706,47 @@ def test_a_check_that_passes_at_once_leaves_the_report_to_the_model(home: Path, 
     assert command in model.stepped[0]["messages"][-1]["content"]  # told which command, before its first step
     assert "print('ok')" in (tool / "main.py").read_text()
     assert chat.messages[-1].content == "Виправив main.py."
+
+
+def test_checks_containers_where_they_are(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): `docker compose up -d --build` was tried in a temporary copy of the project.
+    The engine works outside any copy: the trial of a project whose containers ran replaced them with ones mounted on
+    the copy, which was then deleted. Such a command runs in the project's own folder, as the user would run it."""
+    tool, bin_dir = home / "tool", home / "tool" / "bin"
+    bin_dir.mkdir(parents=True)
+    (tool / "docker-compose.yml").write_text("services: {}\n")
+    (bin_dir / "podman").write_text("#!/bin/sh\npwd\ngrep -q fixed docker-compose.yml || { echo 'Error: no services'; exit 1; }\n")
+    (bin_dir / "podman").chmod(0o755)
+    command = f"PATH={shlex.quote(str(bin_dir))}:$PATH; podman compose up -d"
+    edit = json.dumps({"cause": "no services", "action": "edit_file", "path": "docker-compose.yml", "old": "services: {}",
+                       "new": "services: {fixed: {}}", "content": "", "command": ""})  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool контейнери не запускаються. Виправ.", steps=[words("Тепер запускаються.")],
+        guided=[json.dumps({"command": command}), edit], trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    ran = [c for m in chat.messages for c in m.tool_calls if c.command is not None]
+    assert [(c.name, c.status) for c in ran] == [("run_command", "error"), ("run_command", "done")]
+    assert all(str(tool) in c.output for c in ran)  # in the folder itself, not in a copy
+    assert chat.messages[-1].content == "Тепер запускаються."
+
+
+def test_a_check_that_did_not_end_is_not_a_pass(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The same run: the build was still going when the trial's time was up, and the model was told that the command
+    "ran without an error". How it would have ended was not known."""
+    monkeypatch.setattr(trial, "PROGRAM_WAIT", 1.0)
+    monkeypatch.setattr(trial, "BUSY_WAIT", 1.5)
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("while True: pass\n")
+    command = f"{shlex.quote(sys.executable)} main.py"
+    chat, model = run_task(
+        home, tmp_path, "У ~/tool програма main.py падає. Виправ.", steps=[words("Не знаю, чим вона закінчиться.")] * 3,
+        guided=[json.dumps({"command": command})], trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    (note,) = [m for m in chat.messages if m.kind == "not_shown"]
+    assert note.detail == {"command": command, "unfinished": "1"}
+    assert "without an error" not in note.content
+    assert kinds(chat, "run_hint") == []  # nothing passed: no "to run it yourself"
 
 
 def test_a_repair_the_user_did_not_allow_to_check_ends_in_words(home: Path, tmp_path: Path):

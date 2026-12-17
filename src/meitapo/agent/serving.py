@@ -104,6 +104,38 @@ class Output:
         self._thread.join(timeout=3)
 
 
+class Work:
+    """Whether a program is at work or only waits (for input, a request, a file to change). One that is at work
+    prints, or uses the processor: itself or anything it started."""
+
+    SHARE = 0.2  # of one core; a watcher that looks around a few times a second uses less
+
+    def __init__(self, process: subprocess.Popen, output: Output) -> None:
+        self._process, self._output = process, output
+        self._said, self._used, self._at = output.text(), self._processor(), time.monotonic()
+
+    def went_on(self) -> bool:
+        """It was at work at some time since this object was made."""
+        used, took = self._processor() - self._used, time.monotonic() - self._at
+        return self._output.text() != self._said or used >= self.SHARE * took
+
+    def _processor(self) -> float:
+        """Seconds of the processor the program, what it started and what of that has ended have used."""
+        total = 0.0
+        try:
+            root = psutil.Process(self._process.pid)
+            family = [root, *root.children(recursive=True)]
+        except psutil.Error:
+            return total
+        for one in family:
+            try:
+                times = one.cpu_times()
+            except psutil.Error:
+                continue
+            total += times.user + times.system + getattr(times, "children_user", 0.0) + getattr(times, "children_system", 0.0)
+        return total
+
+
 def names_address(text: str) -> bool:
     """The output names an address on this computer, as a server does when it starts."""
     return re.search(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d{2,5}", text) is not None

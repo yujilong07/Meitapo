@@ -323,7 +323,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     # next step is to confirm the fix", was sent back to make a step, and
                     # rewrote the program and its check. Passed: it goes on to the review.
                     verified, changed, checked = await self._verify(chat, answer, request, changed, repro, ran), [], True
-                fixed = checked and verified is not None and not verified.problem
+                fixed = checked and verified is not None and not verified.problem and not verified.unfinished
                 goes_on = reply is not None and reply.goes_on and not fixed
                 if goes_on and pushed.get("goes_on", 0) < PUSH_LIMITS["goes_on"]:
                     pushed["goes_on"] = pushed.get("goes_on", 0) + 1
