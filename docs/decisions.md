@@ -3214,3 +3214,18 @@ logs errors too); the image's health check (many have none, and the one of DeskF
 
 The same run put `:z` (decision 136) on a volume that has no folder of the computer (`/app/.venv:z`), which the engine refuses,
 then took it off both. The note now says that such a line stays as it is.
+
+## 140. Failures in a row are told once before the tools close (2026-12-17)
+
+Two DeskFlow runs in a row with Qwen3.5 9B ended at three failed steps. In one they were two writes to `.env` and an edit our
+own protection refused (decision 138). In the other they were a `docker compose up` that did its work and showed the next
+error, and two edits whose `old_text` had a line missing. Its first thought with the tools closed was the step that works ("write
+the whole file"), and its report then said that the line was in the file.
+
+- **At `MAX_FAILURES` the model is told that the steps failed and to make a different one, with its tools open** (`failures`), as
+  for repeats (decision 137). The next failure closes the tools.
+- **A step that worked arms it again**, as it already starts the count anew. A model that fails every step gets one more than
+  before.
+
+Not taken: a higher limit (the model is not told, and goes on the same way for longer); not counting a command that ran and
+failed (a small model tries one wrong command after another, each with a new error).

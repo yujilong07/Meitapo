@@ -461,6 +461,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     pushed.pop("goes_on", None)  # it did something: the next stop may be pushed again
                     pushed.pop("narrated", None)
                     pushed.pop("empty_step", None)
+                    pushed.pop("failures", None)
                 if did and not last_failed:
                     plan_armed = True  # work since the last plan_open push (a failed run is none)
                 if last_failed:
@@ -481,17 +482,17 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     if Path(call.change.path).name in instructions.FILES and chat.project:
                         self._publish_projects()  # the project view shows the file it has now
                     self._record_change(chat, call, changed, touched)
-            if failures >= MAX_FAILURES:
-                stuck = stuck or "failures"
-            if repeats >= MAX_REPEATS and not stuck:
-                if pushed.get("repeated", 0) < PUSH_LIMITS["repeated"]:
-                    pushed["repeated"], repeats = pushed.get("repeated", 0) + 1, MAX_REPEATS - 1  # the next one ends it
+            # Told once with the tools open; the next one of its kind ends them.
+            tell = "failures" if failures >= MAX_FAILURES else "repeated" if repeats >= MAX_REPEATS else ""
+            if tell and not stuck:
+                if pushed.get(tell, 0) < PUSH_LIMITS[tell]:
+                    pushed[tell] = pushed.get(tell, 0) + 1
+                    failures, repeats = min(failures, MAX_FAILURES - 1), min(repeats, MAX_REPEATS - 1)
                     self._add_note(chat, answer, Message(
-                        role="note", kind="push", detail={"reason": "repeated"},
-                        content=PUSH.format(reason=PUSHES["repeated"]),
+                        role="note", kind="push", detail={"reason": tell}, content=PUSH.format(reason=PUSHES[tell]),
                     ))  # fmt: skip
                 else:
-                    stuck = "repeat"
+                    stuck = "failures" if tell == "failures" else "repeat"
             if stuck or step == MAX_STEPS - 2:
                 stuck = stuck or "step_limit"
                 self._stuck(chat, stuck, failure=last_error if last_failed else "")
