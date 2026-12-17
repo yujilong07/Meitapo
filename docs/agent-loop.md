@@ -120,6 +120,10 @@ questions are answered in words, as the model would answer them on its own.
 - **An answer with nothing to apply** (a `give_up` with no cause, an `edit_file` whose `old` lines the file does not
   have) is asked again once, with that fact among what was tried (`_unusable`); the second ends the check. A `give_up`
   with its cause is the model's judgement and ends it at once (decision 131).
+- **The diagnosis's own steps are finished by the app** (decision 132): an edit that names a masked secret is made on
+  the text before the `[hidden: ...]` stand-in (`guided.apply_edit`); a package its `run_command` installed is written
+  into the manifest (`toolchains.unrecorded`, extras count); and an install gives its round back
+  (`MAX_INSTALL_ROUNDS`), since it is no attempt at the fault.
 - **The check that failed is never changed to pass.** The lines a failure points at
   that check a result (`assert…`, `expect(…)`; `guided.failed_checks`) are kept: a fix
   that changes one is refused, in the app's repair (the first refused or no-op fix gets

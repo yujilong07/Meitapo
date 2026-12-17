@@ -120,10 +120,14 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     answers the diagnosis with no cause and give_up  asked again, told so; a second one ends the check
     or with `old` lines the file does not have      (a give_up with its cause is its judgement)
     (Qwen3.5 9B, DeskFlow: 6 of 81 answers)
+    installs what a project lacks one package per    an install gives its round back (six at most);
+    round (Qwen3.5 9B, DeskFlow: 3 of 4 rounds)     the packages it installed are written into the
+                                                   requirements file, an extra (`pydantic[email]`) too
     installs packages with pip and calls the        the result says the requirements file lacks
     project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
     cannot edit the line a masked secret is on      told the edit that works: the text before the
-    (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text
+    (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text; in the app's
+                                                   own diagnosis that edit is made for it
     commits everything with `git add -A` while no   not run: told which files do not belong in a
     .gitignore names the .env and the caches        repository, and that .gitignore names them
     (Qwen3.5 9B, DeskFlow)
@@ -484,6 +488,87 @@ def test_a_fix_that_throws_away_most_of_a_file_is_refused(home: Path, tmp_path: 
     assert [d.detail.get("outcome", "") for d in diagnoses] == ["shrinks", ""]
     text = (home / "tool" / "main.py").read_text()
     assert "def f7()" in text and "print(total)" in text and "boom" not in text  # the file kept, one line fixed
+
+
+def test_a_fix_that_names_a_masked_secret_is_applied_around_it(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the diagnosis was shown `...:[hidden: password]@localhost/...` and wrote the
+    stand-in into `old` and `new`; the file holds the secret, so the right fix (`postgresql+asyncpg`) was "cannot be
+    applied", and it came in the last round. The app changes the text before the stand-in; the secret stays."""
+    program = (
+        "import sys\nURL = 'db://app:Zq81xk2LmP@host/x'\n"
+        "sys.exit(0 if URL.startswith('db+async://') else 'the driver is not async')\n"
+    )
+    plan, rest = _diagnosis(program)
+    fix = json.dumps({**rest, "cause": "The driver must be async.", "action": "edit_file",
+                      "old": "URL = 'db://app:[hidden: password]@host/x'",
+                      "new": "URL = 'db+async://app:[hidden: password]@host/x'"})  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), program, fix],
+    )  # fmt: skip
+    text = (home / "tool" / "main.py").read_text()
+    assert "URL = 'db+async://app:Zq81xk2LmP@host/x'" in text and "[hidden" not in text
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == [""]
+    assert kinds(chat, "handoff") == []
+
+
+def _no_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The python toolchain with a setup that does nothing: a test never installs from the network."""
+    from meitapo.agent import toolchains
+
+    real = toolchains.detect
+    monkeypatch.setattr(toolchains, "detect", lambda files: (c := real(files)) and c.model_copy(update={"setup": "true"}))
+
+
+def _install_plan(program: str) -> tuple[dict, dict]:
+    plan = {"folder": "~/tool", "files": [{"path": "requirements.txt", "purpose": "dependencies"},
+                                         {"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    return plan, {"path": "", "old": "", "new": "", "content": "", "cause": "A package is missing."}
+
+
+def test_a_package_the_diagnosis_installs_is_recorded_in_the_requirements_file(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Seen with Qwen3.5 9B (DeskFlow): the diagnosis installed email-validator, jinja2 and psycopg2-binary with
+    `pip install`, and the check passed or went on; the requirements file listed none of them, so the container's
+    build installed an app that could not start. pip does not record: the app does, as it does for its own installs."""
+    _no_setup(monkeypatch)
+    program = "import sys\nimport os\nsys.exit(0 if os.path.exists('ready.flag') else 'jinja2 is missing')\n"
+    plan, rest = _install_plan(program)
+    install = json.dumps({**rest, "action": "run_command", "command": "touch ready.flag && echo pip install jinja2"})
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps(plan), "# dependencies\n", program, install],
+    )  # fmt: skip
+    assert (home / "tool" / "requirements.txt").read_text() == "# dependencies\njinja2\n"
+    assert kinds(chat, "handoff") == []
+
+
+def test_installing_what_is_missing_does_not_use_up_the_rounds(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Seen with Qwen3.5 9B (DeskFlow): a project that lacked three packages used three of the four rounds on
+    installing them one by one, and the round that named the real fault was the last: it ended as "out of
+    rounds". An install is the same cheap, bounded step each time, whatever it installs: it gives its round back."""
+    _no_setup(monkeypatch)
+    names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+    program = (
+        f"import sys, os\nfor name in {names!r}:\n"
+        "    if not os.path.exists(f'{name}.flag'):\n"
+        "        sys.exit(f'package {name} is missing')\n"
+    )
+    plan, rest = _install_plan(program)
+    installs = [
+        json.dumps({**rest, "action": "run_command", "command": f"touch {name}.flag && echo pip install {name}"})
+        for name in names
+    ]
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps(plan), "# dependencies\n", program, *installs],
+    )  # fmt: skip
+    assert kinds(chat, "handoff") == []
+    assert len([m for m in chat.messages if m.kind == "diagnosis"]) == 6
 
 
 def _diagnosis(program: str) -> tuple[dict, dict]:

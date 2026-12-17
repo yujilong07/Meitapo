@@ -176,7 +176,10 @@ async def _check_and_debug(
     used = False  # a library's usage script was asked for (once)
     if ran and chain and chain.manifest:  # it has started here: its dependencies are installed
         setups.add(_read_text(root / chain.manifest) or "")
-    for round_ in range(guided.FIX_ROUNDS + 1):
+    round_ = -1  # attempts at the failure: a round that installed a package is given back (`gifts`)
+    gifts = 0
+    for _ in range(guided.FIX_ROUNDS + 1 + guided.MAX_INSTALL_ROUNDS):
+        round_ += 1
         failed: ToolCall | None = None
         outcome: trial.TrialResult | None = None
         manifest = _read_text(root / chain.manifest) if chain and chain.manifest else None
@@ -259,6 +262,7 @@ async def _check_and_debug(
                 if recorded is not None:  # pip does not record it: the next install (a container's) must have it
                     await self._tool(chat, answer, "write_file", path=_inside(folder, chain.manifest), content=recorded)
                 failed_states.clear()
+                round_, gifts = _given_back(round_, gifts)
                 continue
             if not _failed(install):
                 return CheckResult(answer)  # the user said no, or it timed out
@@ -383,8 +387,22 @@ async def _check_and_debug(
             )  # fmt: skip
             if call.status == "done":
                 failed_states.clear()
+                if chain is not None:
+                    for package in toolchains.unrecorded(chain, root, remedy.command):  # pip does not record
+                        recorded = toolchains.with_package(chain, root, package)
+                        if recorded is not None:
+                            await self._tool(
+                                chat, answer, "write_file", path=_inside(folder, chain.manifest), content=recorded
+                            )  # fmt: skip
+                if toolchains.installs(remedy.command):
+                    round_, gifts = _given_back(round_, gifts)
         tried.append(f"{attempt}: {'applied' if call.status == 'done' else 'failed: ' + _tail(call.output, 3)}")
     return CheckResult(answer)
+
+
+def _given_back(round_: int, gifts: int) -> tuple[int, int]:
+    """An install is no attempt at the failure itself: its round is given back, up to MAX_INSTALL_ROUNDS times."""
+    return (round_ - 1, gifts + 1) if gifts < guided.MAX_INSTALL_ROUNDS else (round_, gifts)
 
 
 async def _trial(

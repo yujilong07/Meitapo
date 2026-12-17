@@ -3024,3 +3024,26 @@ Two things in a real run of the DeskFlow templates (Qwen3.5 9B, a page that answ
 Not taken: a tool that runs the app's check for the model. It would end the model's guessing at how to see its change, but it
 reverses decision 106 ("there is no tool for the check") and puts one more tool in every request. It is a question for the
 owner, not a part of this change.
+
+## 132. The diagnosis's steps are finished by the app: edits around secrets, installs recorded, installs not counted (2026-12-17)
+
+A fresh copy of the DeskFlow project (Qwen3.5 9B, a page that answered 500) showed what the app's own diagnosis loop
+left undone. The true cause, `postgresql://` for an async engine, was named in the fourth round, the last, and could not
+be applied.
+
+- **An edit that names a masked secret is made for the model.** It was shown `postgresql://deskflow:[hidden: password]@...`
+  and wrote the stand-in into `old` and `new`; the file holds the secret, so the text was not found. The model's own edit
+  tool refuses this and says what to write instead (decision 120); the app's diagnosis has no second turn to be told in.
+  `apply_edit` now replaces the text before the first stand-in when what follows it is the same in both: the secret stays in
+  the file, never reaches the model, and the stand-in is never written. A stand-in on one side only, or a changed tail,
+  is not applied.
+- **A package the diagnosis installs is written into the manifest**, as the app's own installs already were (decision 128).
+  The three installs of that run (email-validator, jinja2, psycopg2-binary) were in no file, so a build would have started an
+  app without them. An extra counts as a package of its own: `pydantic>=2.9` does not list `pydantic[email]`.
+- **An install gives its round back**, up to `MAX_INSTALL_ROUNDS` (6). Three of the four rounds went on installing what the
+  project lacked, one package at a time. An install is cheap, changes nothing but the environment, and a project lacks few
+  packages; the same failure twice still ends the check (`same_failure`), and a seventh install counts as a round.
+
+Not taken: raising `FIX_ROUNDS` (a constant tuned on a laptop, and it would lengthen every unsolvable failure, not only
+installs); asking the model to name all missing packages at once (one action per answer keeps its output checkable);
+reading `# psycopg2-binary must NOT be installed` out of the requirements file (a rule for one file's comment style).
