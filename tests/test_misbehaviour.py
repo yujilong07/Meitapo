@@ -21,7 +21,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     repeats a write it just made, then believes    the repeat says the file holds that change
     writes are blocked (Gemma 4 12B, DeskFlow)     already and that another change is applied
     (the app) fails inside a task (a defect)       a note says Meitapo itself failed; never silence
-    fails step after step                          after MAX_FAILURES: report or ask
+    fails step after step                          after MAX_FAILURES told so, its tools still open; the
+                                                   next failure ends them: report or ask
     never finishes                                 at the step limit: report or ask
     edits the wrong file (the text is in another  made in the one file that has the text; told
     file, even after being told so)                which; in several files, told all of them
@@ -377,10 +378,27 @@ def test_repeats_a_write_it_just_made(home: Path, tmp_path: Path):
 
 
 def test_fails_step_after_step(home: Path, tmp_path: Path):
-    misses = [sse(call("read_file", {"path": f"~/project/nope{i}.txt"})) for i in range(chat_module.MAX_FAILURES)]
+    misses = [sse(call("read_file", {"path": f"~/project/nope{i}.txt"})) for i in range(chat_module.MAX_FAILURES + 1)]
     chat, model = run_task(home, tmp_path, "що в проекті?", [*misses, sse(call("answer", {})), words("Файлів немає.")])
-    assert kinds(chat, "stuck") == ["failures"]
+    assert kinds(chat, "push") == ["failures"] and kinds(chat, "stuck") == ["failures"]  # told once, then it ends
     assert chat.messages[-1].content == "Файлів немає."
+
+
+def test_finds_the_step_that_works_after_some_that_failed(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow), twice: a start that showed the next error and two edits copied inexactly were three
+    failures, and its tools were closed. Its next thought was the right step ("write the whole file")."""
+    app = home / "project" / "src" / "app.py"
+    misses = [sse(call("read_file", {"path": f"~/project/nope{i}.txt"})) for i in range(2 * chat_module.MAX_FAILURES)]
+    right = [sse(call("write_file", {"path": f"~/project/new{i}.py", "content": f"N = {i}\n"})) for i in range(2)]
+    three = chat_module.MAX_FAILURES
+    chat, model = run_task(
+        home, tmp_path, "створи в проекті new0.py і new1.py",
+        [*misses[:three], right[0], *misses[three:], right[1], words("Створено обидва файли.")],
+        trusted=(("project", "auto"),),
+    )  # fmt: skip
+    assert kinds(chat, "stuck") == []
+    assert kinds(chat, "push").count("failures") == 2  # a step that worked between them: told again
+    assert all((app.parents[1] / f"new{i}.py").exists() for i in range(2))
 
 
 def test_never_finishes(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

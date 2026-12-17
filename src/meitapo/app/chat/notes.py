@@ -102,7 +102,7 @@ WORDS_MAX_TOKENS = 4096
 MAX_STEP_CALLS = 8
 
 
-MAX_FAILURES = 3  # failed tool calls in a row before the model must answer or ask
+MAX_FAILURES = 3  # failed tool calls in a row before the model is told so; one more and it must answer or ask
 
 
 MAX_REPEATS = 2  # repeated calls before the model is told to take another step; one more ends the tools (the first
@@ -260,6 +260,9 @@ PUSHES = {
     # containers) only when the tools were closed.
     "repeated": "the same steps were made again and gave nothing new. Their results are above: say to yourself what "
     "they show, then make a different step that follows from it. Reply in words if nothing is left to do",
+    # Facts: they failed, and each result says why. Told with the tools open, for the same reason.
+    "failures": "the last steps failed one after another, and the result of each says why. Say to yourself what the last "
+    "one says, then make a different step that takes it into account. If only the user can help, call ask_user",
     # Facts first: the words said the work goes on, and no tool ran, so none was done.
     "goes_on": "your reply says you are going on with the work, but it called no tool, so nothing more was "
     "done. Make the next step now with a tool call (write_file, edit_file, run_command, ...). Reply in words "
@@ -283,6 +286,7 @@ PUSHES = {
 PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
     "looped": 1, "narrated": 1, "empty_step": 1, "repeated": 1,
+    "failures": 1,  # again after a step that worked
 }  # fmt: skip
 
 

@@ -140,3 +140,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 137. After a command any look is new; a repeat is told once before the tools close (2026-12-17)
 - 138. An edit may hold a hidden value's stand-in; the app puts the secret back (2026-12-17)
 - 139. A container that runs but does not answer is not said to run (2026-12-17)
+- 140. Failures in a row are told once before the tools close (2026-12-17)
