@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
 from collections.abc import Callable
 
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from meitapo.agent import toolchains
+from meitapo.agent import sandbox, toolchains
 from meitapo.agent.guard import assess as command_risks
 from meitapo.app.chat import ChatError
 from meitapo.app.preview import Kind as PreviewKind
@@ -85,6 +86,7 @@ def router(ctx: AppContext) -> APIRouter:
             "has_page": await asyncio.to_thread(has_page, target.folder),
             "sandbox": "on" if target.confinement else "off",
             "sandbox_code": target.sandbox_code,
+            "samples": [asdict(found) for found in sandbox.samples(target.confinement, target.folder)],
             "preview": current.model_dump(mode="json") if current else None,
         }
 

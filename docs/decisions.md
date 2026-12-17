@@ -2784,13 +2784,15 @@ a secret, `credentials.py`, `secrets.go`, are code, not values). Its gates:
   file is not changed. A file a command makes is masked at the next command;
 - a trial run: the copy of the project holds the sample under the file's name (nothing when there is none), and no link
   to a secret file: the same on every system;
-- the guided steps' file reader (`chat._read_text`) returns nothing for one.
+- the guided steps' file reader (`chat._read_text`) returns nothing for one;
+- a preview's command runs in that sandbox too, so it runs with the sample: the preview sheet says it in one line before
+  the start and while it runs (`.env → .env.example`), since a project with a real database will not find it. With no
+  sandbox the program reads the file itself and no line says otherwise.
 
 Not taken: asking the user to allow a read (the owner's rule is that the real values are asked about at production,
 not while the model works); reading the content for secrets (it misses what it does not know; decision 116); a copy
 of the whole project for every task (a later step, with a promotion the user reviews).
 
 Left open, and said: a secret in a file with a neutral name (`config.json`); a command on macOS and Windows has no
-sandbox, so it can still read the file; a preview of the user's own project runs with the sample too, which the user
-may not expect; what a program prints, a log, a preview's output, an MCP server's answer, a web page: masking of the
+sandbox, so it can still read the file; what a program prints, a log, a preview's output, an MCP server's answer, a web page: masking of the
 obvious secrets before any of these goes to the model is the next step.

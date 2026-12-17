@@ -23,7 +23,7 @@
     startPreview,
     stopPreview,
   } from "../../lib/store.svelte";
-  import type { PreviewFault, PreviewOffer, PreviewReport } from "../../lib/types";
+  import type { PreviewFault, PreviewOffer, PreviewReport, PreviewSample } from "../../lib/types";
   import Segmented from "../ui/Segmented.svelte";
   import Sheet from "../ui/Sheet.svelte";
 
@@ -52,6 +52,14 @@
   const sandboxWords = $derived(
     offer === null ? "" : offer.sandbox === "on" ? t("preview.sandbox.on") : `${t("preview.sandbox.off")} ${offer.sandbox_code ? noteText({ code: offer.sandbox_code, message: "" }) : ""}`.trim(),
   );
+
+  // The one line that says the command runs with a sample in place of the real secret files (decision 119).
+  function sampleWords(list: PreviewSample[], key: "offer" | "running"): string {
+    if (!list.length) return "";
+    const shown = list.slice(0, 3).map((found) => `${found.file} → ${found.sample || t("preview.samples.empty")}`);
+    if (list.length > 3) shown.push(tf("preview.samples.more", { count: String(list.length - 3) }));
+    return tf(`preview.samples.${key}`, { files: shown.join(", ") });
+  }
 
   function failed(e: unknown) {
     if (e instanceof ApiError) error = refusalText(e.code, e.params, e.message);
@@ -225,6 +233,7 @@
       <span class="where">{current.folder}</span>
     </div>
     {#if current.command}<code class="cmd">{current.command}</code>{/if}
+    {#if current.samples.length}<p class="hint samples">{sampleWords(current.samples, "running")}</p>{/if}
     {#if reason}<p class="hint warn">{reason}</p>{/if}
     {#if current.state === "ended"}
       <p class="hint">{tf("preview.ended", { code: current.exit_code === null ? "?" : String(current.exit_code) })}</p>
@@ -286,6 +295,7 @@
       {/if}
       <p class="hint">{t("preview.command.hint")}</p>
       <p class="hint" class:warn={offer.sandbox !== "on"}>{sandboxWords}</p>
+      {#if offer.samples.length}<p class="hint samples">{sampleWords(offer.samples, "offer")}</p>{/if}
     {/if}
     <p class="plan">
       {kind === "static"

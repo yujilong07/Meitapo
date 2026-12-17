@@ -274,3 +274,14 @@ def test_a_guided_step_never_reads_the_content_of_a_secret_file(home: Path):
     assert chat_module._read_text(project / ".env") is None and chat_module._read_text(project / "deploy.key") is None
     assert chat_module._read_text(project / ".env.example") == SAMPLE + "\n"
     assert chat_module._read_text(project / "src" / "app.py") is not None and chat_module._read_text(project / "gone") is None
+
+
+def test_what_a_command_sees_in_place_of_each_secret_file_is_listed_by_the_names_the_user_knows(home: Path):
+    project = (home / "project").resolve()
+    (project / "src" / "prod.env").write_text("X=1")
+    conf = sandbox.confine(sandbox.Probe("/usr/bin/bwrap"), policy(home), project)
+    assert conf is not None
+    assert sandbox.samples(conf, project) == [
+        sandbox.Sample(".env", ".env.example"), sandbox.Sample("deploy.key", ""), sandbox.Sample("src/prod.env", ""),
+    ]  # a file with no sample shows nothing: ""
+    assert sandbox.samples(None, project) == []  # no sandbox, no masks: the program reads the file itself

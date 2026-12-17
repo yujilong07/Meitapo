@@ -188,6 +188,34 @@ def masked(places: tuple[Path, ...]) -> dict[Path, Path]:
     return found
 
 
+@dataclass(frozen=True)
+class Sample:
+    """What a command sees in place of a secret file of the project, by names the user knows: relative to the
+    folder it runs in. `sample` is "" when it sees an empty file."""
+
+    file: str
+    sample: str
+
+
+def samples(confinement: Confinement | None, folder: Path) -> list[Sample]:
+    """The secret files `confinement` masks, as the sheet and the cards say them. Without a sandbox nothing is
+    masked: the program reads the file itself."""
+    if confinement is None:
+        return []
+    root = folder.resolve()
+    return sorted(
+        (Sample(_relative(file, root), "" if shown == Path(os.devnull) else _relative(shown, root)) for file, shown in confinement.masked.items()),
+        key=lambda found: found.file,
+    )
+
+
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def secret_env(env: Mapping[str, str]) -> tuple[str, ...]:
     """The names of the environment variables that look like secrets: not passed to a command."""
     return tuple(sorted(name for name in env if _SECRET_ENV.search(name.upper())))

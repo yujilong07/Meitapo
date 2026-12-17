@@ -766,6 +766,22 @@ def test_the_projects_tools_come_first_even_where_the_login_shell_resets_path(tm
     assert str(tools) not in plain.communicate(timeout=20)[0].decode()  # what the environment alone would have given
 
 
+def test_a_preview_in_the_sandbox_says_which_secret_files_it_runs_with_the_sample_of(service, tmp_path: Path):
+    svc, _, _ = service
+    project = command_project(tmp_path)
+    (project / ".env").write_text("TOKEN=real")
+    (project / ".env.example").write_text("TOKEN=\n")
+    (project / "deploy.key").write_text("KEY")
+    confinement = sandbox.confine(sandbox.Probe("/usr/bin/bwrap"), Policy(home=tmp_path, base=project), project.resolve())
+    started = start_command(svc, project.resolve(), confinement=confinement)
+    assert [(s.file, s.sample) for s in started.samples] == [(".env", ".env.example"), ("deploy.key", "")]
+    until(lambda: state_of(svc) in ("failed", "running"), 20)
+    assert svc.of_project("p1").samples == started.samples  # type: ignore[union-attr]
+    svc.stop(started.id)
+    plain = start_command(svc, project.resolve(), project="p2")  # no sandbox: the file is read itself
+    assert plain.samples == ()
+
+
 # -- in the sandbox -------------------------------------------------------------------------------
 
 

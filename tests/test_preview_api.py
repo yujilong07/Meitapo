@@ -116,7 +116,7 @@ def test_the_sheet_is_offered_what_the_project_declares_and_how_a_command_would_
         assert offer.status_code == 200
         assert offer.json() == {
             "folder": "~/shop", "suggestion": {"kind": "static", "command": "", "entry": "index.html", "source": "", "risks": []},
-            "has_page": True, "sandbox": "off", "sandbox_code": "sandbox.missing", "preview": None,
+            "has_page": True, "sandbox": "off", "sandbox_code": "sandbox.missing", "samples": [], "preview": None,
         }  # fmt: skip
         (shop / "Procfile").write_text("web: python3 app.py\n")
         offer = client.get(f"/api/projects/{pid}/preview", headers=HEADERS).json()
@@ -215,6 +215,22 @@ def test_a_command_gets_the_sandbox_the_models_commands_get(api, monkeypatch: py
     assert (command, cwd.resolve(), kwargs["bound"]) == ("npm run dev", shop.resolve(), True)
     assert shop.resolve() in confinement.writable and confinement.program == "/usr/bin/bwrap"
     assert ctx.previews.of_project(pid).reason == "spawn_failed"  # type: ignore[union-attr]
+
+
+def test_the_sheet_is_told_which_secret_files_the_command_runs_with_the_sample_of(api, monkeypatch: pytest.MonkeyPatch):
+    ctx, pid, shop, _ = api
+    (shop / ".env.example").write_text("TOKEN=\n")
+    ctx.chats._sandbox_found = sandbox.Probe("/usr/bin/bwrap", None)
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError("not run in this test")
+
+    monkeypatch.setattr(serving, "start", refuse)
+    with client_of(ctx) as client:
+        offer = client.get(f"/api/projects/{pid}/preview", headers=HEADERS).json()
+        assert offer["samples"] == [{"file": ".env", "sample": ".env.example"}]
+        started = client.post(f"/api/projects/{pid}/preview", headers=HEADERS, json={"kind": "command", "command": "npm run dev"})
+        assert started.json()["samples"] == [{"file": ".env", "sample": ".env.example"}]
 
 
 @pytest.mark.parametrize(

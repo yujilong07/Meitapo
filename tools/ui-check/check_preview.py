@@ -50,6 +50,7 @@ def attempt(path):
     except OSError:
         return "refused"
 pathlib.Path("report.json").write_text(json.dumps({"home": attempt(home / "planted.txt"), "project": attempt(pathlib.Path("written.txt"))}))
+pathlib.Path("env-seen.txt").write_text(pathlib.Path(".env").read_text())  # what the program reads as .env
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = b"served by the project"
@@ -351,6 +352,7 @@ def main(out: Path) -> int:
     (shop / "index.html").write_text(PAGE.replace("%PORT%", str(core.port)).replace("%PID%", project.id).replace("%MARKER%", str(marker)))
     (shop / "server.py").write_text(SERVER)
     (shop / ".env").write_text("TOKEN=secret")
+    (shop / ".env.example").write_text("TOKEN=sample\n")
     feature = core.chats.new_feature(project.id, "Page", "A page.")
     core.chats.tasks.add(feature.chat_id, "Make a page", False)
     api = core.home / "api"
@@ -419,6 +421,11 @@ def main(out: Path) -> int:
         report.check("the port is explained", "$PORT" in line and "Closing the window stops the preview" in line, line)
         want = "The command runs in a sandbox" if has_sandbox else "There is no sandbox here"
         report.check(f"it says whether a sandbox is there ({'on' if has_sandbox else 'off'})", want in line, line)
+        if has_sandbox:
+            words = text(window, ".sheet .hint.samples")
+            report.check("it says the command starts with the sample of .env, not the real one", "sample instead of the real values: .env → .env.example" in words, words)
+        else:
+            report.check("with no sandbox the file is read itself, so no line says a sample is used", window.ev("!document.querySelector('.sheet .hint.samples')") is True, "")
         window.set_field("#preview-command", f"{PYTHON} server.py")
         report.check("the plan names the command", "will be run in ~/shop" in text(window, ".sheet .plan"), text(window, ".sheet .plan"))
         window.snap(shots / "preview-command.png")
@@ -440,6 +447,13 @@ def main(out: Path) -> int:
         else:
             report.check("without a sandbox it ran with the user's rights (said so on the sheet)", done.get("project") == "allowed", str(done))
         report.check("its sheet says where the sandbox stands", (view.sandbox == "on") == has_sandbox, view.sandbox)
+        seen = (shop / "env-seen.txt").read_text() if (shop / "env-seen.txt").exists() else ""
+        if has_sandbox:
+            report.check("the program read the sample as .env, never the real value", seen == "TOKEN=sample\n", seen)
+            words = text(window, ".sheet .hint.samples")
+            report.check("the running sheet says so too", words.startswith("Running with a sample") and ".env → .env.example" in words, words)
+        else:
+            report.check("without a sandbox the program read the real file (no line says otherwise)", seen == "TOKEN=secret" and not window.ev("!!document.querySelector('.sheet .hint.samples')"), seen)
         window.snap(shots / "preview-command-running.png")
 
         windows.callbacks[view.id]()  # the user closes the preview's window

@@ -407,6 +407,12 @@ export interface PreviewReport {
 }
 
 /** A preview of what the model built: a project's site or service, shown in a window of its own (decision 101). */
+/** A secret file of the project and what a command sees in its place: the sample's name, "" for an empty file. */
+export interface PreviewSample {
+  file: string;
+  sample: string;
+}
+
 export interface PreviewView {
   id: string;
   project_id: string;
@@ -419,6 +425,7 @@ export interface PreviewView {
   window: boolean; // a window of its own shows it (not so in a run without one: the address is the way in)
   sandbox: "on" | "off" | "none"; // "none": nothing is run
   sandbox_code: string; // why there is no sandbox, when there is none
+  samples: PreviewSample[]; // the secret files it runs with the sample of (decision 119)
   reason: "" | "exited" | "no_port" | "spawn_failed"; // why it failed
   exit_code: number | null;
   started: number;
@@ -432,6 +439,7 @@ export interface PreviewOffer {
   has_page: boolean; // the folder has an index.html a static preview could show
   sandbox: "on" | "off";
   sandbox_code: string;
+  samples: PreviewSample[];
   preview: PreviewView | null;
 }
 

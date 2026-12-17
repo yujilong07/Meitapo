@@ -43,6 +43,7 @@ from urllib.parse import unquote, urlsplit
 from pydantic import BaseModel, ConfigDict
 
 from meitapo.agent import guard, launch, sandbox, serving, toolchains
+from meitapo.agent.sandbox import Sample
 from meitapo.agent.launch import COMMAND_LENGTH
 from meitapo.app import faults
 from meitapo.app.events import EventBus
@@ -91,6 +92,7 @@ class PreviewView(BaseModel):
     window: bool  # a window of its own shows it (not so in a headless run: the address is the way in)
     sandbox: Literal["on", "off", "none"]  # "none": nothing is run (a static site)
     sandbox_code: str  # why there is none, when there is none (a stable code)
+    samples: tuple[Sample, ...] = ()  # the secret files it runs with the sample of (decision 119)
     reason: Reason  # why it failed
     exit_code: int | None
     started: float
@@ -267,9 +269,11 @@ class _Preview:
     """One preview as the service keeps it (mutable: the state the app works on)."""
 
     def __init__(
-        self, project_id: str, title: str, folder: str, kind: Kind, command: str, sandbox_state: str, code: str, root: Path
+        self, project_id: str, title: str, folder: str, kind: Kind, command: str, sandbox_state: str, code: str, root: Path,
+        samples: tuple[Sample, ...] = (),
     ) -> None:  # fmt: skip
         self.root = root
+        self.samples = samples
         self.fault: faults.Fault | None = None  # what the start page showed wrong, when the app asked for it
         self.id = uuid.uuid4().hex[:12]
         self.project_id, self.title, self.folder, self.kind, self.command = project_id, title, folder, kind, command
@@ -289,7 +293,7 @@ class _Preview:
         return PreviewView(
             id=self.id, project_id=self.project_id, title=self.title, folder=self.folder, kind=self.kind, command=self.command,
             state=self.state, url=self.url, window=self.window, sandbox=self.sandbox,  # type: ignore[arg-type]
-            sandbox_code=self.sandbox_code, reason=self.reason, exit_code=self.exit_code, started=self.started,
+            sandbox_code=self.sandbox_code, samples=self.samples, reason=self.reason, exit_code=self.exit_code, started=self.started,
         )  # fmt: skip
 
 
@@ -376,7 +380,8 @@ class PreviewService:
                     ends.append(self._halt(old))
                 if sum(p.state in ("starting", "running") for p in self._previews.values()) >= MAX_PREVIEWS:
                     raise Refusal("too many previews are running", "preview.too_many", limit=MAX_PREVIEWS)
-                preview = _Preview(project_id, title, shown, kind, command, "on" if confinement else "off", sandbox_code, folder)
+                masks = tuple(sandbox.samples(confinement, folder)) if kind == "command" else ()
+                preview = _Preview(project_id, title, shown, kind, command, "on" if confinement else "off", sandbox_code, folder, masks)
                 self._previews[preview.id] = preview
                 self._tidy()
                 self._changed()
