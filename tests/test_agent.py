@@ -1092,6 +1092,21 @@ def test_model_edits_replace_a_few_lines():
     assert apply_edit(current, "missing line", "x") is None
 
 
+def test_an_edit_that_names_a_masked_secret_changes_the_text_before_it():
+    """Qwen3.5 9B (DeskFlow) was shown `postgresql://deskflow:[hidden: password]@localhost/db` and wrote that line,
+    stand-in and all, into `old`: the file has the secret, so the fix to the driver was "cannot be applied" in the
+    last round of the check. The text before the stand-in is what changes; the secret stays where it is."""
+    from meitapo.agent.guided import apply_edit
+
+    current = "A=1\nDATABASE_URL=postgresql://deskflow:Zq81xk2LmP@localhost:5432/deskflow\nB=2\n"
+    old = "DATABASE_URL=postgresql://deskflow:[hidden: password]@localhost:5432/deskflow"
+    new = "DATABASE_URL=postgresql+asyncpg://deskflow:[hidden: password]@localhost:5432/deskflow"
+    assert apply_edit(current, old, new) == current.replace("postgresql://", "postgresql+asyncpg://")
+    assert apply_edit(current, old, new.replace("5432", "5433")) is None  # it also changes what follows the secret
+    assert apply_edit(current, old, new.replace("[hidden: password]", "x")) is None  # no stand-in on the other side
+    assert apply_edit(current, "[hidden: password]@localhost", "[hidden: password]@db") is None  # nothing before it
+
+
 def test_the_reply_language_is_named_at_the_end_of_each_message():
     from meitapo.agent.tools import language_reminder
 
@@ -1116,8 +1131,9 @@ def test_a_package_pip_installs_is_added_to_the_requirements_file(tmp_path: Path
     assert with_package(python, tmp_path, "jinja2") == (
         "# web\nfastapi==0.109.0\nSQLAlchemy[asyncio]>=2.0\npython_dotenv\njinja2\n"
     )
-    for listed in ("fastapi", "FastAPI", "sqlalchemy", "python-dotenv"):  # already there, by any spelling
+    for listed in ("fastapi", "FastAPI", "sqlalchemy", "python-dotenv", "sqlalchemy[asyncio]"):  # there, by any spelling
         assert with_package(python, tmp_path, listed) is None
+    assert with_package(python, tmp_path, "fastapi[all]") is not None  # an extra the line does not name
     (tmp_path / "requirements.txt").write_text("fastapi")  # no line break at the end
     assert with_package(python, tmp_path, "jinja2") == "fastapi\njinja2\n"
     (tmp_path / "requirements.txt").unlink()
@@ -1141,10 +1157,28 @@ def test_packages_a_command_installed_that_the_requirements_file_lacks(tmp_path:
     assert unrecorded(python, tmp_path, "pip install ./local/pkg git+https://example.org/x.git") == []  # not names
     assert unrecorded(python, tmp_path, "pip install --index-url https://example.org/simple pytz==2024.1") == ["pytz==2024.1"]
     assert unrecorded(python, tmp_path, "pip list | grep jinja2") == []
+    # An extra is a package of its own (DeskFlow: `pydantic>=2.9` was listed, the e-mail extra was not).
+    (tmp_path / "requirements.txt").write_text("pydantic>=2.9.2\n")
+    assert unrecorded(python, tmp_path, "pip install 'pydantic[email]'") == ["pydantic[email]"]
+    assert unrecorded(python, tmp_path, "pip install pydantic") == []
+    (tmp_path / "requirements.txt").write_text("pydantic[email,dotenv]>=2.9.2\n")
+    assert unrecorded(python, tmp_path, "pip install 'pydantic[email]'") == []
     (tmp_path / "requirements.txt").unlink()
     assert unrecorded(python, tmp_path, "pip install pytz") == []  # no requirements file to keep
     node = detect(["index.js"])
     assert node is not None and unrecorded(node, tmp_path, "npm install express") == []  # npm records it
+
+
+def test_a_package_a_comment_of_the_requirements_file_names_was_set_aside(tmp_path: Path):
+    from meitapo.agent.toolchains import detect, set_aside
+
+    python = detect(["app.py", "requirements.txt"])
+    assert python is not None
+    (tmp_path / "requirements.txt").write_text("# jinja2 renders the pages\njinja2\n# Psycopg2_binary must NOT be installed\n#flask==2.0\n")
+    assert set_aside(python, tmp_path, "pip install psycopg2-binary") == "# Psycopg2_binary must NOT be installed"
+    assert set_aside(python, tmp_path, "pip install flask") == "#flask==2.0"  # commented out
+    assert set_aside(python, tmp_path, "pip install jinja2") == ""  # listed: the comment is about a line that is there
+    assert set_aside(python, tmp_path, "pip install asyncpg") == "" and set_aside(python, tmp_path, "ls") == ""
 
 
 # -- checking any project: toolchains, trial runs, facts -------------------------------------

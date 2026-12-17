@@ -39,6 +39,7 @@ from pathlib import Path
 
 import httpx
 
+from meitapo import redact
 from meitapo.agent import facts, structured
 from meitapo.agent.toolchains import Toolchain
 
@@ -682,6 +683,7 @@ def _module_name(path: str) -> str | None:
 # -- the debug loop -------------------------------------------------------------------------
 
 FIX_ROUNDS = 4
+MAX_INSTALL_ROUNDS = 6  # rounds an install gives back: it is no attempt at the fault, and a project lacks few packages
 CONTEXT_BUDGET = 8000  # characters of project files shown when diagnosing, at least
 CONTEXT_MOST = 24_000  # and at most, when the model's context has the room
 
@@ -921,10 +923,25 @@ def _project_frame(output: str, root: Path) -> tuple[str, int] | None:
     return None
 
 
+def _around_secret(current: str, old: str, new: str) -> str | None:
+    """The model was shown `[hidden: password]` where the file holds a secret, and wrote it into `old` and `new`.
+    What changes is the text before the stand-in, when what follows it is the same in both: that is replaced and the
+    secret stays where it is (the model never sees it, and the stand-in is never written). None otherwise."""
+    found_old, found_new = redact.STAND_IN.search(old), redact.STAND_IN.search(new)
+    if found_old is None or found_new is None or old[found_old.end() :] != new[found_new.end() :]:
+        return None
+    before_old, before_new = old[: found_old.start()], new[: found_new.start()]
+    if not before_old.strip() or before_old == before_new:
+        return None
+    return apply_edit(current, before_old, before_new)
+
+
 def apply_edit(current: str, old: str, new: str) -> str | None:
     """Replace `old` with `new` in a file: exactly, or else line by line ignoring
     indentation and trailing spaces (small models re-indent what they copy). None if
     `old` is not found exactly once."""
+    if redact.STAND_IN.search(old) or redact.STAND_IN.search(new):
+        return _around_secret(current, old, new)
     if old and current.count(old) == 1:
         return current.replace(old, new)
     wanted = [line.strip() for line in old.strip("\n").splitlines()]

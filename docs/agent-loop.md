@@ -109,7 +109,9 @@ questions are answered in words, as the model would answer them on its own.
 - **The app's own work ends as the model's does** (decision 72): a build or a repair
   that passes its check goes through the user's end hooks and the supervisor; what they
   find goes to the model's loop as a note.
-- **Code changed inside a project** is checked before the final words (`_verify`).
+- **Code changed inside a project** is checked before the final words (`_verify`). In a repair, whose failing check is
+  known, a change to any file of the project (a template, a compose file) is checked too: only the first check of a new
+  change needs the file to be a language's (decision 133).
 - **A check the app cannot fix** (same failure again, a second refused fix, out of
   rounds) is handed back to the model's tool loop with the failure (`HANDOFF`,
   `MAX_HANDOFFS`). A server's failure comes without a command to run (`HANDOFF_SERVER`):
@@ -117,6 +119,15 @@ questions are answered in words, as the model would answer them on its own.
   model changes the code and answers, and the app starts it again (decision 106).
 - **A fix is refused** when it changes nothing, changes the check that failed, or puts the
   files back as they were when the check failed (`reverts`).
+- **A check that passes before anything was changed** shows nothing about the report: the model is told which command
+  passed (`not_shown`) and takes the request with its tools (decision 134).
+- **An answer with nothing to apply** (a `give_up` with no cause, an `edit_file` whose `old` lines the file does not
+  have) is asked again once, with that fact among what was tried (`_unusable`); the second ends the check. A `give_up`
+  with its cause is the model's judgement and ends it at once (decision 131).
+- **The diagnosis's own steps are finished by the app** (decision 132): an edit that names a masked secret is made on
+  the text before the `[hidden: ...]` stand-in (`guided.apply_edit`); a package its `run_command` installed is written
+  into the manifest (`toolchains.unrecorded`, extras count); and an install gives its round back
+  (`MAX_INSTALL_ROUNDS`), since it is no attempt at the fault.
 - **The check that failed is never changed to pass.** The lines a failure points at
   that check a result (`assert…`, `expect(…)`; `guided.failed_checks`) are kept: a fix
   that changes one is refused, in the app's repair (the first refused or no-op fix gets
@@ -173,7 +184,8 @@ The same way in every language, never per framework:
   commands only changed the environment is checked again, though no code file changed.
   `git add` that would commit a secret's file or caches no `.gitignore` names is not run (`agent/staging.py`); the model is told which.
   A command that failed on `read-only file system` in the sandbox is told where it may write. A command that printed where
-  its server listens and went quiet is stopped at once (`run_command(settle=...)`), not after the 120 s timeout.
+  its server listens and went quiet is stopped at once (`run_command(settle=...)`), not after the 120 s timeout; its
+  result shows the same command with a request to the server in it (`_REQUEST_EXAMPLE`).
 - The diagnosis sees the files the failure names first (the last named leading), then the
   command's, then the task's; its room follows the model's context, and a file that does
   not fit is cut between lines and said to be cut.

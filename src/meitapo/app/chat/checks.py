@@ -176,7 +176,10 @@ async def _check_and_debug(
     used = False  # a library's usage script was asked for (once)
     if ran and chain and chain.manifest:  # it has started here: its dependencies are installed
         setups.add(_read_text(root / chain.manifest) or "")
-    for round_ in range(guided.FIX_ROUNDS + 1):
+    round_ = -1  # attempts at the failure: a round that installed a package is given back (`gifts`)
+    gifts = 0
+    for _ in range(guided.FIX_ROUNDS + 1 + guided.MAX_INSTALL_ROUNDS):
+        round_ += 1
         failed: ToolCall | None = None
         outcome: trial.TrialResult | None = None
         manifest = _read_text(root / chain.manifest) if chain and chain.manifest else None
@@ -259,6 +262,7 @@ async def _check_and_debug(
                 if recorded is not None:  # pip does not record it: the next install (a container's) must have it
                     await self._tool(chat, answer, "write_file", path=_inside(folder, chain.manifest), content=recorded)
                 failed_states.clear()
+                round_, gifts = _given_back(round_, gifts)
                 continue
             if not _failed(install):
                 return CheckResult(answer)  # the user said no, or it timed out
@@ -319,10 +323,21 @@ async def _check_and_debug(
             answer = self._next_answer(chat)
             continue
         content = self._remedy_content(policy, folder, remedy)
-        if content is None and not (remedy.action == "run_command" and remedy.command):
+        runs = remedy.action == "run_command" and bool(remedy.command)
+        aside = toolchains.set_aside(chain, root, remedy.command) if runs and chain is not None else ""
+        if content is None and (aside or not runs):
             note.detail |= {"outcome": "no_fix"}
             self._publish_message(chat, note)
-            return CheckResult(answer, "no_fix", command, output, server=server, settings=hint)  # gave up, or it cannot be applied
+            # A give_up with its cause is the model's judgement. An answer that says nothing, or a fix that cannot
+            # be applied, is not: the first gets another round (as a refused fix does), the second ends it.
+            if why := f"not run, the project's {chain.manifest} says `{aside}`" if aside and chain else _unusable(remedy):
+                refused += 1
+                if refused <= 1 and round_ < guided.FIX_ROUNDS - 1:
+                    tried.append(f"{attempt}: {why}")
+                    seen.discard(signature)
+                    answer = self._next_answer(chat)
+                    continue
+            return CheckResult(answer, "no_fix", command, output, server=server, settings=hint)
         path = _inside(folder, remedy.path)
         if content is not None:
             try:
@@ -374,8 +389,22 @@ async def _check_and_debug(
             )  # fmt: skip
             if call.status == "done":
                 failed_states.clear()
+                if chain is not None:
+                    for package in toolchains.unrecorded(chain, root, remedy.command):  # pip does not record
+                        recorded = toolchains.with_package(chain, root, package)
+                        if recorded is not None:
+                            await self._tool(
+                                chat, answer, "write_file", path=_inside(folder, chain.manifest), content=recorded
+                            )  # fmt: skip
+                if toolchains.installs(remedy.command):
+                    round_, gifts = _given_back(round_, gifts)
         tried.append(f"{attempt}: {'applied' if call.status == 'done' else 'failed: ' + _tail(call.output, 3)}")
     return CheckResult(answer)
+
+
+def _given_back(round_: int, gifts: int) -> tuple[int, int]:
+    """An install is no attempt at the failure itself: its round is given back, up to MAX_INSTALL_ROUNDS times."""
+    return (round_ - 1, gifts + 1) if gifts < guided.MAX_INSTALL_ROUNDS else (round_, gifts)
 
 
 async def _trial(
@@ -478,6 +507,16 @@ def _shrunk(current: str | None, content: str) -> tuple[int, int] | None:
         return None
     before, after = (sum(1 for line in text.splitlines() if line.strip()) for text in (current, content))
     return (before, after) if before >= SHRINK_FROM and after * 2 < before else None
+
+
+def _unusable(remedy: guided.Remedy) -> str:
+    """Why an answer of the diagnosis gives nothing to apply when the model made no judgement ("" for
+        a give_up with its cause)."""
+    if remedy.action == "give_up":
+        return "" if remedy.cause.strip() else "it gave no cause and no action"
+    if remedy.action == "edit_file" and remedy.old.strip():
+        return f"the lines in `old` are not in {remedy.path} exactly once; copy them as the file has them"
+    return "it could not be applied"
 
 
 def _remedy_content(policy: Policy, folder: str, remedy: guided.Remedy) -> str | None:

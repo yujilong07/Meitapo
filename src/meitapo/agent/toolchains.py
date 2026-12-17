@@ -165,9 +165,17 @@ def with_package(chain: Toolchain, root: Path, package: str) -> str | None:
         text = (root / chain.manifest).read_text(encoding="utf-8")
     except OSError:
         return None
-    if _normal(package) in {_normal(line) for line in text.splitlines()}:
+    if _listed(package, text.splitlines()):
         return None
     return text + ("" if not text or text.endswith("\n") else "\n") + package + "\n"
+
+
+# A command that installs packages (any manager): a cheap, bounded step, however many a project lacks.
+_INSTALLS = re.compile(r"\b(?:pip3?|npm|yarn|pnpm|cargo|composer|gem)\s+(?:install|i|add)\b|\bgo\s+(?:get|install)\b")
+
+
+def installs(command: str) -> bool:
+    return _INSTALLS.search(command) is not None
 
 
 _PIP_INSTALL = re.compile(r"\bpip3?\s+install\b([^|;&\n]*)")
@@ -182,7 +190,7 @@ def unrecorded(chain: Toolchain, root: Path, command: str) -> list[str]:
     if chain.records or not chain.manifest:
         return []
     try:
-        listed = {_normal(line) for line in (root / chain.manifest).read_text(encoding="utf-8").splitlines()}
+        lines = (root / chain.manifest).read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
     found: list[str] = []
@@ -195,15 +203,44 @@ def unrecorded(chain: Toolchain, root: Path, command: str) -> list[str]:
             elif word in _PIP_TAKES_VALUE:
                 skip = True
             elif not word.startswith("-") and "/" not in word and ":" not in word and "." not in word.split("==")[0]:
-                if _normal(word) not in listed | _PIP_OWN and word not in found:
+                if _requirement(word)[0] not in _PIP_OWN and not _listed(word, lines) and word not in found:
                     found.append(word)
     return found
 
 
-def _normal(requirement: str) -> str:
-    """The name in a requirements line, as pip compares it: `Flask_SQLAlchemy[x]>=2` -> `flask-sqlalchemy`."""
-    name = re.split(r"[\s\[<>=!~;@#]", requirement.strip(), maxsplit=1)[0]
-    return re.sub(r"[-_.]+", "-", name).lower()
+def set_aside(chain: Toolchain, root: Path, command: str) -> str:
+    """The manifest's comment that names a package the command pip-installs and no line lists ("# x must NOT be
+    installed", "# x==1.0"): the project decided about it. "" when there is none."""
+    wanted = {_requirement(package)[0] for package in unrecorded(chain, root, command)}
+    if not wanted:
+        return ""
+    for line in (_read(root / chain.manifest)).splitlines():
+        if line.lstrip().startswith("#") and wanted & {_requirement(word)[0] for word in line.replace("#", " ").split()}:
+            return line.strip()
+    return ""
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _requirement(requirement: str) -> tuple[str, frozenset[str]]:
+    """The name in a requirements line as pip compares it, and its extras: `Flask_SQLAlchemy[x]>=2` ->
+    (`flask-sqlalchemy`, {`x`})."""
+    head = re.split(r"[\s<>=!~;@#]", requirement.strip(), maxsplit=1)[0]
+    name, _, rest = head.partition("[")
+    extras = frozenset(extra.strip().lower() for extra in rest.rstrip("]").split(",") if extra.strip())
+    return re.sub(r"[-_.]+", "-", name).lower(), extras
+
+
+def _listed(requirement: str, lines: list[str]) -> bool:
+    """A line of the file asks for this package with the extras wanted: an extra is a package of its own (pydantic's
+    e-mail extra brings email-validator), so `pydantic>=2` does not list `pydantic[email]`."""
+    name, extras = _requirement(requirement)
+    return any(n == name and extras <= more for n, more in map(_requirement, lines))
 
 
 def install_command(chain: Toolchain, root: Path, package: str) -> str:

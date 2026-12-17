@@ -622,6 +622,7 @@ class ChatService:
 
     # -- one turn of the agent loop, from the user's message to the end of the task (chat/turn.py)
     _turn = turn._turn
+    _in_words = turn._in_words
 
     # -- what the loop does around the steps of a turn: look, outline, contract, repair, handoff (chat/steps.py)
     _record_change = steps._record_change

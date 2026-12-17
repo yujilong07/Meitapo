@@ -59,7 +59,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     runs the check's command itself, {port} and   refused at once: a placeholder, and no server can be
     all, or starts a server with run_command      left running; a server's failed check is handed
     (Qwen3.5 9B, a preview's fix)                 over without asking for it to be run
-    starts a server, takes it for still running   the result says it was stopped with its command
+    starts a server, takes it for still running   the result says it was stopped with its command,
+    (Qwen3.5 9B: 17 steps, no request to it)      and shows the same command with a request (curl)
     undoes its own fix, back to what failed       refused once, told why; the next fix is another
     (a file named "~/…" too)
     puts a file back after a command changed what  not refused: as the surroundings are now, the old
@@ -116,10 +117,23 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     command of its own                             ran the old line and failed the same way
     "fixes" a file by writing a short one over it   refused once, told what is thrown away; a fix
     (Qwen3.5 9B, DeskFlow: requirements, 36 -> 9)   that keeps the file's lines is applied
+    answers the diagnosis with no cause and give_up  asked again, told so; a second one ends the check
+    or with `old` lines the file does not have      (a give_up with its cause is its judgement)
+    (three models: 6 and 4 of 81 answers)
+    names a check that passes while the fault is     told the command does not show the problem; it
+    there (`docker compose ps`; Qwen3.5 9B)         takes the report with its tools
+    edits a page's template in a repair, then is      the failing check is run again after any file the
+    stopped as stuck (Qwen3.5 9B, DeskFlow)         repair changed, a template or compose file too
+    installs what a project lacks one package per    an install gives its round back (six at most);
+    round (Qwen3.5 9B, DeskFlow: 3 of 4 rounds)     the packages it installed are written into the
+                                                   requirements file, an extra (`pydantic[email]`) too
+    installs a package the requirements file says    not run: told the comment that names it
+    not to (Qwen3.5 9B, DeskFlow)
     installs packages with pip and calls the        the result says the requirements file lacks
     project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
     cannot edit the line a masked secret is on      told the edit that works: the text before the
-    (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text
+    (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text; in the app's
+                                                   own diagnosis that edit is made for it
     commits everything with `git add -A` while no   not run: told which files do not belong in a
     .gitignore names the .env and the caches        repository, and that .gitignore names them
     (Qwen3.5 9B, DeskFlow)
@@ -482,6 +496,168 @@ def test_a_fix_that_throws_away_most_of_a_file_is_refused(home: Path, tmp_path: 
     assert "def f7()" in text and "print(total)" in text and "boom" not in text  # the file kept, one line fixed
 
 
+def test_a_fix_that_names_a_masked_secret_is_applied_around_it(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the diagnosis was shown `...:[hidden: password]@localhost/...` and wrote the
+    stand-in into `old` and `new`; the file holds the secret, so the right fix (`postgresql+asyncpg`) was "cannot be
+    applied", and it came in the last round. The app changes the text before the stand-in; the secret stays."""
+    program = (
+        "import sys\nURL = 'db://app:Zq81xk2LmP@host/x'\n"
+        "sys.exit(0 if URL.startswith('db+async://') else 'the driver is not async')\n"
+    )
+    plan, rest = _diagnosis(program)
+    fix = json.dumps({**rest, "cause": "The driver must be async.", "action": "edit_file",
+                      "old": "URL = 'db://app:[hidden: password]@host/x'",
+                      "new": "URL = 'db+async://app:[hidden: password]@host/x'"})  # fmt: skip
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), program, fix],
+    )  # fmt: skip
+    text = (home / "tool" / "main.py").read_text()
+    assert "URL = 'db+async://app:Zq81xk2LmP@host/x'" in text and "[hidden" not in text
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == [""]
+    assert kinds(chat, "handoff") == []
+
+
+def _no_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The python toolchain with a setup that does nothing: a test never installs from the network."""
+    from meitapo.agent import toolchains
+
+    real = toolchains.detect
+    monkeypatch.setattr(toolchains, "detect", lambda files: (c := real(files)) and c.model_copy(update={"setup": "true"}))
+
+
+def _install_plan(program: str) -> tuple[dict, dict]:
+    plan = {"folder": "~/tool", "files": [{"path": "requirements.txt", "purpose": "dependencies"},
+                                         {"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    return plan, {"path": "", "old": "", "new": "", "content": "", "cause": "A package is missing."}
+
+
+def test_a_package_the_diagnosis_installs_is_recorded_in_the_requirements_file(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Seen with Qwen3.5 9B (DeskFlow): the diagnosis installed email-validator, jinja2 and psycopg2-binary with
+    `pip install`, and the check passed or went on; the requirements file listed none of them, so the container's
+    build installed an app that could not start. pip does not record: the app does, as it does for its own installs."""
+    _no_setup(monkeypatch)
+    program = "import sys\nimport os\nsys.exit(0 if os.path.exists('ready.flag') else 'jinja2 is missing')\n"
+    plan, rest = _install_plan(program)
+    install = json.dumps({**rest, "action": "run_command", "command": "touch ready.flag && echo pip install jinja2"})
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps(plan), "# dependencies\n", program, install],
+    )  # fmt: skip
+    assert (home / "tool" / "requirements.txt").read_text() == "# dependencies\njinja2\n"
+    assert kinds(chat, "handoff") == []
+
+
+def test_a_package_the_requirements_file_sets_aside_is_not_installed(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Seen with Qwen3.5 9B (DeskFlow): the requirements file said `# psycopg2-binary must NOT be installed`; the
+    diagnosis installed it, and the app wrote it into the file under that line. A package that is not listed but
+    named in a comment there was decided on: it is not installed, and the next answer is told the line."""
+    _no_setup(monkeypatch)
+    program = "import sys\nsys.exit('psycopg2 is missing')\n"
+    plan, rest = _install_plan(program)
+    listed = "asyncpg\n# psycopg2-binary must NOT be installed\n"
+    install = json.dumps({**rest, "action": "run_command", "command": "touch ran.flag && echo pip install psycopg2-binary"})
+    edit = json.dumps({**rest, "action": "edit_file", "path": "main.py", "old": "sys.exit('psycopg2 is missing')", "new": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), listed, program, install, edit],
+    )  # fmt: skip
+    assert (home / "tool" / "requirements.txt").read_text() == listed and not (home / "tool" / "ran.flag").exists()
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == ["no_fix", ""]
+    asked = [r["messages"][-1]["content"].split("Already tried")[1] for r in model.requests
+             if "Already tried in this check" in r["messages"][-1]["content"]]  # fmt: skip
+    assert asked and "# psycopg2-binary must NOT be installed" in asked[0]
+    assert kinds(chat, "handoff") == []
+
+
+def test_installing_what_is_missing_does_not_use_up_the_rounds(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Seen with Qwen3.5 9B (DeskFlow): a project that lacked three packages used three of the four rounds on
+    installing them one by one, and the round that named the real fault was the last: it ended as "out of
+    rounds". An install is the same cheap, bounded step each time, whatever it installs: it gives its round back."""
+    _no_setup(monkeypatch)
+    names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+    program = (
+        f"import sys, os\nfor name in {names!r}:\n"
+        "    if not os.path.exists(f'{name}.flag'):\n"
+        "        sys.exit(f'package {name} is missing')\n"
+    )
+    plan, rest = _install_plan(program)
+    installs = [
+        json.dumps({**rest, "action": "run_command", "command": f"touch {name}.flag && echo pip install {name}"})
+        for name in names
+    ]
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps(plan), "# dependencies\n", program, *installs],
+    )  # fmt: skip
+    assert kinds(chat, "handoff") == []
+    assert len([m for m in chat.messages if m.kind == "diagnosis"]) == 6
+
+
+def _diagnosis(program: str) -> tuple[dict, dict]:
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    return plan, {"path": "main.py", "old": "", "new": "", "content": "", "command": ""}
+
+
+def test_a_diagnosis_that_says_nothing_is_asked_again(home: Path, tmp_path: Path):
+    """The diagnosis answered {"cause": "", "action": "give_up"}, with no reason, in 6 of 81 saved answers (Qwen3
+    1.7B, Qwen3.5 9B, Gemma 4 12B), once for a failure in the project's own template (DeskFlow). Each ended the
+    check at once and left the rest to the model's own loop. An answer with no cause and no action is not
+    a judgement that nothing can be done from here: the round is asked again, with that fact among what
+    was tried; a second one ends it (a give_up with a cause is the model's judgement and ends it)."""
+    program = "import sys\nsys.exit('boom')\n"
+    plan, rest = _diagnosis(program)
+    nothing = json.dumps({"cause": "", "action": "give_up", **rest})
+    edit = json.dumps({**rest, "cause": "It exits with boom.", "action": "edit_file", "old": "sys.exit('boom')", "new": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), program, nothing, edit],
+    )  # fmt: skip
+    diagnoses = [m for m in chat.messages if m.kind == "diagnosis"]
+    assert [d.detail.get("outcome", "") for d in diagnoses] == ["no_fix", ""]
+    assert kinds(chat, "handoff") == []
+    assert "print('ok')" in (home / "tool" / "main.py").read_text()
+    asked = [r["messages"][-1]["content"] for r in model.requests if "Already tried in this check" in r["messages"][-1]["content"]]
+    assert asked and "give_up" in asked[0]
+
+
+def test_a_diagnosis_that_says_nothing_twice_ends_the_check(home: Path, tmp_path: Path):
+    program = "import sys\nsys.exit('boom')\n"
+    plan, rest = _diagnosis(program)
+    nothing = json.dumps({"cause": "", "action": "give_up", **rest})
+    chat, _ = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Не вийшло.")], guided=[json.dumps(plan), program, nothing, nothing],
+    )  # fmt: skip
+    assert len([m for m in chat.messages if m.kind == "diagnosis"]) == 2
+    assert kinds(chat, "handoff") == ["no_fix"]
+
+
+def test_a_fix_with_lines_the_file_does_not_have_is_asked_again(home: Path, tmp_path: Path):
+    """An edit_file whose `old` lines are not in the file (4 of 81 saved answers: Qwen3 1.7B, Qwen3.5 9B) ended the check as "cannot be applied", and the model's own loop took over. The first one gets
+    another round, told which file's lines were not found."""
+    program = "import sys\nsys.exit('boom')\n"
+    plan, rest = _diagnosis(program)
+    wrong = json.dumps({**rest, "cause": "It exits with boom.", "action": "edit_file", "old": "sys.exit('bang')", "new": "print('ok')"})
+    right = json.dumps({**rest, "cause": "It exits with boom.", "action": "edit_file", "old": "sys.exit('boom')", "new": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")], guided=[json.dumps(plan), program, wrong, right],
+    )  # fmt: skip
+    assert [m.detail.get("outcome", "") for m in chat.messages if m.kind == "diagnosis"] == ["no_fix", ""]
+    assert kinds(chat, "handoff") == [] and "print('ok')" in (home / "tool" / "main.py").read_text()
+    asked = [r["messages"][-1]["content"] for r in model.requests if "Already tried in this check" in r["messages"][-1]["content"]]
+    assert asked and "edit_file main.py" in asked[0] and "sys.exit('bang')" not in asked[0].split("Already tried")[0]
+
+
 def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path, tmp_path: Path):
     """Seen with Qwen3.5 9B (DeskFlow): after the app handed the failing server to it, it only installed and
     removed packages, changed no file, and answered "the server can start now": nothing started it, because the
@@ -501,6 +677,87 @@ def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path,
     checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
     assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's command
     assert kinds(chat, "stuck") == []
+
+
+def test_a_check_that_passes_at_once_leaves_the_report_to_the_model(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): asked why two containers do not start, it named `docker compose ps` as the
+    command that shows the problem. That lists nothing and exits 0: the check "passed", and the task ended in 18
+    seconds with nothing done. A check that passes before anything was changed does not show what the user reports:
+    the model is told so and takes the report with its tools."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "status.py").write_text("print('NAME  STATUS')\n")
+    (tool / "main.py").write_text("import sys\nsys.exit('boom')\n")
+    command = f"{shlex.quote(sys.executable)} status.py"
+    fix = call("edit_file", {"path": "~/tool/main.py", "old_text": "sys.exit('boom')", "new_text": "print('ok')"})
+    chat, model = run_task(
+        home, tmp_path, "У ~/tool програма main.py падає. Виправ.",
+        steps=[sse(fix), words("Виправив main.py.")],
+        guided=[json.dumps({"command": command}),
+                json.dumps({"start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"})],
+        trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    (note,) = [m for m in chat.messages if m.kind == "not_shown"]
+    assert note.detail == {"command": command}
+    assert command in model.stepped[0]["messages"][-1]["content"]  # told which command, before its first step
+    assert "print('ok')" in (tool / "main.py").read_text()
+    assert chat.messages[-1].content == "Виправив main.py."
+
+
+def test_a_repair_the_user_did_not_allow_to_check_ends_in_words(home: Path, tmp_path: Path):
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("print('ok')\n")
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool програма main.py падає. Виправ.", steps=[words("Без запуску не перевірю.")],
+        guided=[json.dumps({"command": f"{shlex.quote(sys.executable)} main.py"})], decide="reject",
+        trusted=(("tool", "read"),),
+    )  # fmt: skip
+    assert [c.status for m in chat.messages for c in m.tool_calls if c.name == "trial_run"] == ["rejected"]
+    assert kinds(chat, "not_shown") == [] and chat.messages[-1].content == "Без запуску не перевірю."
+
+
+def test_a_repair_that_passed_and_ended_saying_nothing_is_asked_for_words(home: Path, tmp_path: Path):
+    """The same two runs ended on an empty message with no mark on it: the words after the app's own repair were
+    taken as they came, without the second request and the mark the model's own loop has."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("import sys\nsys.exit('boom')\n")
+    edit = json.dumps({"cause": "x", "action": "edit_file", "path": "main.py", "old": "sys.exit('boom')",
+                       "new": "print('ok')", "content": "", "command": ""})  # fmt: skip
+    command = json.dumps({"command": f"{shlex.quote(sys.executable)} main.py"})
+
+    def ended(*last: bytes):
+        (tool / "main.py").write_text("import sys\nsys.exit('boom')\n")
+        return run_task(
+            home, tmp_path, "У ~/tool програма main.py падає. Виправ.", steps=list(last), guided=[command, edit],
+            trusted=(("tool", "auto"),),
+        )[0].messages[-1]  # fmt: skip
+
+    assert ended(words(""), words("Виправлено: main.py працює.")).content == "Виправлено: main.py працює."
+    assert ended(words(""), words("")).kind == "no_answer"
+
+
+def test_a_repair_that_only_changed_a_template_is_checked_again(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the page answered 500 and the model's one edit was in `base.html`; it could
+    not run the server itself, was stopped as stuck, and the app never ran its own check on the page:
+    only files of a language count as code, and a template is none. In a repair whose check is known, any file the
+    model changed in the project is a reason to run that check again."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("import sys\nsys.exit('broken' in open('page.html').read() and 'the page is broken')\n")
+    (tool / "page.html").write_text("<p>broken</p>\n")
+    command = f"{shlex.quote(sys.executable)} main.py"
+    fix = call("edit_file", {"path": "~/tool/page.html", "old_text": "broken", "new_text": "fine"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool програма падає. Виправ.",
+        steps=[sse(fix), words("Готово: сторінку виправлено.")],
+        guided=[json.dumps({"command": command}), _GIVE_UP],
+        trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
+    assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's edit
+    assert kinds(chat, "stuck") == [] and kinds(chat, "handoff") == ["no_fix"]
 
 
 def test_a_pip_install_that_the_requirements_file_lacks_is_told_to_the_model(home: Path, tmp_path: Path):
@@ -2278,6 +2535,19 @@ def test_takes_a_server_it_started_for_still_running(home: Path, tmp_path: Path,
     # Qwen3.5 9B (DeskFlow) started the server in one command and asked it in the next, nine times: a request to it
     # has to be made by the command that starts it.
     assert "same command" in result.output
+    # Qwen3.5 9B (DeskFlow), seventeen steps after the app handed a failing page to it: it never wrote that command.
+    # The note shows one for this server, with its address, so the request is a copy away.
+    assert "& sleep" in result.output and "curl" in result.output and "http://127.0.0.1:8000/" in result.output and "kill $!" in result.output
+
+
+def test_a_stopped_command_with_its_own_pipes_gets_no_example(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    real = chat_execution.run_command
+    monkeypatch.setattr(chat_execution, "run_command", lambda command, **kwargs: real(command, **{**kwargs, "timeout": 2}))
+    serve = "print('Uvicorn running on http://127.0.0.1:8000', flush=True); import time; time.sleep(30)"
+    started = call("run_command", {"command": f"{shlex.quote(sys.executable)} -c {shlex.quote(serve)} | cat", "cwd": "~/project"})
+    chat, _ = run_task(home, tmp_path, "запусти сервер і скажи, чи відповідає", [sse(started), words("Зупинився.")])
+    result = next(c for m in chat.messages for c in m.tool_calls if c.name == "run_command")
+    assert "same command" in result.output and "kill $!" not in result.output
 
 
 def test_undoes_its_own_fix_back_to_what_failed(home: Path, tmp_path: Path):

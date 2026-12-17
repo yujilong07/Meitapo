@@ -15,7 +15,7 @@ from typing import Any, TYPE_CHECKING
 
 from meitapo.agent import guard, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
 from meitapo.agent.changes import Change, ChangeError, ChangeView, view as _view
-from meitapo.agent.tools import Command, Toolbox, applied_message, run_command
+from meitapo.agent.tools import QUOTED, Command, Toolbox, applied_message, run_command
 from meitapo.app.chat.models import (
     AccessView,
     Chat,
@@ -155,6 +155,19 @@ def _change_card(self: ChatService, chat: Chat, change: Change) -> ChangeView:
 def _sandbox_state(found: sandbox.Probe) -> dict[str, Any]:
     """What a card says about the sandbox its command runs in (CommandView's fields)."""
     return {"sandbox": "on" if found.program else "off", "sandbox_code": "" if found.note is None else found.note.code}
+
+
+# A server a command started, asked in the same command: what a 9B model did not write in seventeen steps.
+_REQUEST_EXAMPLE = (
+    ". For example: `{command} & sleep 5; curl -s -i http://127.0.0.1:{port}/; kill $!` starts it, waits, asks "
+    "for a page and stops it, and the output holds the server's log and the page's answer"
+)
+
+
+def _plain(command: str) -> bool:
+    """One command, with no pipe, no list and no background marker of its own (outside quotes): the example
+    can follow it."""
+    return not re.search(r"[&;|\n]", QUOTED.sub("", command))
 
 
 _READ_ONLY_FAILURE = re.compile(r"read-only file ?system|EROFS", re.IGNORECASE)
@@ -429,9 +442,11 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         summary = "timed out and was stopped" if code is None else f"exit code {code}"
         if code is None and serving.names_address(output):
             summary = "was stopped" if serving.announces_server(output) else summary
+            port = serving.announced_port(output)
             summary += (
                 ". The server it started is not running any more: run_command ends all it started, so a request to it "
                 "has to be made by the same command (start it in the background, wait, then request it)"
+                + _REQUEST_EXAMPLE.format(command=command.command, port=port) * bool(port and _plain(command.command))
             )
         environment = (
             f"Meitapo ran this in the project's {chain.bin.removesuffix('/bin')} environment.\n"

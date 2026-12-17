@@ -3004,3 +3004,82 @@ each states a fact and the next step; none says "try again".
 Not taken: a list of known frameworks' traps (it never covers the next one); a refusal of `git add -A` as such (it is the
 usual way to commit, and with a `.gitignore` it is right); asking the user about each file (the model can fix it by itself
 with one more file); reading the real `.env` for its values (decision 119).
+
+## 131. A diagnosis that gave nothing is asked again; a stopped server's note shows the request (2026-12-17)
+
+Two things in a real run of the DeskFlow templates (Qwen3.5 9B, a page that answered 500) cost the whole task.
+
+- **The check ended on an answer that was none.** The diagnosis answered `{"cause": "", "action": "give_up"}`: no reason,
+  for a failure in the project's own template. Of 81 diagnoses saved from real runs, 6 were such answers (Qwen3 1.7B three,
+  Qwen3.5 9B two, Gemma 4 12B one) and 4 were an `edit_file` that could not be applied (Qwen3 1.7B three, Qwen3.5 9B one).
+  Each ended the check at once and handed the work to the model's own loop, which here invented Flask calls for seventeen
+  steps. A `give_up` with no cause says nothing about whether the
+  failure can be fixed from here, so it is asked again once, as a refused fix is, with the fact among the attempts. The
+  same for an edit that cannot be applied. A `give_up` with its cause is the model's judgement and ends the check as before.
+  The cost of a wrong guess is one more diagnosis call.
+- **The note about a stopped server did not show how.** It said a request to the server must be made by the same command;
+  the model never wrote one. The note now shows the command with the request after it (`... & sleep 5; curl -s -i
+  http://127.0.0.1:PORT/; kill $!`), with the port the server printed. Only for one plain command: a command with a pipe or
+  a list of its own gets no example.
+
+Not taken: a tool that runs the app's check for the model. It would end the model's guessing at how to see its change, but it
+reverses decision 106 ("there is no tool for the check") and puts one more tool in every request. It is a question for the
+owner, not a part of this change.
+
+## 132. The diagnosis's steps are finished by the app: edits around secrets, installs recorded, installs not counted (2026-12-17)
+
+A fresh copy of the DeskFlow project (Qwen3.5 9B, a page that answered 500) showed what the app's own diagnosis loop
+left undone. The true cause, `postgresql://` for an async engine, was named in the fourth round, the last, and could not
+be applied.
+
+- **An edit that names a masked secret is made for the model.** It was shown `postgresql://deskflow:[hidden: password]@...`
+  and wrote the stand-in into `old` and `new`; the file holds the secret, so the text was not found. The model's own edit
+  tool refuses this and says what to write instead (decision 120); the app's diagnosis has no second turn to be told in.
+  `apply_edit` now replaces the text before the first stand-in when what follows it is the same in both: the secret stays in
+  the file, never reaches the model, and the stand-in is never written. A stand-in on one side only, or a changed tail,
+  is not applied.
+- **A package the diagnosis installs is written into the manifest**, as the app's own installs already were (decision 128).
+  The three installs of that run (email-validator, jinja2, psycopg2-binary) were in no file, so a build would have started an
+  app without them. An extra counts as a package of its own: `pydantic>=2.9` does not list `pydantic[email]`.
+- **A package the manifest sets aside is not installed by the diagnosis.** The file said `# psycopg2-binary must NOT be
+  installed`; recording installs wrote the package in under that line. A package no line lists but a comment names
+  (`toolchains.set_aside`) is not installed; the next answer is told the line. The model's own commands are not held: the
+  user approves those.
+- **An install gives its round back**, up to `MAX_INSTALL_ROUNDS` (6). Three of the four rounds went on installing what the
+  project lacked, one package at a time. An install is cheap, changes nothing but the environment, and a project lacks few
+  packages; the same failure twice still ends the check (`same_failure`), and a seventh install counts as a round.
+
+Not taken: raising `FIX_ROUNDS` (a constant tuned on a laptop, and it would lengthen every unsolvable failure, not only
+installs); asking the model to name all missing packages at once (one action per answer keeps its output checkable).
+
+## 133. A repair is checked again after any file it changed (2026-12-17)
+
+A page answered 500, and after the app's check handed it over the model made one edit, in a Jinja template (`base.html`). It
+then failed to start the server itself (`run_command` cannot leave one running), was stopped as stuck, and the app never ran
+its own check on the page: `_verify` runs for files of a programming language and for manifests, and a template is neither.
+The edit fixed one of several faults in that file, so the check would have failed and named the next one; instead nobody
+learned what the edit had done. The same holds for a compose file, a SQL file, a stylesheet.
+
+In a repair (a failing check is known) any file changed under the check's folder is now a reason to run that check
+again; `ran` (a command that changed the environment) already was. A task that is not a repair keeps the language rule:
+it has no check to run on a template, and guessing one from an HTML file would turn a page's text into a build.
+
+Not taken: adding `.html`, `.yml`, `.sql` to `CODE_SUFFIXES` (it also feeds the review, which reads code, and the
+outline of names the model is shown).
+
+## 134. A check that passes before anything was changed does not end a repair (2026-12-17)
+
+Asked why two containers do not start, Qwen3.5 9B named `docker compose ps` as the command that shows the problem. It lists
+nothing and exits 0. The app read that as "the check passes", asked for the last words, got none, and the task was over in
+18 seconds with nothing looked at. An earlier run ended the same way when the trial passed a server that had died.
+
+- **The report goes to the model.** When the command a repair starts with passes and nothing was changed, a note names the
+  command and says that it does not show the problem (`NOT_SHOWN`, kind `not_shown`), and the model's own loop takes the
+  request. A fix of a preview already worked so (decision 106). A check the user did not allow still ends in words.
+- **The last words after the app's own repair are never blank**: asked once more, then marked, as at the end of the
+  model's loop. Both ends now use one function (`_in_words`).
+
+The cost: a repair of something that is not broken takes a few steps of the model instead of ending at once.
+
+Not taken: a list of commands that prove nothing (`ps`, `status`, `--version`): it never covers the next one, and whether
+the command failed is a fact the app has.

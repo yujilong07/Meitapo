@@ -45,6 +45,30 @@ log = logging.getLogger(__name__)
 
 # -- the agent loop -----------------------------------------------------------
 
+async def _in_words(
+    self: ChatService, chat: Chat, answer: Message, thinking: bool, pushed: dict[str, int]
+) -> Message:  # fmt: skip
+    """The last words of a task, never a blank. No words to show (only a tool call written as text, cut by `_clean`;
+        a call in the model's own format that the server dropped, as gpt-oss calls `answer` again; reasoning
+        alone): asked once more, in words, then marked, so the interface says so."""
+
+    def blank() -> bool:
+        return answer.status == "done" and not answer.content.strip() and not answer.tool_calls
+
+    if blank() and pushed.get("words_only", 0) < PUSH_LIMITS["words_only"]:
+        pushed["words_only"] = 1
+        self._add_note(chat, answer, Message(
+            role="note", kind="push", detail={"reason": "words_only"}, content=PUSH.format(reason=PUSHES["words_only"]),
+        ))  # fmt: skip
+        answer = self._next_answer(chat)
+        await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
+    if blank():
+        answer.kind = "no_answer"
+        self._save(chat)
+        self._publish_message(chat, answer)
+    return answer
+
+
 async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, *, resumed: bool = False) -> None:
     """One task, app-led. Each step the model must make one tool call (grammar-enforced):
         a tool, or a control action (answer, ask_user, build_project; see agent/tools.py).
@@ -140,6 +164,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                 if repair is None and check:
                     repro = (folder, check.check)  # what the model changes next is checked the preview's way
                     self._app_changes(chat, [], touched)  # the check passed with these: only reviewed
+                if repair is None and (check or chat.messages[-1] is not answer):
                     answer = self._next_answer(chat)  # the report is not dealt with: the model takes it
                 if repair is not None:
                     command, result = repair
@@ -147,6 +172,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     if not result.problem:  # it passes now (or the user said no): the words
                         answer = self._next_answer(chat)
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
+                        answer = await self._in_words(chat, answer, thinking, pushed)
                         if answer.status != "done":
                             return
                         # Then the end of the model's own work: the user's checks, the review.
@@ -335,23 +361,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                         ))  # fmt: skip
                         answer = self._next_answer(chat)
                         await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
-                said_nothing = answer.status == "done" and not answer.content.strip() and not answer.tool_calls
-                if said_nothing and pushed.get("words_only", 0) < PUSH_LIMITS["words_only"]:
-                    # No words to show: only a tool call written as text (cut by
-                    # `_clean`), or a call in the model's own format that the server
-                    # dropped (gpt-oss calls `answer` again). Once more, in words
-                    # (a blank is worse than one more short answer).
-                    pushed["words_only"] = 1
-                    self._add_note(chat, answer, Message(
-                        role="note", kind="push", detail={"reason": "words_only"},
-                        content=PUSH.format(reason=PUSHES["words_only"]),
-                    ))  # fmt: skip
-                    answer = self._next_answer(chat)
-                    await self._stream(chat, answer, thinking, watch_repeats=False, choice="none")
-                if answer.status == "done" and not answer.content.strip() and not answer.tool_calls:
-                    answer.kind = "no_answer"  # said nothing: the UI says so, never a blank
-                    self._save(chat)
-                    self._publish_message(chat, answer)
+                answer = await self._in_words(chat, answer, thinking, pushed)
                 if answer is not read:  # new last words after the check: read those
                     reply = await self._reply_of(chat, answer, request)
                 waits = reply is not None and reply.waits
