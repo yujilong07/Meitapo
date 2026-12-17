@@ -21,7 +21,8 @@ questions are answered in words, as the model would answer them on its own.
   (nor getting the same another way) will not change it, and the next step (do what
   does not need it, then answer from what is known and say what could not be done). Without the next step a small model rambled instead of answering.
 - **No progress is detected by the app**: a repeated call (it only counts while no file
-  changed) or `MAX_FAILURES` failures in a row. Then the model may
+  changed and no other command ran), a call that gives what it gave before, or `MAX_FAILURES` failures in a row.
+  Repeats are told once with the tools open (`repeated`; decision 137). Then the model may
   only answer or ask (`STUCK`, `STUCK_REASONS`). The note repeats the last failure, so
   the model reports what happened instead of inventing a result.
 - **A repeated call is not run again**: the model gets the earlier result back

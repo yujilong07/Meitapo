@@ -3142,3 +3142,23 @@ Not covered: a container that falls after more than 8 s, and one started by a sc
 
 Not taken: telling the model to run `ps -a` and `logs` (an instruction it may follow, where a fact is at hand); waiting for health
 checks (half a minute and more each, and many images have none).
+
+## 137. After a command any look is new; a repeat is told once before the tools close (2026-12-17)
+
+In the same DeskFlow run the model asked `docker compose ps` three times. The second and third were refused ("nothing it reads
+has changed since, so it would give the same"), the tools were closed, and its first thought after that was the right next
+step: "two services are missing, I should read the logs". It could not take it any more, and the task ended with no words.
+
+- **A command may change what any other call looks at.** `git status`, `git add`, `git status`: the second look was refused and
+  the model was given the result from before the `git add`. The rule knew only files changed through the app's own tools. After
+  a command only that very command counts as a repeat, as after an MCP call already.
+- **The same result is a repeat, whatever ran between.** Otherwise two commands in turn would never end. A call made again
+  that gives what it gave before, times aside ("5 seconds ago", "in 0.12 s"), counts towards `MAX_REPEATS`; a change of the
+  code starts the count anew.
+- **Told once, with the tools open.** At `MAX_REPEATS` the model is told that the steps gave nothing new and to make another one
+  (`repeated`). The next repeat closes the tools, as before. The cost is one more step for a model that only goes round.
+- **The refusal claims only what is known**: no step since changed what the call looks at. What changes by itself (a
+  container, a server) the app does not know.
+
+Not taken: running an immediate repeat again (the user would be asked to allow the same command, and a test suite would run
+twice, for a result that is nearly always the same); a list of commands that look at living things.

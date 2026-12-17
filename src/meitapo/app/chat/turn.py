@@ -34,7 +34,7 @@ from meitapo.app.chat.notes import (
     REPEATED_WRITE,
     WRITES,
 )
-from meitapo.app.chat.support import _build_failure, _build_request, _clip, _normalized, _parses
+from meitapo.app.chat.support import _build_failure, _build_request, _clip, _news, _normalized, _parses
 
 if TYPE_CHECKING:
     from meitapo.app.chat.service import ChatService
@@ -99,6 +99,7 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
     if not resumed:
         self._carry_plan(chat)  # carried when it first started
     done: dict[str, str] = {}  # calls made since the files last changed, and what they gave
+    gave: dict[str, str] = {}  # every call made since the code last changed, and what it gave (`_news`)
     written: dict[str, str] = {}  # the keys in `done` of changes that were applied: their file
     failures = 0
     repeats = 0
@@ -409,8 +410,6 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     )
                     self._finish(chat, answer, call, "error", said)
                     repeats += 1
-                    if repeats >= MAX_REPEATS:
-                        stuck = stuck or "repeat"
                     continue
                 if call.name == taskplan.TOOL:
                     # The checklist: kept by the app, not a step of the work itself.
@@ -442,6 +441,9 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                 await self._run_one(chat, answer, call)
                 self._mark_seen(chat, call)
                 done[key] = _clip(call.output, EARLIER_CHARS)
+                news = _news(call.output)
+                repeats += gave.get(key) == news  # allowed again after a command, and nothing came of it
+                gave[key] = news
                 # An MCP tool acts outside the files (an issue, a page, a database), so
                 # it counts as work, and after it the same call may give something new.
                 # A change of comments only is no work: the code runs as before.
@@ -463,14 +465,17 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     plan_armed = True  # work since the last plan_open push (a failed run is none)
                 if last_failed:
                     last_error = done[key]
-                if call.mcp is not None and call.mcp.status == "done":
-                    done = {key: done[key]}  # only this very call again is a repeat
+                ended = call.command is not None and call.command.status in ("done", "timeout")
+                if ended or (call.mcp is not None and call.mcp.status == "done"):
+                    # What it did is not known (`git add`, `mkdir`, a container started): only this very call again
+                    # is a repeat. Another one that gives what it gave before counts as one (`gave`).
+                    done = {key: done[key]}
                 if call.change is not None and call.change.status == "applied":
                     written = {key: call.change.path}
                     # The code changed: running the same check or reading the same file
                     # again is progress now, not a repeat.
                     if coded:
-                        done = {key: done[key]}
+                        done, gave = {key: done[key]}, {}
                     else:  # comments only: what reads give changed, what commands do did not
                         done = {k: v for k, v in done.items() if k.startswith(_RUNS) or k == key}
                     if Path(call.change.path).name in instructions.FILES and chat.project:
@@ -478,6 +483,15 @@ async def _turn(self: ChatService, chat: Chat, answer: Message, thinking: bool, 
                     self._record_change(chat, call, changed, touched)
             if failures >= MAX_FAILURES:
                 stuck = stuck or "failures"
+            if repeats >= MAX_REPEATS and not stuck:
+                if pushed.get("repeated", 0) < PUSH_LIMITS["repeated"]:
+                    pushed["repeated"], repeats = pushed.get("repeated", 0) + 1, MAX_REPEATS - 1  # the next one ends it
+                    self._add_note(chat, answer, Message(
+                        role="note", kind="push", detail={"reason": "repeated"},
+                        content=PUSH.format(reason=PUSHES["repeated"]),
+                    ))  # fmt: skip
+                else:
+                    stuck = "repeat"
             if stuck or step == MAX_STEPS - 2:
                 stuck = stuck or "step_limit"
                 self._stuck(chat, stuck, failure=last_error if last_failed else "")

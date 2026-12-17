@@ -105,7 +105,7 @@ MAX_STEP_CALLS = 8
 MAX_FAILURES = 3  # failed tool calls in a row before the model must answer or ask
 
 
-MAX_REPEATS = 2  # repeated calls per task before the model must answer or ask (the first
+MAX_REPEATS = 2  # repeated calls before the model is told to take another step; one more ends the tools (the first
 
 
 # gets the earlier result back: a model often looks at results again to pick another one)
@@ -165,8 +165,8 @@ TRIAL_SKIPPED = (
 # why nothing ran and that another call runs: Gemma 4 read the bare refusal of a write as
 # "the system blocks writes" and spent the task working around it (adding comments).
 REPEATED = (
-    "Not run again: this exact call was already made above and nothing it reads has changed since, "
-    "so it would give the same. A different call runs as usual. What it gave:\n{earlier}"
+    "Not run again: this exact call was already made above, and no step since then changed what it looks at. "
+    "A different call runs as usual. What it gave:\n{earlier}"
 )
 
 
@@ -256,6 +256,10 @@ PUSHES = {
     "with a tool call. Reply in words when the whole request is done",
     "copied": "that repeated an earlier answer word for word. Answer the user's last message itself, in new "
     "words",
+    # Facts: the repeats gave nothing new. Told with the tools open: Qwen3.5 9B saw its next step (the logs of the
+    # containers) only when the tools were closed.
+    "repeated": "the same steps were made again and gave nothing new. Their results are above: say to yourself what "
+    "they show, then make a different step that follows from it. Reply in words if nothing is left to do",
     # Facts first: the words said the work goes on, and no tool ran, so none was done.
     "goes_on": "your reply says you are going on with the work, but it called no tool, so nothing more was "
     "done. Make the next step now with a tool call (write_file, edit_file, run_command, ...). Reply in words "
@@ -278,7 +282,7 @@ PUSHES = {
 # goes_on: again after each step that did something (a long build stops more than once).
 PUSH_LIMITS = {
     "look_first": 1, "not_done": 1, "after_failure": 2, "ask_where": 1, "words_only": 1, "copied": 1, "goes_on": 1,
-    "looped": 1, "narrated": 1, "empty_step": 1,
+    "looped": 1, "narrated": 1, "empty_step": 1, "repeated": 1,
 }  # fmt: skip
 
 
