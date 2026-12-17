@@ -161,3 +161,12 @@ tests/          unit tests, fixture hardware profiles, fake llama-server;
    something. Training is for knowledge and working habits; it must not remove the base model's
    refusals of harmful requests, and the eval checks that. The user is responsible for the
    rights to the material they add.
+
+11. Help inside the app, and research when stuck (planned, 2026-12-17). The app explains itself: every
+   setting says what it is, what to put there, an example and what happens when it is left empty (an
+   MCP server's "command" and "environment" were not clear); an empty screen names the next step;
+   while working, one short hint at most, shown once. And when a model is stuck on a concrete error
+   (the same one twice, an unknown name), the app itself searches: it builds the query from the error
+   (no code, no paths, secrets masked), shows it for approval, and reads sources that need no card
+   (Stack Exchange's API, official documentation, DuckDuckGo) before it hands the model an excerpt.
+

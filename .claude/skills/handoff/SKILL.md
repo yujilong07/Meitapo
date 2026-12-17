@@ -37,6 +37,10 @@ whole diff first.
   returned ...), and what could not be checked, and why.
 - **Not done / needs a decision**: anything left, and questions with a recommendation.
 
+- **Ideas and questions**: one to three thoughts on what could make the app better, seen while
+  working (with why), and the questions where a choice is the owner's, each with a recommendation. Before
+  changing something, think whether there is a simpler or cheaper way, and say so. Ask rather than guess.
+
 Short sentences, no recap of the whole session.
 
 ## A fresh reviewer
