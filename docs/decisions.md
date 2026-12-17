@@ -3162,3 +3162,29 @@ step: "two services are missing, I should read the logs". It could not take it a
 
 Not taken: running an immediate repeat again (the user would be asked to allow the same command, and a test suite would run
 twice, for a result that is nearly always the same); a list of commands that look at living things.
+
+## 138. An edit may hold a hidden value's stand-in; the app puts the secret back (2026-12-17)
+
+The model is shown `postgresql://app:[hidden: password]@db` where the file has a password (decision 120), and copies that
+line into an edit. The edit was refused, with the advice to name only the text next to the stand-in. In 32 saved chats with
+Qwen3.5 9B 14 writes were refused so; in 9 of them the edit left the stand-in exactly where it was. They were right, and
+only our own protection stood in the way. In one DeskFlow run two such refusals in a row, and the failure after them, ended the
+task as stuck.
+
+- **The edit is applied with the file's own secrets in their places** (`redact.put_back`). The app hides the file's text the way
+  the model saw it, finds `old_text` there, and takes from the file what was hidden at each stand-in. `old_text` and
+  `new_text` must hold the same stand-ins in the same order, and `old_text` must be there exactly once.
+- **Two secrets are never mixed up.** All passwords have the same stand-in, so its order alone does not say which is which:
+  with two lines that changed places the passwords would have changed places too, silently. An edit may hold several
+  secrets when it changes the lines of one of them only, and no two lines with different secrets read the same. The same secret
+  in several places (one database, two services) is no obstacle.
+- **Everything else is refused, with what to write**: a stand-in left out or put in (the secret would be lost, or its name
+  written in its place), a line that is there twice, a line the file does not have.
+- The app's own diagnosis uses the same function; changing only the text before the stand-in (decision 132) stays for
+  lines copied inexactly.
+
+What decision 120 protects holds: the model never sees the value, the stand-in is never written into a file, and the user
+sees the real change and approves it. A whole file written with stand-ins is still refused: what moved where is not known.
+
+Not taken: not hiding placeholder-like passwords (`deskflow:deskflow`); the owner left that as it is until it is a problem for
+a user, and with this it is none for an edit.

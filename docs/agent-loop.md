@@ -125,8 +125,8 @@ questions are answered in words, as the model would answer them on its own.
 - **An answer with nothing to apply** (a `give_up` with no cause, an `edit_file` whose `old` lines the file does not
   have) is asked again once, with that fact among what was tried (`_unusable`); the second ends the check. A `give_up`
   with its cause is the model's judgement and ends it at once (decision 131).
-- **The diagnosis's own steps are finished by the app** (decision 132): an edit that names a masked secret is made on
-  the text before the `[hidden: ...]` stand-in (`guided.apply_edit`); a package its `run_command` installed is written
+- **The diagnosis's own steps are finished by the app** (decision 132): an edit that names a masked secret is made with
+  the secret in its place (`guided.apply_edit`, decision 138); a package its `run_command` installed is written
   into the manifest (`toolchains.unrecorded`, extras count); and an install gives its round back
   (`MAX_INSTALL_ROUNDS`), since it is no attempt at the fault.
 - **The check that failed is never changed to pass.** The lines a failure points at
@@ -184,7 +184,7 @@ The same way in every language, never per framework:
   the settings the failing code reads (`facts.settings`: env reads in the files the failure names, with the values of
   the project's sample `.env.example`, never the real `.env`); that pip does not record what it installs
   (`toolchains.unrecorded`: the result of a command says the requirements file lacks the package); and, for a
-  line that holds a masked secret, the edit that works (the text before the `[hidden: ...]`). A guided fix that
+  line that holds a masked secret, the edit may hold its `[hidden: ...]` stand-in: the app puts the secret back (decision 138). A guided fix that
   would throw most of a file away (`SHRINK_FROM` lines or more, under half kept) is refused once. A repair whose
   commands only changed the environment is checked again, though no code file changed.
   `git add` that would commit a secret's file or caches no `.gitignore` names is not run (`agent/staging.py`); the model is told which.
@@ -299,8 +299,8 @@ words. Not the chat: nothing of the work's reasoning reaches the judgement.
   code. Where bubblewrap cannot run, they run as before and the card says why.
 - **What the model is given is hidden and noted** (`tomodel.py`, `redact.py`, decision 120): every request to the model goes
   through `tomodel.current().outgoing`, which hides the obvious secrets in the messages (`[hidden: token]`) and notes the
-  request. A new request to the model must use it (a test checks). `write_file` and `edit_file` refuse a `[hidden: ...]`, so
-  a stand-in never replaces a secret in a file. What the model asks of a secret file is noted too (decision 119).
+  request. A new request to the model must use it (a test checks). `write_file` refuses a `[hidden: ...]`, and `edit_file` puts the
+  file's own secret in its place (`redact.put_back`; decision 138), so a stand-in never replaces a secret in a file. What the model asks of a secret file is noted too (decision 119).
 - **Hooks** (`agent/hooks.py`, decision 60) are the user's commands at points of the
   work, each for one folder: `after_write` (a file pattern; `{file}` is the file, quoted),
   `before_command` (a command pattern, matched as a deny rule matches; only the model's

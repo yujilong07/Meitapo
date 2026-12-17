@@ -284,29 +284,80 @@ def test_the_stand_in_is_never_written_into_a_file_so_a_secret_is_not_replaced_b
     assert (home / "project" / "settings.py").read_text() == original
 
 
-def test_a_stand_in_inside_the_line_to_change_is_walked_around_with_the_text_before_it(home: Path, tmp_path: Path):
-    """Seen with Qwen3.5 9B (DeskFlow): it knew the URL in `.env.example` had to name another driver, but the
-    line holds a password, which it sees as `[hidden: password]`; its edit was refused, and the refusal said to
-    choose lines without the stand-in, so it never made the change. The refusal now gives the edit that works:
-    the text before the stand-in, which leaves the secret in the file as it is."""
-    box = Toolbox(
-        Policy(home=home, trusted=(Workspace(path=str(home / "project"), access="auto"),), base=home / "project"),
-        ChangeLog(tmp_path / "changes"), "chat1",
+def _box(home: Path, tmp_path: Path) -> Toolbox:
+    policy = Policy(home=home, trusted=(Workspace(path=str(home / "project"), access="auto"),), base=home / "project")
+    return Toolbox(policy, ChangeLog(tmp_path / "changes"), "chat1")
+
+
+def _edit(box: Toolbox, name: str, old: str, new: str):
+    return box.run("edit_file", json.dumps({"path": f"~/project/{name}", "old_text": old, "new_text": new}))
+
+
+def test_an_edit_written_with_the_stand_in_keeps_the_secret_where_it_is(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow), 9 of 14 refused edits: it changed the line it was shown, stand-in and all, and left
+    the stand-in where it was. The edit says exactly what to do: the app knows what it hid there, and the model does not
+    learn it."""
+    box, compose = _box(home, tmp_path), home / "project" / "compose.yml"
+    compose.write_text(
+        "app:\n  - URL=postgresql://app:hunter2pw@db/one\n  - DB_PASSWORD=firstpw99\n"
+        "worker:\n  - URL=postgresql://app:otherpw77@db/two\n  command: ark\n"
     )
-    sample = home / "project" / ".env.example"
-    sample.write_text("DATABASE_URL=postgresql://app:hunter2pw@localhost/db\nDEBUG=1\n")
-    seen = "DATABASE_URL=postgresql://app:[hidden: password]@localhost/db"
-    wanted = seen.replace("postgresql://", "postgresql+asyncpg://")
-    refused = box.run("edit_file", json.dumps({"path": "~/project/.env.example", "old_text": seen, "new_text": wanted}))
-    assert refused.failed and "`DATABASE_URL=postgresql://app:`" in refused.output
-    assert "`DATABASE_URL=postgresql+asyncpg://app:`" in refused.output
-    assert sample.read_text().startswith("DATABASE_URL=postgresql://app:hunter2pw@")  # nothing written
-    done = box.run("edit_file", json.dumps({
-        "path": "~/project/.env.example", "old_text": "DATABASE_URL=postgresql://app:",
-        "new_text": "DATABASE_URL=postgresql+asyncpg://app:",
-    }))  # fmt: skip
+    seen = tomodel.current().shown(compose.read_text())[0]
+    assert "hunter2pw" not in seen and "otherpw77" not in seen
+
+    first = "  - URL=postgresql://app:[hidden: password]@db/one\n  - DB_PASSWORD=[hidden: password]\n"
+    assert first in seen
+    done = _edit(box, "compose.yml", first, first.replace("postgresql:", "postgresql+asyncpg:").replace("  - DB_", "  - KEPT=1\n  - DB_"))
+    assert not done.failed and "hunter2pw" not in done.output and "firstpw99" not in done.output
+    done = _edit(box, "compose.yml", "[hidden: password]@db/two\n  command: ark", "[hidden: password]@db/two\n  command: arq")
     assert not done.failed
-    assert sample.read_text() == "DATABASE_URL=postgresql+asyncpg://app:hunter2pw@localhost/db\nDEBUG=1\n"  # the secret is as it was
+    assert compose.read_text() == (
+        "app:\n  - URL=postgresql+asyncpg://app:hunter2pw@db/one\n  - KEPT=1\n  - DB_PASSWORD=firstpw99\n"
+        "worker:\n  - URL=postgresql://app:otherpw77@db/two\n  command: arq\n"
+    )
+
+
+A, B = "A_PASSWORD=[hidden: password]", "B_PASSWORD=[hidden: password]"
+URL = "URL=postgresql://app:[hidden: password]@db/x"
+
+
+@pytest.mark.parametrize(
+    ("text", "old", "new"),
+    [
+        ("A_PASSWORD=firstpw99\nB_PASSWORD=otherpw77\n", f"{A}\n{B}", f"{B}\n{A}"),  # the two lines change places
+        ("A_PASSWORD=firstpw99\nB_PASSWORD=otherpw77\n", f"{A}\n{B}", f"DB_{A}\nDB_{B}"),
+        (  # the two parts change places, and their lines with a secret read the same
+            "app:\nURL=postgresql://app:firstpw99@db/x\njob:\nURL=postgresql://app:otherpw77@db/x\n",
+            f"app:\n{URL}\njob:\n{URL}", f"job:\n{URL}\napp:\n{URL}",
+        ),
+    ],
+)  # fmt: skip
+def test_two_secrets_are_never_mixed_up(home: Path, tmp_path: Path, text: str, old: str, new: str):
+    """Their stand-ins are the same words: put back by their order alone, each would end up in the other's line."""
+    box, file = _box(home, tmp_path), home / "project" / "settings.ini"
+    file.write_text(text)
+    done = _edit(box, "settings.ini", old, new)
+    assert done.failed and "one secret" in done.output and "firstpw99" not in done.output
+    assert file.read_text() == text
+
+    same = text.replace("otherpw77", "firstpw99")  # one secret in both places: there is nothing to mix up
+    file.write_text(same)
+    assert not _edit(box, "settings.ini", old, new).failed
+    assert file.read_text() == new.replace("[hidden: password]", "firstpw99") + "\n"
+
+
+def test_an_edit_that_does_not_keep_the_stand_in_is_refused_with_what_to_write(home: Path, tmp_path: Path):
+    box, sample = _box(home, tmp_path), home / "project" / "settings.ini"
+    text = "URL=postgresql://app:hunter2pw@db/x\nURL=postgresql://app:otherpw77@db/x\n"
+    sample.write_text(text)
+    line = "URL=postgresql://app:[hidden: password]@db/x"
+    replaced = _edit(box, "settings.ini", line + "\n" + line, line + "\nURL=postgresql://app:secret@db/x")
+    assert replaced.failed and "new_text" in replaced.output  # the secret would be lost
+    twice = _edit(box, "settings.ini", line, line.replace("/x", "/y"))
+    assert twice.failed and "found 2 times" in twice.output  # which of the two is not known
+    other = _edit(box, "settings.ini", line.replace("app", "web"), line)
+    assert other.failed and "read" in other.output  # the file has no such line
+    assert sample.read_text() == text
 
 
 def test_a_refusal_to_show_a_secret_file_is_noted_with_its_name(home: Path, tmp_path: Path, noted):

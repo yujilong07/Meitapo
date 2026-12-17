@@ -1102,9 +1102,10 @@ def test_an_edit_that_names_a_masked_secret_changes_the_text_before_it():
     old = "DATABASE_URL=postgresql://deskflow:[hidden: password]@localhost:5432/deskflow"
     new = "DATABASE_URL=postgresql+asyncpg://deskflow:[hidden: password]@localhost:5432/deskflow"
     assert apply_edit(current, old, new) == current.replace("postgresql://", "postgresql+asyncpg://")
-    assert apply_edit(current, old, new.replace("5432", "5433")) is None  # it also changes what follows the secret
+    both = current.replace("postgresql:", "postgresql+asyncpg:").replace("5432", "5433")
+    assert apply_edit(current, old, new.replace("5432", "5433")) == both  # on both sides of the secret
     assert apply_edit(current, old, new.replace("[hidden: password]", "x")) is None  # no stand-in on the other side
-    assert apply_edit(current, "[hidden: password]@localhost", "[hidden: password]@db") is None  # nothing before it
+    assert "Zq81xk2LmP@db:" in (apply_edit(current, "[hidden: password]@localhost", "[hidden: password]@db") or "")
 
 
 def test_the_reply_language_is_named_at_the_end_of_each_message():

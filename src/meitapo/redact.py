@@ -75,6 +75,47 @@ def hide(text: str, known: Iterable[str] = ()) -> tuple[str, dict[str, int]]:
     return text, dict(found)
 
 
+def put_back(current: str, shown: str, old: str, new: str) -> tuple[str, str] | None:
+    """An edit the model wrote from `shown` (the file's text with its secrets hidden) as it is in the file itself:
+    every stand-in is the secret that was hidden at that place. None when the two do not hold the same stand-ins in
+    the same order, `old` is not in `shown` exactly once, or two secrets could change places (`_kept_apart`): which
+    secret is meant, or where it stays, is not known."""
+    kinds = STAND_IN.findall(old)
+    if not kinds or kinds != STAND_IN.findall(new) or shown.count(old) != 1:
+        return None
+    around = STAND_IN.split(shown)[::2]  # the text between the stand-ins (the odd places are their kinds)
+    match = re.fullmatch("(.+?)".join(map(re.escape, around)), current, re.S)
+    if match is None:
+        return None
+    first = len(STAND_IN.findall(shown[: shown.index(old)]))
+    secrets = match.groups()[first : first + len(kinds)]
+    if not _kept_apart(old, new, secrets):
+        return None
+
+    def filled(text: str) -> str:
+        left = iter(secrets)
+        return STAND_IN.sub(lambda _m: next(left), text)
+
+    return filled(old), filled(new)
+
+
+def _kept_apart(old: str, new: str, secrets: tuple[str, ...]) -> bool:
+    """Whether each secret stays in its own line, as far as the text can tell. Two stand-ins read the same, so their order
+    alone does not say it: lines that changed places would change their secrets. Sure when only the lines of one secret
+    are changed, and no two lines with different secrets read the same."""
+
+    def lines(text: str) -> list[tuple[int, str]]:
+        starts = [text.rfind("\n", 0, m.start()) + 1 for m in STAND_IN.finditer(text)]
+        return [(start, text[start:].partition("\n")[0]) for start in starts]
+
+    was, now = lines(old), lines(new)
+    changed = {secret for (_, a), (_, b), secret in zip(was, now, secrets, strict=True) if a != b}
+    alike: dict[str, dict[int, set[str]]] = {}  # the same text -> the lines that read so -> their secrets
+    for (start, line), secret in zip(was, secrets, strict=True):
+        alike.setdefault(line, {}).setdefault(start, set()).add(secret)
+    return len(changed) < 2 and all(len({frozenset(s) for s in places.values()}) == 1 for places in alike.values())
+
+
 def count_hidden(text: str) -> dict[str, int]:
     """The stand-ins `hide` left in `text`, by kind with `_` for a space ({"private_key": 1}): what a part of an
     already hidden text holds, once it is cut."""

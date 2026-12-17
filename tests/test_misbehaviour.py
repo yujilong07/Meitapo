@@ -144,9 +144,9 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     not to (Qwen3.5 9B, DeskFlow)
     installs packages with pip and calls the        the result says the requirements file lacks
     project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
-    cannot edit the line a masked secret is on      told the edit that works: the text before the
-    (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text; in the app's
-                                                   own diagnosis that edit is made for it
+    copies the stand-in of a masked secret into     the edit is made with the file's own secret in its
+    its edit (a URL with `[hidden: password]`)      place, which the model does not learn; one that
+                                                   loses the stand-in is refused, told what to write
     commits everything with `git add -A` while no   not run: told which files do not belong in a
     .gitignore names the .env and the caches        repository, and that .gitignore names them
     (Qwen3.5 9B, DeskFlow)
