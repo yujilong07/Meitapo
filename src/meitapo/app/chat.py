@@ -40,6 +40,7 @@ from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
+from meitapo import secretfiles
 
 from meitapo.agent.changes import Change, ChangeError, ChangeLog, ChangeView
 from meitapo.agent.loops import SENTENCE_END, looping, newest_sentences, repeating
@@ -4176,6 +4177,10 @@ def _failed(call: ToolCall) -> bool:
 
 
 def _read_text(path: Path) -> str | None:
+    """A project file's text for the guided steps, or None: not there, or a file of secret values (decision 119),
+    whose content no step puts in front of the model."""
+    if secretfiles.holds_values(path.name):
+        return None
     try:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:

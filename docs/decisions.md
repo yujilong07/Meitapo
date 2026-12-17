@@ -2764,3 +2764,33 @@ output of the one chosen every three seconds while it runs, once when it is over
 Next: stop and start by the user's press; the model explaining a log on request. A log can hold a secret under any name,
 so what is given to the model will be only on a press and with the obvious ones (tokens, passwords, addresses with a
 login) masked, and the risk that is left said, as in decision 116.
+
+## 119. The values of a project's secret files never reach the model; a command and a trial see their sample (2026-12-17)
+
+The model's file tools read a project's `.env`, its keys and logins: `Policy.locate` guarded only the places in the
+home folder (`~/.ssh`), and a sandboxed command saw the project whole. Found by reading, and by a run on a test folder.
+The owner's rule: whatever the model is given is protected; the model works in a sandbox with values that are no one's,
+and the real ones are asked about only when the work goes to production (not built yet).
+
+One rule, by the file's name, narrower than decision 116's (`secretfiles.holds_values`: source and documents named like
+a secret, `credentials.py`, `secrets.go`, are code, not values). Its gates:
+- the tools: `read_file`, `search_files` (a file named is refused, never "no matches"), `edit_file` and `write_file`
+  (a model that does not know a value writes it no better; an edit's error text shows the file, so the edit is
+  refused too, `.envrc` included). `list_dir` and `find_files` still show the name and size: the model may know the
+  file is there. The refusal says the fact and the next step: the sample beside it (`.env.example`) is read and written
+  instead, or the user is asked which values are needed. A link to such a file is the file (judged resolved);
+- a command in the sandbox (Linux, bubblewrap): each such file in the folders it may write is bound over by its
+  sample, or by an empty file, read only. `cat .env` shows the sample; a copy of it, or a link, does too; the real
+  file is not changed. A file a command makes is masked at the next command;
+- a trial run: the copy of the project holds the sample under the file's name (nothing when there is none), and no link
+  to a secret file: the same on every system;
+- the guided steps' file reader (`chat._read_text`) returns nothing for one.
+
+Not taken: asking the user to allow a read (the owner's rule is that the real values are asked about at production,
+not while the model works); reading the content for secrets (it misses what it does not know; decision 116); a copy
+of the whole project for every task (a later step, with a promotion the user reviews).
+
+Left open, and said: a secret in a file with a neutral name (`config.json`); a command on macOS and Windows has no
+sandbox, so it can still read the file; a preview of the user's own project runs with the sample too, which the user
+may not expect; what a program prints, a log, a preview's output, an MCP server's answer, a web page: masking of the
+obvious secrets before any of these goes to the model is the next step.

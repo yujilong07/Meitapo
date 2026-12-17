@@ -34,6 +34,8 @@ from pathlib import Path
 
 import httpx
 
+from meitapo import secretfiles
+
 from meitapo.agent import pages as html_pages
 from meitapo.agent import sandbox, serving
 
@@ -406,10 +408,36 @@ def _copy_project(root: Path, copy: Path) -> bool:
             except OSError:  # no symlinks (Windows without the right): copy instead
                 pass
         if entry.is_dir() and not entry.is_symlink():
-            shutil.copytree(entry, target, symlinks=True, ignore=shutil.ignore_patterns(*_SKIPPED))
-        else:
-            shutil.copy2(entry, target, follow_symlinks=False)
+            shutil.copytree(entry, target, symlinks=True, ignore=_not_copied, copy_function=_copy_file)
+        elif not _is_secret_link(entry):
+            _copy_file(entry, target, follow_symlinks=False)
     return True
+
+
+def _not_copied(folder: str, names: list[str]) -> set[str]:
+    """What copytree leaves out: git's and the tools' folders, and a link to a secret file."""
+    return set(shutil.ignore_patterns(*_SKIPPED)(folder, names)) | {
+        name for name in names if _is_secret_link(Path(folder) / name)
+    }
+
+
+def _is_secret_link(path: Path) -> bool:
+    """A link (any name) to a file of secret values: the copy would read the real one through it."""
+    try:
+        return path.is_symlink() and secretfiles.holds_values(path.resolve()) and not path.resolve().is_dir()
+    except (OSError, RuntimeError):
+        return True
+
+
+def _copy_file(source: str | os.PathLike[str], target: str | os.PathLike[str], *, follow_symlinks: bool = True) -> str | os.PathLike[str]:
+    """A file of the project into the trial's copy. A file of secret values is not copied: its sample is, under
+    its name (none: nothing), so the program runs with values that are no one's (decision 119)."""
+    if secretfiles.holds_values(Path(source).name):
+        sample = secretfiles.sample_for(Path(source))
+        if sample is not None:
+            shutil.copy2(sample, target)
+        return target
+    return shutil.copy2(source, target, follow_symlinks=follow_symlinks)
 
 
 def _trim(text: str) -> str:

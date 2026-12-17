@@ -4,6 +4,8 @@ The model names any path (absolute, ~/..., or relative to the home folder);
 this module turns it into a real path, following every symlink, and decides:
 
     secrets (~/.ssh, keyrings, browser profiles...)  never
+    a project's secret files (.env, keys; their       never read or written: the name is listed,
+    values), by name (decision 119)                   its sample (.env.example) is read instead
     Meitapo's own data (settings, chats)             never written
     outside the home folder                          read only, after asking
     reading in a trusted folder                      at once
@@ -26,6 +28,8 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
+
+from meitapo import secretfiles
 
 # "read": the model reads here without asking; changes still need approval.
 # "auto": changes here are applied without asking too (they can be undone).
@@ -110,14 +114,50 @@ class Policy:
         return real
 
     def reachable(self, path: Path) -> bool:
-        """`path` (resolved: a symlink counts as what it points to) is neither secret nor
-        Meitapo's own. Every file a search or a walk opens is checked, not only the folder
-        it starts from: ~/.local/share holds meitapo/ and keyrings/."""
+        """`path` (resolved: a symlink counts as what it points to) may be opened: it is neither secret,
+        nor a file of secret values, nor Meitapo's own. Every file a search or a walk opens is checked, not
+        only the folder it starts from: ~/.local/share holds meitapo/ and keyrings/."""
+        return self.listed(path) and not self._values(path)
+
+    def listed(self, path: Path) -> bool:
+        """`path` may be named to the model (a listing, a find): `reachable` without the secret files of a
+        project, whose names the model may know and whose content it never sees."""
         try:
             real = path.resolve()
         except (OSError, RuntimeError):
             return False
         return not self._secret(real) and not self._private(real)
+
+    def holds_values(self, real: Path) -> bool:
+        """`real` (resolved) is a file of secret values by its name: `.env`, a key, a login (decision 119). Also
+        one that does not exist yet: the model does not make one either."""
+        return not real.is_dir() and secretfiles.holds_values(real.name)
+
+    def values_refusal(self, real: Path, write: bool = False) -> str:
+        """What the model is told when it asks for such a file: the fact and the next step."""
+        shown = self.show(real)
+        if write:
+            usual = real.with_name(secretfiles.sample_name(real))
+            return (
+                f"{shown} holds secret values: the model never writes such a file. Write {self.show(usual)} with the "
+                "names and sample values instead; the user puts the real ones in."
+            )
+        sample = secretfiles.sample_for(real)
+        if sample is not None:
+            return (
+                f"{shown} holds secret values, so its content is never shown to the model (its name is). "
+                f"{self.show(sample)} has the names and sample values: read that."
+            )
+        return (
+            f"{shown} holds secret values, so its content is never shown to the model (its name is). There is no sample "
+            "file beside it: ask the user which values the project needs."
+        )
+
+    def _values(self, path: Path) -> bool:
+        try:
+            return self.holds_values(path.resolve())
+        except (OSError, RuntimeError):
+            return True
 
     def encloses(self, path: Path) -> bool:
         """`path` (a folder) holds a secret or Meitapo's own data somewhere inside it: a
@@ -154,6 +194,8 @@ class Policy:
             raise PathError("files can only be written inside the home folder")
         if PROTECTED_PARTS & set(real.relative_to(self.home).parts):
             raise PathError("version-control internals cannot be changed")
+        if self.holds_values(real):
+            raise PathError(self.values_refusal(real, write=True))
         return self._auto(real) and not self.runs_code(real)
 
     def asked_for_code(self, real: Path) -> bool:

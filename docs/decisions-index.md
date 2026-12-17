@@ -122,3 +122,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 116. No diff gives the model a secret file's content (2026-12-16)
 - 117. Pull requests are drawn on the history's graph, read with gh when the history opens (2026-12-16)
 - 118. A panel shows what runs for a project: its programs and containers, read only (2026-12-17)
+- 119. The values of a project's secret files never reach the model; a command and a trial see their sample (2026-12-17)

@@ -14,6 +14,9 @@ or write anywhere. Here it runs in a bubblewrap mount namespace (no root needed)
   hooks and config (`.git/hooks`, `.git/config`) and the files of `CODE_RUNNERS` that are
   there (a CI workflow, `.githooks`): a command that planted a hook there would run it with
   the user's full rights at the next commit;
+- the secret files of the project (`.env`, a key: `secretfiles.holds_values`) show what their sample
+  shows (`.env.example`), or nothing when there is none, and cannot be changed: the command runs with
+  values that are no one's (decision 119);
 - environment variables that look like secrets (`*_TOKEN`, `*_API_KEY`, `SSH_AUTH_SOCK`…) are
   not passed on.
 
@@ -33,9 +36,10 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from meitapo import secretfiles
 from meitapo.agent.workspace import CODE_RUNNERS, SECRET_PLACES, Policy
 from meitapo.hardware.types import Note
 
@@ -46,6 +50,10 @@ CACHES = (".cache",)  # relative to the home folder: written by tools, never sec
 # the aliases run commands). `git config` and `git remote add` fail in a sandbox for it; git's own writes
 # (commits, branches, the index) are not affected.
 GIT_RUNS = ((".git", "hooks"), (".git", "config"))
+# Where the search for the project's secret files does not go: dependencies, caches and what git keeps.
+MASK_SKIP = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache", "target"}
+MASK_DEPTH = 8
+MASK_LOOKED_AT = 200_000  # entries, in all: a search of a huge tree stops here
 # Sockets of the session that hand out credentials, under $XDG_RUNTIME_DIR (the agent's keys, the keyring).
 RUNTIME_SECRETS = ("gnupg", "keyring", "gcr", "ssh-agent.socket")
 # An environment variable that looks like a secret is not passed to a command.
@@ -65,6 +73,8 @@ class Confinement:
     hidden: tuple[Path, ...]
     readonly: tuple[Path, ...] = ()  # inside a writable folder: what runs code later (`protected`)
     unset: tuple[str, ...] = ()  # environment variables that are not passed on (`secret_env`)
+    # A secret file of the project -> what is seen in its place: its sample, or /dev/null (`masked`).
+    masked: dict[Path, Path] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -110,9 +120,10 @@ def confine(
         return None
     env = os.environ if env is None else env
     places = writable(policy, folder, project)
+    caches = {(policy.home / place).resolve() for place in CACHES}
     return Confinement(
         program=found.program, writable=places, hidden=hidden(policy, env), readonly=protected(places),
-        unset=secret_env(env),
+        unset=secret_env(env), masked=masked(tuple(place for place in places if place not in caches)),
     )
 
 
@@ -158,6 +169,25 @@ def protected(places: tuple[Path, ...]) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def masked(places: tuple[Path, ...]) -> dict[Path, Path]:
+    """The secret files (`.env`, a key) in the folders a command may write, each with what a command sees in its
+    place: the sample beside it, else /dev/null (empty). A file a command makes later is masked at the next one."""
+    found: dict[Path, Path] = {}
+    looked = 0
+    for place in places:
+        for folder, dirs, names in os.walk(place):
+            depth = len(Path(folder).relative_to(place).parts)
+            dirs[:] = [] if depth >= MASK_DEPTH else sorted(d for d in dirs if d not in MASK_SKIP)
+            looked += len(names)
+            for name in names:
+                path = Path(folder) / name
+                if secretfiles.holds_values(name) and path not in found and path.is_file():  # a broken link is not
+                    found[path] = secretfiles.sample_for(path) or Path(os.devnull)
+            if looked > MASK_LOOKED_AT:
+                return found
+    return found
+
+
 def secret_env(env: Mapping[str, str]) -> tuple[str, ...]:
     """The names of the environment variables that look like secrets: not passed to a command."""
     return tuple(sorted(name for name in env if _SECRET_ENV.search(name.upper())))
@@ -173,6 +203,8 @@ def argv(confinement: Confinement, command: str, folder: Path) -> list[str]:
             args += ["--tmpfs", str(place)]
         elif place.exists():
             args += ["--ro-bind", "/dev/null", str(place)]  # a file (or a socket): reading it is refused
+    for secret, shown in confinement.masked.items():  # after the writable folders they lie in
+        args += ["--ro-bind", str(shown), str(secret)]
     for place in confinement.readonly:  # after the writable folders it lies in
         args += ["--ro-bind", str(place), str(place)]
     for name in confinement.unset:

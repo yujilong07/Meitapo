@@ -284,6 +284,8 @@ class Toolbox:
 
     def _readable(self, path: str) -> Path | ToolResult:
         real = self.policy.locate(path)
+        if self.policy.holds_values(real):
+            raise PathError(self.policy.values_refusal(real))  # its name is listed; what it holds is not read
         needed = self.policy.check_read(real)
         return ToolResult(access=needed) if needed else real
 
@@ -344,7 +346,7 @@ class Toolbox:
             dirs[:] = self._walked(folder, dirs)
             for file in sorted(files):
                 full = Path(folder) / file
-                if not self.policy.reachable(full):
+                if not self.policy.listed(full):  # a secret file is named here: its content is not read
                     continue
                 relative = full.relative_to(root).as_posix()
                 if (

@@ -199,6 +199,8 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     user which file to change)
     goes round while explaining a commit (as      the explanation is cut where the repeat starts
     Qwen3 1.7B went round in an answer)           and says that it was
+    reads the project's .env to see what the      refused: the name is listed, the content never
+    app needs (or searches, edits, copies it)     sent; the sample (.env.example) is named to read
 """
 
 from __future__ import annotations
@@ -2235,3 +2237,25 @@ def test_an_explanation_that_goes_round_is_cut(tmp_path: Path, pieces: list[str]
     made = asyncio.run(scenario())
     assert (made.status, made.cut) == ("done", "loop")
     assert len(made.text) < longest
+
+
+def test_the_values_of_the_projects_secret_file_are_in_no_request_to_the_model(home: Path, tmp_path: Path):
+    """A model that wants to know what the app needs reads `.env`, searches for the variable, then edits the file."""
+    project = home / "project"
+    (project / ".env").write_text("DB_PASSWORD=hunter2-real\n")
+    (project / ".env.example").write_text("DB_PASSWORD=change-me\n")
+    steps = [
+        sse(call("read_file", {"path": "~/project/.env"})),
+        sse(call("search_files", {"text": "DB_PASSWORD", "path": "~/project"})),
+        sse(call("edit_file", {"path": "~/project/.env", "old_text": "DB_PASSWORD=wrong", "new_text": "x"})),
+        sse(call("read_file", {"path": "~/project/.env.example"})),
+        words("Програма чекає DB_PASSWORD; зразок значення лежить у .env.example."),
+    ]
+    chat, model = run_task(home, tmp_path, "яка змінна потрібна програмі в ~/project?", steps)
+    sent = json.dumps(model.requests)
+    assert "hunter2" not in sent  # in no request: not as a file, a search hit, nor an error
+    assert "change-me" in sent  # the sample is what the model may read
+    calls = [c for m in chat.messages for c in m.tool_calls if c.name != "list_dir"]  # the app opens the folder itself
+    assert [c.status for c in calls] == ["error", "done", "error", "done"]
+    assert "~/project/.env.example" in calls[0].output  # the refusal says what to read instead
+    assert (project / ".env").read_text() == "DB_PASSWORD=hunter2-real\n"

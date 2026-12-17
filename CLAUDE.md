@@ -89,7 +89,7 @@ Skills in `.claude/skills/`: `handoff` (how to hand a change to the owner),
 - The model's access (files, commands, internet) follows Claude Code's model: every
   write, command, web request and MCP call is approved (a command may be approved in advance
   by a rule only the user makes, decision 44; an MCP tool allowed "always", decision 45); secrets and Meitapo's own data are never
-  reachable; local addresses are never opened. Details: docs/agent-loop.md.
+  reachable, nor the values of a project's `.env` and keys (decision 119); local addresses are never opened. Details: docs/agent-loop.md.
 - The agent loop is app-led and a task never stops silently (result, honest report,
   or one precise question). Generated projects are checked from the outside, the same
   way in every language. Details: docs/agent-loop.md.

@@ -99,7 +99,7 @@ def test_a_file_that_runs_code_is_never_written_without_approval_even_in_an_auto
     p = policy(home, ("project", "auto"))
     for runner in (
         ".github/workflows/ci.yml", ".github/actions/x/action.yml", ".githooks/pre-commit", ".husky/pre-commit",
-        ".gitlab-ci.yml", "a/.circleci/c.yml", ".pre-commit-config.yaml", "lefthook.yml", "Jenkinsfile", ".envrc",
+        ".gitlab-ci.yml", "a/.circleci/c.yml", ".pre-commit-config.yaml", "lefthook.yml", "Jenkinsfile",
         ".vscode/tasks.json", ".travis.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml",
     ):
         assert p.runs_code(home / "project" / runner)
@@ -107,6 +107,10 @@ def test_a_file_that_runs_code_is_never_written_without_approval_even_in_an_auto
     for plain in (".github/CODEOWNERS", "githooks/readme.md", "src/workflows/x.py", "ci.yml", ".vscode/settings.json"):
         assert not p.runs_code(home / "project" / plain)
         assert p.check_write(home / "project" / plain) is True, plain
+    # `.envrc` runs code too, and holds values: the model does not write it at all (decision 119)
+    assert p.runs_code(home / "project" / ".envrc")
+    with pytest.raises(PathError, match="secret values"):
+        p.check_write(home / "project" / ".envrc")
 
 
 def test_the_user_is_asked_for_code_only_where_the_folder_would_not_ask(home: Path):
