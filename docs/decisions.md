@@ -2990,6 +2990,16 @@ each states a fact and the next step; none says "try again".
   caches (`__pycache__`, `.venv`, `node_modules`, `*.pyc`) when no `.gitignore` names them. It reads the repository through
   `gitread` (nothing it names is run), covers `-A`, `--all`, `.` and named files and folders, follows `cd` and `-C`, and
   tells the model which files and that a `.gitignore` names them. Only the model's own commands; the app's are not held.
+- **The code's default and the sample.** The settings fact also names the default the code falls back to
+  (`getenv("X", "default")`, `process.env.X || "default"`) when it differs from the sample's value, and says the
+  sample is what a check runs with: a change goes in the sample, and the answer says which line the user changes in
+  their real file. The diagnosis is shown the sample among its files (`_with_sample`), second.
+- **A write the sandbox refused is explained** (`READ_ONLY` in `notes.py`): only a command that ran in the sandbox, only
+  on `read-only file system`. `docker build` failed there for ten steps (buildx keeps a file under `~/.docker`).
+- **A server the model started is stopped when it is quiet.** `run_command` ends everything it started, so a server that
+  printed where it listens (`serving.announces_server`) and nothing for `SETTLE_AFTER` (6 s) has nothing to wait for. It
+  waited the whole 120 s five times in two runs: 6 of 8.7 minutes. The result says a request to it must be made by the
+  same command. The app's own commands are never cut short.
 
 Not taken: a list of known frameworks' traps (it never covers the next one); a refusal of `git add -A` as such (it is the
 usual way to commit, and with a `.gitignore` it is right); asking the user about each file (the model can fix it by itself
