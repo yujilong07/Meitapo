@@ -503,6 +503,8 @@ def _handoff(self: ChatService, chat: Chat, result: CheckResult, repro: dict[str
     command = result.command.replace("{port}", "<a free port>") if result.server else result.command
     note = Message(
         role="note", kind="handoff", detail={"reason": result.problem, "command": result.command, **(repro or {})},
-        content=(HANDOFF_SERVER if result.server else HANDOFF).format(reason=reason, command=command, output=output),
+        content=(HANDOFF_SERVER if result.server else HANDOFF).format(
+            reason=reason, command=command, output=output, settings=result.settings
+        ),
     )  # fmt: skip
     self._add_note(chat, result.answer, note)

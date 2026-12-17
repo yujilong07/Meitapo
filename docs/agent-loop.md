@@ -164,6 +164,16 @@ The same way in every language, never per framework:
   package to download); then a diagnosis (`think_fix`)
   with exact facts from `agent/facts.py` and the list of what was already tried; then
   one action; then run again.
+- What a repair is given as facts (found on the 9B model's DeskFlow runs, not framework code):
+  the settings the failing code reads (`facts.settings`: env reads in the files the failure names, with the values of
+  the project's sample `.env.example`, never the real `.env`); that pip does not record what it installs
+  (`toolchains.unrecorded`: the result of a command says the requirements file lacks the package); and, for a
+  line that holds a masked secret, the edit that works (the text before the `[hidden: ...]`). A guided fix that
+  would throw most of a file away (`SHRINK_FROM` lines or more, under half kept) is refused once. A repair whose
+  commands only changed the environment is checked again, though no code file changed.
+  `git add` that would commit a secret's file or caches no `.gitignore` names is not run (`agent/staging.py`); the model is told which.
+  A command that failed on `read-only file system` in the sandbox is told where it may write. A command that printed where
+  its server listens and went quiet is stopped at once (`run_command(settle=...)`), not after the 120 s timeout.
 - The diagnosis sees the files the failure names first (the last named leading), then the
   command's, then the task's; its room follows the model's context, and a file that does
   not fit is cut between lines and said to be cut.

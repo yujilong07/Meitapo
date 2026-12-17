@@ -195,20 +195,23 @@ def _question(self: ChatService, chat: Chat, answer: Message, call: ToolCall) ->
 
 
 async def _verify(
-    self: ChatService, chat: Chat, answer: Message, request: str, changed: builtins.list[Path], repro: tuple[Path, str] | None = None
+    self: ChatService, chat: Chat, answer: Message, request: str, changed: builtins.list[Path],
+    repro: tuple[Path, str] | None = None, ran: bool = False,
 ) -> CheckResult | None:
     """Check a project whose code the task changed, the same way a built project is
-        checked. A repair is checked with the command that showed its problem. None when
+        checked. A repair is checked with the command that showed its problem, also when no file changed but
+        the model ran a command (`ran`: it installed or removed what the program needs). None when
         there is nothing to check: no code changed, or it is not inside a project (no
         manifest, no .git). An unknown toolchain is checked too: the command comes from the
         request or the files, and the trial run needs no recipe."""
     policy = self._policy_for(chat.id)
     base_url = self._base_url()
     code = [p for p in dict.fromkeys(changed) if p.suffix in facts.CODE_SUFFIXES or p.name in _manifests()]
-    if policy is None or base_url is None or not code:
+    again = repro is not None and ran  # the same check, on what the commands changed
+    if policy is None or base_url is None or not (code or again):
         return None
     root: Path | None
-    if repro is not None and any(p.is_relative_to(repro[0]) for p in code):
+    if repro is not None and (again or any(p.is_relative_to(repro[0]) for p in code)):
         root, command = repro
         relative = [p.relative_to(root).as_posix() for p in code if p.is_relative_to(root)]
         files = [guided.PlannedFile(path, "") for path in relative]

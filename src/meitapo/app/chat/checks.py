@@ -13,15 +13,16 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from meitapo.agent import guided, launch, sandbox, supervisor, toolchains, trial
+from meitapo.agent import facts, guided, launch, sandbox, supervisor, toolchains, trial
 from meitapo.agent.workspace import PathError, Policy
 from meitapo.app import project_files
 from meitapo.app.chat.calls import _known_facts, _tail
 from meitapo.app.chat.models import Chat, CheckResult, CommandView, Message, ToolCall, _id
-from meitapo.app.chat.notes import TRIAL_SKIPPED, UNCHECKED, _not_allowed
+from meitapo.app.chat.notes import SHRINK_FROM, TRIAL_SKIPPED, UNCHECKED, _not_allowed
 from meitapo.app.chat.support import (
     _changed_check,
     _diagnosis_files,
+    _with_sample,
     _failed,
     _inside,
     _listing,
@@ -244,6 +245,7 @@ async def _check_and_debug(
             command, output, signature = start, outcome.report(), outcome.signature()
         server = outcome is not None and (kind == "server" or outcome.url is not None)
         failed_states.append({path: _read_text(path) or "" for path in before})
+        hint = await asyncio.to_thread(facts.settings, output, root)  # for whoever takes over
 
         # Exact fixes: no model needed.
         package = toolchains.missing_package(chain, output, root) if chain and chain.install else None
@@ -253,6 +255,9 @@ async def _check_and_debug(
                 chat, answer, "run_command", command=toolchains.install_command(chain, root, package), cwd=folder
             )  # fmt: skip
             if install.status == "done":
+                recorded = toolchains.with_package(chain, root, package)
+                if recorded is not None:  # pip does not record it: the next install (a container's) must have it
+                    await self._tool(chat, answer, "write_file", path=_inside(folder, chain.manifest), content=recorded)
                 failed_states.clear()
                 continue
             if not _failed(install):
@@ -272,14 +277,17 @@ async def _check_and_debug(
             continue
 
         if signature in seen:
-            return CheckResult(answer, "same_failure", command, output, server=server)
+            return CheckResult(answer, "same_failure", command, output, server=server, settings=hint)
         if round_ == guided.FIX_ROUNDS:
-            return CheckResult(answer, "out_of_rounds", command, output, server=server)
+            return CheckResult(answer, "out_of_rounds", command, output, server=server, settings=hint)
         seen.add(signature)
         # The diagnosis shows between the failure and the fix, from the moment the model
         # starts on it (on a slow machine that takes minutes), with what it is given.
         files = await asyncio.to_thread(_diagnosis_files, root, written, output, command)
+        if hint:  # the failing code reads settings: the sample that holds their values is among the files
+            files = _with_sample(root, files)
         known = await asyncio.to_thread(_known_facts, root, output)
+        known += hint if hint and hint not in known else ""  # the failure may have been replaced by an install's
         note = Message(role="note", kind="diagnosis", status="streaming", detail={
             "round": str(round_ + 1), "rounds": str(guided.FIX_ROUNDS), "command": command,
             "error": _tail(output, 15), "facts": known.strip(), "files": ", ".join(files), "tried": str(len(tried)),
@@ -314,7 +322,7 @@ async def _check_and_debug(
         if content is None and not (remedy.action == "run_command" and remedy.command):
             note.detail |= {"outcome": "no_fix"}
             self._publish_message(chat, note)
-            return CheckResult(answer, "no_fix", command, output, server=server)  # gave up, or it cannot be applied
+            return CheckResult(answer, "no_fix", command, output, server=server, settings=hint)  # gave up, or it cannot be applied
         path = _inside(folder, remedy.path)
         if content is not None:
             try:
@@ -333,17 +341,23 @@ async def _check_and_debug(
             # that puts the files back as they were when the check failed (small models do all three).
             # The first refusal gets another round, told why (the same failure is not a repeat then);
             # the second ends it.
-            refusal = "check_edit" if line is not None else "no_change" if content == current else "reverts" if undone else ""
+            lost = _shrunk(current, content)
+            refusal = (
+                "check_edit" if line is not None else "no_change" if content == current else "reverts" if undone
+                else "shrinks" if lost else ""
+            )  # fmt: skip
             if refusal:
                 note.detail |= {"outcome": refusal}
                 self._publish_message(chat, note)
                 refused += 1
                 if refused > 1 or round_ == guided.FIX_ROUNDS - 1:
-                    return CheckResult(answer, refusal, command, output, server=server)
+                    return CheckResult(answer, refusal, command, output, server=server, settings=hint)
                 why = {
                     "check_edit": f"it changed the check that failed (`{line}`); the check is right",
                     "no_change": "it changed nothing",
                     "reverts": "it puts the files back as they were when the check failed",
+                    "shrinks": f"it replaces {lost[0]} lines of {remedy.path} with {lost[1]}, and the rest would be lost; "
+                    "change only the lines that are wrong" if lost else "",
                 }[refusal]
                 tried.append(f"{attempt}: refused, {why}")
                 seen.discard(signature)
@@ -454,6 +468,16 @@ def _next_answer(self: ChatService, chat: Chat) -> Message:
     chat.messages.append(answer)
     self._touch(chat)
     return answer
+
+
+def _shrunk(current: str | None, content: str) -> tuple[int, int] | None:
+    """(lines it had, lines it would have) when `content` replaces most of a file that has real content (a
+    requirements file of 36 lines by one of 9), else None: small files and rewrites that keep the body are no
+    loss. Blank lines are not counted."""
+    if current is None:
+        return None
+    before, after = (sum(1 for line in text.splitlines() if line.strip()) for text in (current, content))
+    return (before, after) if before >= SHRINK_FROM and after * 2 < before else None
 
 
 def _remedy_content(policy: Policy, folder: str, remedy: guided.Remedy) -> str | None:

@@ -41,6 +41,7 @@ FIND_LIMIT = 100
 LIVE_EVERY = 0.25  # seconds between updates of a running command's output
 OUTPUT_LIMIT = 4000  # characters of command output the model sees (the end, where errors are)
 COMMAND_TIMEOUT = 120
+SETTLE_AFTER = 6.0  # seconds without output after which a command that announced a server is stopped
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 
 
@@ -472,12 +473,8 @@ class Toolbox:
 
     def _edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
         target, auto = self._checked_write(path)
-        _no_stand_in(new_text, "new_text")
-        if redact.STAND_IN.search(old_text):
-            raise ValueError(
-                "old_text has a [hidden: ...] stand-in for a secret the model is not shown, so it cannot match the file: "
-                "choose old_text from lines without it"
-            )
+        if redact.STAND_IN.search(old_text) or redact.STAND_IN.search(new_text):
+            raise ValueError(_stand_in_refusal(old_text, new_text))
         if not target.exists():
             raise self._missing(path, target)
         current = _text(target)
@@ -579,9 +576,13 @@ def run_command(
     timeout: float = COMMAND_TIMEOUT,
     on_output: Callable[[str], None] | None = None,
     stop: threading.Event | None = None,
+    settle: Callable[[str], bool] | None = None,
+    settle_after: float = SETTLE_AFTER,
 ) -> tuple[int | None, str]:
     """Run an approved command; returns (exit code, or None when it was stopped: the
-    timeout, or `stop` set by the user; the output's end).
+    timeout, or `stop` set by the user, or `settle`: the output so far says what the command was run for is
+    done and it has been quiet for `settle_after` seconds, as a server that said where it listens is; the
+    output's end).
 
     It ends when it exits and its output closes, as `communicate` would, all within the
     timeout; past it, or on `stop`, its whole group is stopped. (A program it starts in the
@@ -602,6 +603,7 @@ def run_command(
     kept = bytearray()  # the end of the output; a command may print gigabytes
     cut = False
     show = on_output
+    last_output = [time.monotonic()]
 
     def read() -> None:
         nonlocal cut, show
@@ -609,6 +611,7 @@ def run_command(
         last = 0.0
         while data := process.stdout.read1(65536):
             kept.extend(data)
+            last_output[0] = time.monotonic()
             if len(kept) > 8 * OUTPUT_LIMIT:
                 del kept[: len(kept) - 4 * OUTPUT_LIMIT]
                 cut = True
@@ -624,6 +627,8 @@ def run_command(
     deadline = time.monotonic() + timeout
     code: int | None = None
     while time.monotonic() < deadline and not (stop is not None and stop.is_set()):
+        if settle is not None and time.monotonic() - last_output[0] >= settle_after and settle(_tail(bytes(kept), cut)):
+            break
         if reader.is_alive():
             reader.join(0.1)
             continue
@@ -680,13 +685,31 @@ def _size(path: Path) -> str:
     return f"{n:.1f} GB"
 
 
+STAND_IN_AT = redact.STAND_IN  # where a stand-in is in a text the model wrote
+
+
+def _stand_in_refusal(old_text: str, new_text: str) -> str:
+    """Why an edit with a `[hidden: ...]` stand-in in it is refused, and the edit that works: the text before the
+    stand-in, in both (a line `URL=db://app:[hidden: password]@h` is changed by naming `URL=db://`), which leaves
+    the secret in the file as it is. A model that was told only to "leave the line alone" never changed it."""
+    head = "an edit has a [hidden: ...] stand-in, which stands for a secret the model is not shown: it cannot match the file, and written it would replace the secret with its name. "
+    before_old, before_new = (STAND_IN_AT.split(text, maxsplit=1)[0] for text in (old_text, new_text))
+    if before_old.strip() and before_old != before_new and before_old in old_text:
+        return head + (
+            f"To change the text before it, name only that part: old_text `{before_old}` and new_text `{before_new}`; "
+            "the secret after it stays as it is"
+        )
+    return head + "Name only the text next to it in old_text and new_text, never the stand-in itself; the secret stays as it is"
+
+
 def _no_stand_in(text: str, field: str) -> None:
     """The model saw `[hidden: token]` where the file has a secret. Written back, it would replace the secret with
     its name: refused, with what to do instead (decision 120)."""
     if redact.STAND_IN.search(text):
         raise ValueError(
             f"{field} has a [hidden: ...] stand-in, which stands for a secret the model is not shown: written, it would "
-            "replace the secret in the file. Change only the lines you mean, with edit_file, and leave the line it stands in alone"
+            "replace the secret in the file. To change a line that holds one, use edit_file with old_text and new_text that "
+            "name only the text next to the stand-in; a whole file written here would lose every secret in it"
         )
 
 

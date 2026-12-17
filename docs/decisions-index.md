@@ -130,3 +130,4 @@ This file is written by `tools/decisions_index.py`; a test fails when it is out 
 - 124. The user can start, stop and restart what runs for a project, by a press and after a line that says what will happen (2026-12-17)
 - 125. The model explains an output only on a press, after the user has seen exactly what goes (2026-12-17)
 - 126. `app/chat.py` is a package: the class stays, its groups of methods are modules (2026-12-17)
+- 128. What a repair is told as facts: settings, what pip left out, the edit around a masked secret, what `git add` would commit (2026-12-17)

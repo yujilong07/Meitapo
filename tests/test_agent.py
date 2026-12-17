@@ -258,6 +258,55 @@ def test_a_program_that_closes_its_output_is_still_stopped_at_the_timeout(home: 
     assert code is None and time.monotonic() - started < 3
 
 
+def test_a_command_that_announced_a_server_and_went_quiet_is_stopped_at_once(home: Path):
+    """Qwen3.5 9B (DeskFlow) started `uvicorn ... &` through run_command five times, and each waited out the whole
+    120 seconds: 6 of the run's 8.7 minutes. Whatever the command started is stopped with it, so a server that
+    has said where it listens and printed nothing more has nothing left to wait for."""
+    from meitapo.agent import serving
+
+    serve = "print('Uvicorn running on http://127.0.0.1:8000', flush=True); import time; time.sleep(30)"
+    started = time.monotonic()
+    code, output = run_command(
+        Command(command=f"{shlex.quote(sys.executable)} -c {shlex.quote(serve)}", cwd=home, shown_cwd="~"),
+        timeout=20, settle=serving.announces_server, settle_after=0.5,
+    )  # fmt: skip
+    assert code is None and "running on http://127.0.0.1:8000" in output and time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["GET http://localhost:8000/x 200", "see http://127.0.0.1:8000 for the docs", "listening on port 8000", "done"],
+)
+def test_a_quiet_command_that_only_names_an_address_is_not_taken_for_a_server(text: str):
+    from meitapo.agent import serving
+
+    assert not serving.announces_server(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)", "Listening on http://0.0.0.0:3000",
+        "  ➜  Local:   http://localhost:5173/", "Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...",
+        " * Running on http://127.0.0.1:5000",
+    ],
+)
+def test_the_lines_servers_print_when_they_start(text: str):
+    from meitapo.agent import serving
+
+    assert serving.announces_server(text)
+
+
+def test_a_quiet_command_that_is_no_server_waits_for_its_end(home: Path):
+    from meitapo.agent import serving
+
+    code, output = run_command(
+        Command(command="echo building; sleep 1.5; echo done", cwd=home, shown_cwd="~"),
+        timeout=20, settle=serving.announces_server, settle_after=0.5,
+    )  # fmt: skip
+    assert code == 0 and output.split() == ["building", "done"]
+
+
 def test_a_command_stops_when_the_user_stops_it(home: Path):
     stop = threading.Event()
     threading.Timer(0.3, stop.set).start()
@@ -669,6 +718,24 @@ def test_the_diagnosis_sees_the_files_the_failure_names(tmp_path: Path):
     assert files["notes.md"] == "old"  # not on disk: as written
 
 
+def test_the_diagnosis_sees_the_sample_of_the_settings_the_failing_code_reads(tmp_path: Path):
+    """Qwen3.5 9B (DeskFlow) was told the URL the engine was given and still changed packages, again and again: the
+    line that held it was not among the files it could edit. The sample (.env.example) comes second, after the file
+    the failure names, only when the failing code reads a setting."""
+    from meitapo.app.chat import _diagnosis_files, _with_sample
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "database.py").write_text('import os\nURL = os.getenv("DATABASE_URL")\n')
+    (tmp_path / "app" / "main.py").write_text("x = 1\n")
+    (tmp_path / ".env.example").write_text("DATABASE_URL=postgresql://app:app@db/app\n")
+    output = f'  File "{tmp_path}/app/database.py", line 2\nRuntimeError: bad url\n'
+    files = _diagnosis_files(tmp_path, {}, output, "uvicorn app.main:app")
+    assert list(_with_sample(tmp_path, files)) == ["app/database.py", ".env.example", "app/main.py"]
+    assert _with_sample(tmp_path, files)[".env.example"].startswith("DATABASE_URL=")
+    (tmp_path / ".env.example").unlink()
+    assert _with_sample(tmp_path, files) == files  # no sample: nothing to add
+
+
 def test_a_librarys_file_name_does_not_bring_the_projects_file_of_that_name_first(tmp_path: Path):
     """A 9B model was shown `repositories/base.py` for starlette's `middleware/base.py`; the file to fix came
     third, was cut mid-line at the budget, and the model "found" a missing parenthesis in it."""
@@ -1035,6 +1102,49 @@ def test_the_reply_language_is_named_at_the_end_of_each_message():
     assert language_reminder("Ukrainian", "how do I run it?") == ""  # wrote in English: answer in English
     assert language_reminder("German", "wie?") == "(Reply in German.)"
     assert language_reminder(None, "як?") == ""
+
+
+def test_a_package_pip_installs_is_added_to_the_requirements_file(tmp_path: Path):
+    """pip does not record what it installs: the dependencies Meitapo adds to a project's environment must also be
+    in its requirements file, or the next install (a container's build) lacks them (DeskFlow: jinja2 and
+    pydantic's e-mail extra were never listed). npm, cargo and go record their own."""
+    from meitapo.agent.toolchains import detect, with_package
+
+    python = detect(["app.py", "requirements.txt"])
+    assert python is not None and not python.records
+    (tmp_path / "requirements.txt").write_text("# web\nfastapi==0.109.0\nSQLAlchemy[asyncio]>=2.0\npython_dotenv\n")
+    assert with_package(python, tmp_path, "jinja2") == (
+        "# web\nfastapi==0.109.0\nSQLAlchemy[asyncio]>=2.0\npython_dotenv\njinja2\n"
+    )
+    for listed in ("fastapi", "FastAPI", "sqlalchemy", "python-dotenv"):  # already there, by any spelling
+        assert with_package(python, tmp_path, listed) is None
+    (tmp_path / "requirements.txt").write_text("fastapi")  # no line break at the end
+    assert with_package(python, tmp_path, "jinja2") == "fastapi\njinja2\n"
+    (tmp_path / "requirements.txt").unlink()
+    assert with_package(python, tmp_path, "jinja2") is None  # no requirements file: none is made for it
+    node = detect(["index.js"])
+    assert node is not None and node.records and with_package(node, tmp_path, "express") is None
+
+
+def test_packages_a_command_installed_that_the_requirements_file_lacks(tmp_path: Path):
+    from meitapo.agent.toolchains import detect, unrecorded
+
+    python = detect(["app.py", "requirements.txt"])
+    assert python is not None
+    (tmp_path / "requirements.txt").write_text("fastapi==0.109.0\nJinja2\n")
+    assert unrecorded(python, tmp_path, ".venv/bin/pip install jinja2 psycopg2-binary") == ["psycopg2-binary"]
+    assert unrecorded(python, tmp_path, "python3 -m venv .venv && .venv/bin/python -m pip install --quiet 'pydantic[email]'") == [
+        "pydantic[email]"
+    ]
+    assert unrecorded(python, tmp_path, "pip install -r requirements.txt") == []  # the file is the source
+    assert unrecorded(python, tmp_path, "pip install -U pip setuptools") == []  # the tools, not the project's
+    assert unrecorded(python, tmp_path, "pip install ./local/pkg git+https://example.org/x.git") == []  # not names
+    assert unrecorded(python, tmp_path, "pip install --index-url https://example.org/simple pytz==2024.1") == ["pytz==2024.1"]
+    assert unrecorded(python, tmp_path, "pip list | grep jinja2") == []
+    (tmp_path / "requirements.txt").unlink()
+    assert unrecorded(python, tmp_path, "pip install pytz") == []  # no requirements file to keep
+    node = detect(["index.js"])
+    assert node is not None and unrecorded(node, tmp_path, "npm install express") == []  # npm records it
 
 
 # -- checking any project: toolchains, trial runs, facts -------------------------------------

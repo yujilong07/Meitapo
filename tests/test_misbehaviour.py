@@ -114,6 +114,15 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     fixes the run by putting a setting before it   that is how the check runs from then on: run
     (`export PYTHONPATH=. && pytest`), in a        once on its own it passed, and the next check
     command of its own                             ran the old line and failed the same way
+    "fixes" a file by writing a short one over it   refused once, told what is thrown away; a fix
+    (Qwen3.5 9B, DeskFlow: requirements, 36 -> 9)   that keeps the file's lines is applied
+    installs packages with pip and calls the        the result says the requirements file lacks
+    project fixed (Qwen3.5 9B, DeskFlow)            them: pip does not record, a build would
+    cannot edit the line a masked secret is on      told the edit that works: the text before the
+    (a URL with `[hidden: password]` in it)         stand-in, in old_text and new_text
+    commits everything with `git add -A` while no   not run: told which files do not belong in a
+    .gitignore names the .env and the caches        repository, and that .gitignore names them
+    (Qwen3.5 9B, DeskFlow)
     asks the user in words instead of ask_user     words with a question mark are checked (one
     (Gemma 4 after tool_choice "auto")             short request): a question gets its options;
                                                    a closing offer stays an answer
@@ -426,6 +435,113 @@ def test_fixes_with_a_change_that_changes_nothing(home: Path, tmp_path: Path):
     handoff = next(m for m in chat.messages if m.kind == "handoff")
     assert model.stepped[0]["messages"][-1]["content"] == handoff.content and "boom" in handoff.content
     assert chat.messages[-1].content == "Програма завершується з помилкою boom."
+
+
+def test_the_handoff_names_the_settings_the_failing_code_reads(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the server would not start, and the cause was the URL in `.env`, which the
+    model never saw: it installed packages one after another, and rewrote the project's requirements. The handoff
+    now tells which settings the failing file reads, with the values of the project's sample."""
+    program = "import os\nurl = os.getenv('DB_URL')\nraise RuntimeError('cannot connect to ' + str(url))\n"
+    (home / "tool").mkdir()
+    (home / "tool" / ".env.example").write_text("DB_URL=postgresql://deskflow@localhost/db\n")
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    same = {"cause": "It cannot connect.", "action": "edit_file", "path": "main.py", "old": "",
+            "new": program, "content": "", "command": ""}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Не вдалося підключитись.")],
+        guided=[json.dumps(plan), program, json.dumps(same), json.dumps(same)],
+    )  # fmt: skip
+    handoff = next(m for m in chat.messages if m.kind == "handoff")
+    assert "DB_URL" in handoff.content and "postgresql://deskflow@localhost/db" in handoff.content
+    assert model.stepped[0]["messages"][-1]["content"] == handoff.content
+
+
+def test_a_fix_that_throws_away_most_of_a_file_is_refused(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): to fix a server that would not start, the diagnosis wrote a whole new
+    requirements.txt of nine lines over the project's thirty-six (pinned versions and the comments gone), then a
+    newer framework broke every page. A fix that would replace most of a file with a little is refused, told how
+    many lines would go; the next round edits the lines that are wrong."""
+    defs = "".join(f"def f{n}():\n    return {n}\n\n" for n in range(8))
+    program = f"import sys\n\n{defs}total = f1() + f2()\nsys.exit('boom')\n"
+    plan = {"folder": "~/tool", "files": [{"path": "main.py", "purpose": "the tool"}],
+            "start": f"{shlex.quote(sys.executable)} main.py", "kind": "program"}  # fmt: skip
+    rewrite = {"cause": "Start over.", "action": "create_file", "path": "main.py", "old": "",
+               "new": "", "content": "print('ok')\n", "command": ""}  # fmt: skip
+    edit = {"cause": "It exits with boom.", "action": "edit_file", "path": "main.py", "old": "sys.exit('boom')",
+            "new": "print(total)", "content": "", "command": ""}  # fmt: skip
+    chat, model = run_task(
+        home, tmp_path, "створи програму у ~/tool",
+        steps=[sse(call("answer", {})), words("Готово.")],
+        guided=[json.dumps(plan), program, json.dumps(rewrite), json.dumps(edit)],
+    )  # fmt: skip
+    diagnoses = [m for m in chat.messages if m.kind == "diagnosis"]
+    assert [d.detail.get("outcome", "") for d in diagnoses] == ["shrinks", ""]
+    text = (home / "tool" / "main.py").read_text()
+    assert "def f7()" in text and "print(total)" in text and "boom" not in text  # the file kept, one line fixed
+
+
+def test_a_repair_that_only_changed_the_environment_is_checked_again(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): after the app handed the failing server to it, it only installed and
+    removed packages, changed no file, and answered "the server can start now": nothing started it, because the
+    app checked only a task that changed code. A repair whose check is known is checked again at its end when the
+    model ran a command, files changed or not."""
+    tool = home / "tool"
+    tool.mkdir()
+    (tool / "main.py").write_text("import os, sys\nsys.exit(0 if os.path.exists('ready.flag') else 'not ready')\n")
+    command = f"{shlex.quote(sys.executable)} main.py"
+    fix = call("run_command", {"command": "touch ready.flag", "cwd": "~/tool"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool програма падає. Виправ.",
+        steps=[sse(fix), words("Готово: прапорець створено.")],
+        guided=[json.dumps({"command": command}), _GIVE_UP],
+        trusted=(("tool", "auto"),),
+    )  # fmt: skip
+    checks = [c for m in chat.messages for c in m.tool_calls if c.app and c.command is not None and "main.py" in c.command.command]
+    assert [c.status for c in checks] == ["error", "done"]  # it failed, and it was run again after the model's command
+    assert kinds(chat, "stuck") == []
+
+
+def test_a_pip_install_that_the_requirements_file_lacks_is_told_to_the_model(home: Path, tmp_path: Path):
+    """pip does not record what it installs. A model that installed jinja2 into the environment and called the
+    project fixed left a requirements file the container's build would install without it (DeskFlow). The result
+    of the command says which packages the file lacks, as a fact, and that the file is where they go."""
+    project = home / "project"
+    (project / ".venv" / "bin").mkdir(parents=True)
+    for name in ("python", "pip"):
+        tool = project / ".venv" / "bin" / name
+        tool.write_text("#!/bin/sh\necho \"Successfully installed $@\"\n")
+        tool.chmod(0o755)
+    (project / "requirements.txt").write_text("fastapi==0.109.0\n")
+    install = call("run_command", {"command": "pip install jinja2", "cwd": "~/project"})
+    chat, model = run_task(
+        home, tmp_path, "доінсталюй jinja2 у проєкт ~/project", [sse(install), sse(call("answer", {})), words("Готово.")]
+    )
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert "requirements.txt" in told and "jinja2" in told and "does not record" in told
+
+
+def test_git_add_all_with_no_gitignore_is_held_with_what_it_would_commit(home: Path, tmp_path: Path):
+    """`git add -A` in a project with a real .env, a cache and no .gitignore committed all of it (DeskFlow). The
+    command is not run: the model is told which files do not belong in a repository, and that .gitignore is what
+    names them, so the next step is the file and not the same command again."""
+    import subprocess
+
+    project = home / "project"
+    (project / ".git").rmdir()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / ".env").write_text("TOKEN=abc123def456\n")
+    (project / "__pycache__").mkdir()
+    (project / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"\0")
+    add = call("run_command", {"command": "git add -A", "cwd": "~/project"})
+    _, model = run_task(
+        home, tmp_path, "закоміть проєкт ~/project", [sse(add), sse(call("answer", {})), words("Не додано.")]
+    )
+    told = model.stepped[1]["messages"][-1]["content"]
+    assert ".gitignore" in told and ".env" in told and "__pycache__" in told
+    staged = subprocess.run(["git", "-C", str(project), "ls-files"], capture_output=True, text=True).stdout
+    assert staged == ""
 
 
 def test_leaks_think_tags(home: Path, tmp_path: Path):
@@ -2159,6 +2275,9 @@ def test_takes_a_server_it_started_for_still_running(home: Path, tmp_path: Path,
     chat, _ = run_task(home, tmp_path, "запусти сервер і скажи, чи відповідає", [sse(started), words("Зупинився.")])
     result = next(c for m in chat.messages for c in m.tool_calls if c.name == "run_command")
     assert "The server it started is not running any more" in result.output
+    # Qwen3.5 9B (DeskFlow) started the server in one command and asked it in the next, nine times: a request to it
+    # has to be made by the command that starts it.
+    assert "same command" in result.output
 
 
 def test_undoes_its_own_fix_back_to_what_failed(home: Path, tmp_path: Path):

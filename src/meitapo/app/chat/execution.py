@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import json
+import re
 import threading
 import time
 from collections.abc import Iterable
@@ -12,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from meitapo.agent import guard, hooks as userhooks, mcp, permissions, sandbox, serving, toolchains, web
+from meitapo.agent import guard, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
 from meitapo.agent.changes import Change, ChangeError, ChangeView, view as _view
 from meitapo.agent.tools import Command, Toolbox, applied_message, run_command
 from meitapo.app.chat.models import (
@@ -26,7 +27,17 @@ from meitapo.app.chat.models import (
     WebView,
     _id,
 )
-from meitapo.app.chat.notes import HOOK_END, HOOK_REFUSED, RULE_DENIED, STOPPED, STOP_WAIT, WRITES, _not_allowed
+from meitapo.app.chat.notes import (
+    HOOK_END,
+    HOOK_REFUSED,
+    RULE_DENIED,
+    STOPPED,
+    STOP_WAIT,
+    READ_ONLY,
+    UNRECORDED,
+    WRITES,
+    _not_allowed,
+)
 from meitapo.app.chat.support import _language_code, _listing
 
 if TYPE_CHECKING:
@@ -146,6 +157,14 @@ def _sandbox_state(found: sandbox.Probe) -> dict[str, Any]:
     return {"sandbox": "on" if found.program else "off", "sandbox_code": "" if found.note is None else found.note.code}
 
 
+_READ_ONLY_FAILURE = re.compile(r"read-only file ?system|EROFS", re.IGNORECASE)
+
+
+def _confined(call: ToolCall) -> bool:
+    """The command ran in a sandbox (its card says so)."""
+    return call.command is not None and call.command.sandbox == "on"
+
+
 async def _execute(
     self: ChatService, chat: Chat, answer: Message, call: ToolCall, command: Command, timeout: float | None = None
 ) -> tuple[int | None, str]:
@@ -161,7 +180,11 @@ async def _execute(
         loop.call_soon_threadsafe(self._live_output, chat, answer, call, text)
 
     stop = threading.Event()
-    limit = {"timeout": timeout} if timeout is not None else {}
+    limit: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
+    if not call.app:
+        # A server the model starts is stopped with its command: once it has said where it listens and gone quiet
+        # there is nothing to wait for. The app's own commands are not cut short.
+        limit["settle"] = serving.announces_server
     job = asyncio.ensure_future(asyncio.to_thread(run_command, command, on_output=live, stop=stop, **limit))
     try:
         code, output = await asyncio.shield(job)
@@ -355,6 +378,13 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         if verdict.decision == "deny":
             call.command = call.command.model_copy(update={"status": "rejected", "rules": list(verdict.rules)})
             return self._finish(chat, answer, call, "rejected", RULE_DENIED.format(rule=verdict.rules[0]))
+        # What `git add` would put in a repository that must not hold it (agent/staging.py): not run, the
+        # model is told which files and what names them. Never for the app's own commands.
+        if not call.app:
+            held = await asyncio.to_thread(staging.keep_out, original_command, command.cwd)
+            if held:
+                call.command = call.command.model_copy(update={"status": "rejected"})
+                return self._finish(chat, answer, call, "rejected", held)
         # The guard: a risk in the words asks the user each time, whatever the rules allow, and
         # no rule is offered for it (a rule would not be kept for it: it would never run unasked).
         risks = guard.assess(command.command)
@@ -398,13 +428,20 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         code, output = await self._execute(chat, answer, call, command)
         summary = "timed out and was stopped" if code is None else f"exit code {code}"
         if code is None and serving.names_address(output):
-            summary += ". The server it started is not running any more: run_command ends all it started"
+            summary = "was stopped" if serving.announces_server(output) else summary
+            summary += (
+                ". The server it started is not running any more: run_command ends all it started, so a request to it "
+                "has to be made by the same command (start it in the background, wait, then request it)"
+            )
         environment = (
             f"Meitapo ran this in the project's {chain.bin.removesuffix('/bin')} environment.\n"
             if chain is not None and command.command != original_command else ""
         )
+        refused_write = READ_ONLY if code != 0 and _confined(call) and _READ_ONLY_FAILURE.search(output) else ""
+        lacking = toolchains.unrecorded(chain, project_root, original_command) if chain is not None and code == 0 else []
+        recorded = UNRECORDED.format(packages=", ".join(lacking), manifest=chain.manifest) if lacking and chain else ""
         return self._finish(
-            chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}"
+            chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}" + refused_write + recorded
         )
 
     if result.web is not None:
