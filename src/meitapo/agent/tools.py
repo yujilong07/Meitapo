@@ -41,6 +41,7 @@ FIND_LIMIT = 100
 LIVE_EVERY = 0.25  # seconds between updates of a running command's output
 OUTPUT_LIMIT = 4000  # characters of command output the model sees (the end, where errors are)
 COMMAND_TIMEOUT = 120
+SETTLE_AFTER = 6.0  # seconds without output after which a command that announced a server is stopped
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 
 
@@ -575,9 +576,13 @@ def run_command(
     timeout: float = COMMAND_TIMEOUT,
     on_output: Callable[[str], None] | None = None,
     stop: threading.Event | None = None,
+    settle: Callable[[str], bool] | None = None,
+    settle_after: float = SETTLE_AFTER,
 ) -> tuple[int | None, str]:
     """Run an approved command; returns (exit code, or None when it was stopped: the
-    timeout, or `stop` set by the user; the output's end).
+    timeout, or `stop` set by the user, or `settle`: the output so far says what the command was run for is
+    done and it has been quiet for `settle_after` seconds, as a server that said where it listens is; the
+    output's end).
 
     It ends when it exits and its output closes, as `communicate` would, all within the
     timeout; past it, or on `stop`, its whole group is stopped. (A program it starts in the
@@ -598,6 +603,7 @@ def run_command(
     kept = bytearray()  # the end of the output; a command may print gigabytes
     cut = False
     show = on_output
+    last_output = [time.monotonic()]
 
     def read() -> None:
         nonlocal cut, show
@@ -605,6 +611,7 @@ def run_command(
         last = 0.0
         while data := process.stdout.read1(65536):
             kept.extend(data)
+            last_output[0] = time.monotonic()
             if len(kept) > 8 * OUTPUT_LIMIT:
                 del kept[: len(kept) - 4 * OUTPUT_LIMIT]
                 cut = True
@@ -620,6 +627,8 @@ def run_command(
     deadline = time.monotonic() + timeout
     code: int | None = None
     while time.monotonic() < deadline and not (stop is not None and stop.is_set()):
+        if settle is not None and time.monotonic() - last_output[0] >= settle_after and settle(_tail(bytes(kept), cut)):
+            break
         if reader.is_alive():
             reader.join(0.1)
             continue

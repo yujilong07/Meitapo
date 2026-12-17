@@ -258,6 +258,55 @@ def test_a_program_that_closes_its_output_is_still_stopped_at_the_timeout(home: 
     assert code is None and time.monotonic() - started < 3
 
 
+def test_a_command_that_announced_a_server_and_went_quiet_is_stopped_at_once(home: Path):
+    """Qwen3.5 9B (DeskFlow) started `uvicorn ... &` through run_command five times, and each waited out the whole
+    120 seconds: 6 of the run's 8.7 minutes. Whatever the command started is stopped with it, so a server that
+    has said where it listens and printed nothing more has nothing left to wait for."""
+    from meitapo.agent import serving
+
+    serve = "print('Uvicorn running on http://127.0.0.1:8000', flush=True); import time; time.sleep(30)"
+    started = time.monotonic()
+    code, output = run_command(
+        Command(command=f"{shlex.quote(sys.executable)} -c {shlex.quote(serve)}", cwd=home, shown_cwd="~"),
+        timeout=20, settle=serving.announces_server, settle_after=0.5,
+    )  # fmt: skip
+    assert code is None and "running on http://127.0.0.1:8000" in output and time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["GET http://localhost:8000/x 200", "see http://127.0.0.1:8000 for the docs", "listening on port 8000", "done"],
+)
+def test_a_quiet_command_that_only_names_an_address_is_not_taken_for_a_server(text: str):
+    from meitapo.agent import serving
+
+    assert not serving.announces_server(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)", "Listening on http://0.0.0.0:3000",
+        "  ➜  Local:   http://localhost:5173/", "Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...",
+        " * Running on http://127.0.0.1:5000",
+    ],
+)
+def test_the_lines_servers_print_when_they_start(text: str):
+    from meitapo.agent import serving
+
+    assert serving.announces_server(text)
+
+
+def test_a_quiet_command_that_is_no_server_waits_for_its_end(home: Path):
+    from meitapo.agent import serving
+
+    code, output = run_command(
+        Command(command="echo building; sleep 1.5; echo done", cwd=home, shown_cwd="~"),
+        timeout=20, settle=serving.announces_server, settle_after=0.5,
+    )  # fmt: skip
+    assert code == 0 and output.split() == ["building", "done"]
+
+
 def test_a_command_stops_when_the_user_stops_it(home: Path):
     stop = threading.Event()
     threading.Timer(0.3, stop.set).start()

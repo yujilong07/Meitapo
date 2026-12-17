@@ -180,7 +180,11 @@ async def _execute(
         loop.call_soon_threadsafe(self._live_output, chat, answer, call, text)
 
     stop = threading.Event()
-    limit = {"timeout": timeout} if timeout is not None else {}
+    limit: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
+    if not call.app:
+        # A server the model starts is stopped with its command: once it has said where it listens and gone quiet
+        # there is nothing to wait for. The app's own commands are not cut short.
+        limit["settle"] = serving.announces_server
     job = asyncio.ensure_future(asyncio.to_thread(run_command, command, on_output=live, stop=stop, **limit))
     try:
         code, output = await asyncio.shield(job)
@@ -424,6 +428,7 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         code, output = await self._execute(chat, answer, call, command)
         summary = "timed out and was stopped" if code is None else f"exit code {code}"
         if code is None and serving.names_address(output):
+            summary = "was stopped" if serving.announces_server(output) else summary
             summary += (
                 ". The server it started is not running any more: run_command ends all it started, so a request to it "
                 "has to be made by the same command (start it in the background, wait, then request it)"

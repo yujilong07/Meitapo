@@ -109,6 +109,19 @@ def names_address(text: str) -> bool:
     return re.search(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d{2,5}", text) is not None
 
 
+# What a server prints when it starts: a word of starting and, after it on the line, where it listens.
+_ANNOUNCES = re.compile(
+    r"(?:running|listening|serving|started|local)\b[^\n]{0,60}?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d{2,5}",
+    re.IGNORECASE,
+)
+
+
+def announces_server(text: str) -> bool:
+    """The output says a server started and where it listens ("Uvicorn running on http://127.0.0.1:8000"), not that it
+    merely names an address (a request in a test's log, a link in a message)."""
+    return _ANNOUNCES.search(text) is not None
+
+
 def wait_for_server(
     process: subprocess.Popen, output: Output, port: int, busy_before: set[int], wait: float
 ) -> tuple[str, int] | None:
