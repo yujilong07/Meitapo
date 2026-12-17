@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -329,6 +330,65 @@ def test_knows_what_a_command_calls_compose_with():
     commands = ("docker compose -f dev.yml ps", "docker-compose up -d", "sudo podman ps -a", "docker container ls")
     said = [asks.compose for command in commands if (asks := running.asks(command))]
     assert said == ["docker compose -f dev.yml", "docker-compose", "podman compose", "docker compose"]
+
+
+@pytest.mark.parametrize(
+    ("command", "entered"),
+    [
+        ("docker compose exec worker arq --help", [("docker compose", "", "worker", "arq --help")]),
+        (
+            'docker compose -f dev.yml exec -T -e A=1 --index 2 --workdir=/app worker sh -c "arq --help" 2>&1 || true',
+            [("docker compose -f dev.yml", "-e A=1 --workdir=/app", "worker", "sh -c 'arq --help'")],
+        ),
+        ("cd app && sudo docker exec -it -u me shop-db-1 psql -U me", [("", "-u me", "shop-db-1", "psql -U me")]),
+        ("podman container exec web ls; docker-compose exec db ls", [("", "", "web", "ls"), ("docker-compose", "", "db", "ls")]),
+        ('docker compose exec -e A=1 app sh -c "echo $HOME; ls"', [("docker compose", "", "app", "")]),  # not read whole: no guess
+        ("docker compose exec", []),
+        ("docker compose exec -T", []),
+        ("docker compose run worker exec x", []),
+        ("docker compose logs exec", []),
+        ("kubectl exec web -- ls", []),
+    ],
+)
+def test_knows_a_command_that_goes_into_a_container(command: str, entered: list[tuple[str, str, str, str]]):
+    """What compose is called with, the options that a new container takes too, the name, the command."""
+    found = [(one.compose, shlex.join(one.options), one.name, shlex.join(one.words)) for one in running.enters(command)]
+    assert found == entered
+
+
+def test_knows_the_container_a_command_could_not_go_into(tmp_path: Path):
+    """`docker compose exec` says `service "x" is not running` of three things: one that ended, one that loops, and one
+    that runs, when it is given the container's name in place of the service's."""
+    boxes = [
+        service("worker", tmp_path, "exited", code=2), service("loop", tmp_path, "restarting", code=1),
+        service("late", tmp_path, "created"), service("app", tmp_path), service("app-run-1", tmp_path, "exited"),
+        box("alone", "exited", ago(600), mounts=[{"Type": "bind", "Source": str(tmp_path), "Destination": "/app"}]),
+        service("other", Path("/elsewhere"), "exited", code=1),
+    ]  # fmt: skip
+    boxes[2]["state"]["StartedAt"] = "0001-01-01T00:00:00Z"
+    boxes[4]["labels"] |= {"com.docker.compose.service": "app", "com.docker.compose.oneoff": "True"}  # left by `compose run`
+    for one in boxes[:4]:
+        one["name"] = f"/shop-{one['name'].strip('/')}"
+    watcher, now = watch(Engines(boxes)), time.time()
+
+    def shut_out(command: str, since: float = now, output: str = "", cwd: str = ".") -> str | None:
+        found = watcher.shut_out(tmp_path, tmp_path / cwd, since, running.enters(command), output)
+        return found[1].name if found else None
+
+    assert shut_out("docker compose exec worker ls") == "shop-worker" == shut_out("docker exec shop-worker ls")
+    assert shut_out("docker compose exec loop ls") == "shop-loop" and shut_out("docker compose exec late ls") == "shop-late"
+    assert shut_out("docker compose exec shop-worker ls") == "shop-worker" and shut_out("docker exec alone ls") == "alone"
+    assert shut_out("docker compose exec shop-app ls") == "shop-app" == shut_out("docker exec app ls")  # it runs, by another name
+    assert shut_out("docker compose exec app ls") is None and shut_out("docker exec shop-app ls") is None  # these went in
+    assert shut_out("docker compose exec app ls && docker compose exec worker ls") == "shop-worker"
+    assert shut_out("docker compose exec other ls") is None and shut_out("docker compose exec nothing ls") is None
+    # Over since the line began: what ran in it may have ended it, unless the engine says that nothing went in.
+    before = now - 3600
+    assert shut_out("docker compose exec worker kill 1", before) is None
+    assert shut_out("docker compose exec worker ls", before, 'service "worker" is not running') == "shop-worker"
+    # A repository of several programs: the service of this name in the folder beside is not the one that was meant.
+    boxes.append(service("web", tmp_path / "b", "exited", code=1) | {"name": "/b-web"})
+    assert shut_out("docker compose exec web ls", cwd="a") is None and shut_out("docker compose exec web ls", cwd="b") == "b-web"
 
 
 def test_a_look_says_which_services_do_not_work(tmp_path: Path, ports: dict[str, int]):
