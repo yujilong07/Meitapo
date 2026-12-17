@@ -84,6 +84,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         lambda: load_settings().mcp_servers, data_dir() / "logs", on_change=lambda: bus.publish("mcp", servers=hub.status())
     )
     threading.Thread(target=hub.refresh, name="meitapo-mcp", daemon=True).start()  # servers start meanwhile
+    watcher = Watcher()
     chats = ChatService(
         bus,
         lambda: runtime.base_url,
@@ -104,6 +105,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
         resume_interrupted=True,
         name_chats=True,
         reviewer=runtime.review_session,
+        containers=watcher,
     )
     # What goes to the model is hidden and noted: the app's own secrets, and the values in the projects' .env files.
     project_secrets = tomodel.ProjectSecrets(lambda: [Path(project.path) for project in chats.projects.projects])
@@ -125,7 +127,7 @@ def run(*, window: bool = True, port: int | None = None, debug: bool = False) ->
             bus=bus, runtime=runtime, chats=chats, token=token, port=port, static_dir=STATIC_DIR, reviews=reviews,
             pick_folder=picker if window else None, pick_model=picker.model_file if window else None,
             mcp=hub, market=ModelMarket(runtime, bus), notify=notifier, open_folder=open_in_file_manager,
-            github=github, pulls=pulls, previews=previews, explainer=explainer, running=Watcher(),
+            github=github, pulls=pulls, previews=previews, explainer=explainer, running=watcher,
             jira=JiraService(account=lambda: account_of(load_settings().jira)),
         )  # fmt: skip
     )

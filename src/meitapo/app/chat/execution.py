@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+from meitapo import running
 from meitapo.agent import guard, hooks as userhooks, mcp, permissions, sandbox, serving, staging, toolchains, web
 from meitapo.agent.changes import Change, ChangeError, ChangeView, view as _view
 from meitapo.agent.tools import QUOTED, Command, Toolbox, applied_message, run_command
@@ -33,6 +34,7 @@ from meitapo.app.chat.notes import (
     RULE_DENIED,
     STOPPED,
     STOP_WAIT,
+    KEPT_OUT,
     READ_ONLY,
     UNRECORDED,
     WRITES,
@@ -168,6 +170,38 @@ def _plain(command: str) -> bool:
     """One command, with no pipe, no list and no background marker of its own (outside quotes): the example
     can follow it."""
     return not re.search(r"[&;|\n]", QUOTED.sub("", command))
+
+
+FELL_CHARS = 2000  # of the output of the containers that fell, shared among them: a diagnosis reads the last 3000
+
+
+def _came_to(came: running.Started) -> str:
+    """What a command's containers came to, as facts after its output. The last line names each that fell with the last
+    thing it said: it is what a check compares to tell the same failure from the next one."""
+
+    def names(some: Iterable[running.Container]) -> str:
+        return ", ".join(sorted(c.service or c.name for c in some))
+
+    text = ""
+    if came.up or came.finished or came.fell:
+        text = f"\n[Meitapo] The containers it started, {running.AFTER_START:.0f} s later. Running: {names(came.up) or 'none'}."
+    if came.finished:
+        text += f" Ended with exit code 0: {names(came.finished)}."
+    last = []
+    for container, log in came.fell:
+        name, lines = container.service or container.name, [line.strip() for line in log.splitlines() if line.strip()]
+        how = "starts again and again" if container.running else f"ended with exit code {container.exit_code}"
+        text += f"\n--- {name} {how}. The end of its output:\n{_clip_start(log.strip(), FELL_CHARS // len(came.fell))}"
+        last.append(f"{name} ({lines[-1][:200] if lines else how})")
+    shut = [c for c in (*came.up, *(c for c, _ in came.fell)) if c.kept_out]
+    if shut:
+        where = "; ".join(f"{', '.join(c.kept_out)} in {c.service or c.name}" for c in shut)
+        text += KEPT_OUT.format(where=where, example=shut[0].kept_out[0])
+    return text + (f"\nNot running: {'; '.join(last)}" if last else "")
+
+
+def _clip_start(text: str, limit: int) -> str:
+    return text if len(text) <= limit else "[…] " + text[-limit:].partition("\n")[2]
 
 
 _READ_ONLY_FAILURE = re.compile(r"read-only file ?system|EROFS", re.IGNORECASE)
@@ -438,7 +472,15 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
                 self._keep_rules(offers)
                 call.command = call.command.model_copy(update={"rules": [rule.pattern for rule in offers]})
             call.command = call.command.model_copy(update={"suggest": [], "scopes": []})
+        began = time.time()
         code, output = await self._execute(chat, answer, call, command)
+        fell = False
+        if code == 0 and self._containers is not None and permissions.runs(original_command, running.PROGRAMS):
+            folder = project_root if command.cwd.is_relative_to(project_root) else command.cwd
+            came = await asyncio.to_thread(self._containers.after_start, folder, began - 1)
+            fell = bool(came.fell)
+            output += _came_to(came)
+            call.command = call.command.model_copy(update={"output": output})
         summary = "timed out and was stopped" if code is None else f"exit code {code}"
         if code is None and serving.names_address(output):
             summary = "was stopped" if serving.announces_server(output) else summary
@@ -456,7 +498,8 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
         lacking = toolchains.unrecorded(chain, project_root, original_command) if chain is not None and code == 0 else []
         recorded = UNRECORDED.format(packages=", ".join(lacking), manifest=chain.manifest) if lacking and chain else ""
         return self._finish(
-            chat, answer, call, "done" if code == 0 else "error", environment + f"[{summary}]\n{output}" + refused_write + recorded
+            chat, answer, call, "done" if code == 0 and not fell else "error",
+            environment + f"[{summary}]\n{output}" + refused_write + recorded,
         )
 
     if result.web is not None:

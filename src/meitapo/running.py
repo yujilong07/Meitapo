@@ -23,6 +23,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,8 @@ from meitapo.errors import Refusal
 from meitapo.hardware.types import Note
 
 ENGINES = ("docker", "podman")
+PROGRAMS = (*ENGINES, "docker-compose", "podman-compose", "nerdctl")  # the commands that start containers
+AFTER_START = 8.0  # seconds a container is watched once it started: one that cannot work dies in the first few
 LIST_TIMEOUT = 10.0  # seconds: an engine that is up answers at once; one that hangs is down
 INSPECT_TIMEOUT = 20.0
 LOG_TIMEOUT = 20.0
@@ -56,8 +59,10 @@ EVERY_ADDRESS = ("", "0.0.0.0", "::")
 # whole, since a container with no health check has no `Health` to name (the engine fails a template that does).
 _TEMPLATE = (
     '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"state":{{json .State}},'
-    '"labels":{{json .Config.Labels}},"mounts":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}}}'
+    '"labels":{{json .Config.Labels}},"mounts":{{json .Mounts}},"ports":{{json .NetworkSettings.Ports}},'
+    '"label":{{json .ProcessLabel}}}'
 )
+_USERS_OWN = re.compile(r"_home(?:_dir)?_t$|^user_tmp_t$")  # labels no confined container reads
 _ID = re.compile(r"[0-9a-f]{64}")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _TIME = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$")
@@ -97,6 +102,18 @@ class Container(BaseModel):
     health: str  # "", healthy, unhealthy, starting
     listens: tuple[Listen, ...]
     started: float  # 0 when it never ran
+    exit_code: int = 0  # of one that does not run
+    kept_out: tuple[str, ...] = ()  # where in it folders are mounted that SELinux keeps it from reading
+
+
+class Started(BaseModel):
+    """The containers a command started, some seconds later."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    up: tuple[Container, ...] = ()
+    finished: tuple[Container, ...] = ()  # ended by themselves with 0: a job that did its work
+    fell: tuple[tuple[Container, str], ...] = ()  # ended with an error, or start again and again; with their output
 
 
 class Engine(BaseModel):
@@ -272,6 +289,35 @@ def _belongs(raw: dict, root: str) -> bool:
     )  # fmt: skip
 
 
+def _enforcing() -> bool:
+    try:
+        return Path("/sys/fs/selinux/enforce").read_text().strip() == "1"
+    except OSError:
+        return False
+
+
+def _label(path: str) -> str:
+    """The type SELinux gave a folder (`user_home_t`), "" when it has none or the system does not tell."""
+    try:
+        parts = os.getxattr(path, "security.selinux").decode(errors="replace").strip("\0").split(":")
+    except (OSError, AttributeError):  # no SELinux, or no such call on this system
+        return ""
+    return parts[2] if len(parts) > 2 else ""
+
+
+def _kept_out(raw: dict) -> tuple[str, ...]:
+    """Where the container has folders of the user's that SELinux keeps it from reading: the container is confined, and
+    the folder has a label of the user's home. Mounted with `z` it gets a label that containers read."""
+    confined = str(raw.get("label") or "").split(":")
+    mounts = raw.get("mounts")
+    if len(confined) < 3 or confined[2] != "container_t" or not isinstance(mounts, list) or not _enforcing():
+        return ()
+    return tuple(
+        str(m.get("Destination") or "") for m in mounts
+        if isinstance(m, dict) and m.get("Type") == "bind" and _USERS_OWN.search(_label(str(m.get("Source") or "")))
+    )  # fmt: skip
+
+
 def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | None:
     identity, name = raw.get("id"), raw.get("name")
     if not isinstance(identity, str) or not _ID.fullmatch(identity) or not isinstance(name, str):
@@ -287,6 +333,7 @@ def _container(engine: Literal["docker", "podman"], raw: dict) -> Container | No
         service=str(labels.get(COMPOSE_SERVICE) or ""), state=state, running=state in ("running", "restarting"),
         health=str(health.get("Status") or "") if isinstance(health, dict) else "",
         listens=_published(raw.get("ports")), started=_epoch(said.get("StartedAt")),
+        exit_code=said["ExitCode"] if isinstance(said.get("ExitCode"), int) else 0, kept_out=_kept_out(raw),
     )  # fmt: skip
 
 
@@ -344,6 +391,32 @@ class Watcher:
             if isinstance(raw, dict) and _belongs(raw, root) and (one := _container(name, raw)) is not None:
                 ours.append(one)
         return ours, Engine(name=name, state="ok")
+
+    def after_start(self, folder: Path, since: float, wait: float = AFTER_START, step: float = 1.0) -> Started:
+        """What became of the folder's containers started after `since` (seconds since 1970), once they were watched for
+        `wait` seconds (less when none runs any more). Never raises: an engine that does not answer has none."""
+        root, deadline = os.path.realpath(folder), time.monotonic() + wait
+        first: dict[str, float] = {}  # when each was first seen to have started: later again, it was restarted
+        again: set[str] = set()
+        while True:
+            mine = [c for name in ENGINES if (path := self._which(name)) for c in self._ask(name, path, root)[0]]  # type: ignore[arg-type]
+            mine = list({c.id: c for c in mine if c.started >= since}.values())  # `docker` may be podman by another name
+            again |= {c.id for c in mine if c.state == "restarting" or first.setdefault(c.id, c.started) != c.started}
+            if not any(c.running for c in mine) or time.monotonic() >= deadline:
+                break
+            time.sleep(step)
+        fell = [c for c in mine if c.id in again or (not c.running and c.exit_code != 0)]
+        left = [c for c in mine if c not in fell]
+        return Started(
+            up=tuple(c for c in left if c.running), finished=tuple(c for c in left if not c.running),
+            fell=tuple((c, self._end_of(folder, c)) for c in fell),
+        )  # fmt: skip
+
+    def _end_of(self, folder: Path, container: Container) -> str:
+        try:
+            return self.log(folder, container.engine, container.id)
+        except Refusal:
+            return ""  # gone since
 
     def log(self, folder: Path, engine: str, container_id: str) -> str:
         """The end of a container's output, for a container the project's own list holds. A Refusal otherwise."""

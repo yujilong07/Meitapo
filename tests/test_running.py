@@ -189,6 +189,64 @@ def watch(engines: Engines) -> running.Watcher:
 COMPOSE = "com.docker.compose.project.working_dir"
 
 
+def test_says_which_of_the_started_containers_fell(tmp_path: Path):
+    """`docker compose up -d` exits 0 as soon as the containers were started; one that cannot work dies a second later."""
+    labels = {COMPOSE: str(tmp_path)}
+    boxes = [
+        box("db", labels=labels), box("worker", labels=labels), box("loop", labels=labels), box("migrate", labels=labels),
+        box("old", "exited", "2026-12-16T10:00:00Z", labels=labels),  # fell yesterday: not this command's
+        box("other", "exited", labels={COMPOSE: "/elsewhere"}),
+    ]  # fmt: skip
+    engines = Engines(docker=boxes)
+    looks = 0
+
+    def later(argv: list[str], timeout: float, merge: bool = False) -> subprocess.CompletedProcess[str]:
+        nonlocal looks
+        looks += argv[1] == "ps"
+        if looks == 2:
+            boxes[1]["state"] |= {"Status": "exited", "ExitCode": 2}
+            boxes[2]["state"] |= {"StartedAt": "2026-12-17T10:00:03Z"}  # started again by its restart policy
+            boxes[3]["state"] |= {"Status": "exited", "ExitCode": 0}  # a job that did its work
+        return engines(argv, timeout, merge)
+
+    watcher = running.Watcher(runner=later, which=engines.which)
+    seen = watcher.after_start(tmp_path, since=running._epoch("2026-12-17T10:00:00Z"), wait=0.3, step=0.05)
+    assert [c.name for c in seen.up] == ["db"] and [c.name for c in seen.finished] == ["migrate"]
+    assert [(c.name, c.exit_code, log) for c, log in seen.fell] == [("worker", 2, engines.log), ("loop", 0, engines.log)]
+
+
+@pytest.mark.parametrize(
+    ("enforcing", "confined", "kind", "kept"),
+    [
+        (True, "system_u:system_r:container_t:s0:c1,c2", "user_home_t", ("/app",)),
+        (True, "system_u:system_r:container_t:s0:c1,c2", "container_file_t", ()),  # mounted with `:z`: relabelled
+        (True, "", "user_home_t", ()),  # the engine does not confine it
+        (False, "system_u:system_r:container_t:s0:c1,c2", "user_home_t", ()),
+        (True, "system_u:system_r:container_t:s0:c1,c2", "", ()),  # no label, or not told: nothing is claimed
+    ],
+)
+def test_knows_a_folder_the_system_keeps_a_container_from_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enforcing: bool, confined: str, kind: str, kept: tuple[str, ...]
+):
+    """Fedora and its like: a folder of the user's home mounted in a container is not readable there, for root either.
+    The program says "permission denied" or "no module named", as if its own code were wrong."""
+    monkeypatch.setattr(running, "_enforcing", lambda: enforcing)
+    monkeypatch.setattr(running, "_label", lambda path: kind)
+    one = box("app", mounts=[
+        {"Type": "bind", "Source": str(tmp_path), "Destination": "/app"}, {"Type": "volume", "Source": "/v", "Destination": "/data"},
+    ], label=confined)  # fmt: skip
+    (seen,) = watch(Engines([one])).look(tmp_path).containers
+    assert seen.kept_out == kept
+
+
+def test_a_command_that_started_no_container_is_not_waited_for(tmp_path: Path):
+    engines = Engines(docker=[box("db", started="2026-12-16T10:00:00Z", labels={COMPOSE: str(tmp_path)})])
+    began = time.monotonic()
+    seen = watch(engines).after_start(tmp_path, since=running._epoch("2026-12-17T10:00:00Z"), wait=30)
+    assert time.monotonic() - began < 5 and seen == running.Started()
+
+
+
 def test_a_compose_project_of_the_folder_is_found(tmp_path: Path):
     ours = box("shop-db-1", labels={COMPOSE: str(tmp_path), "com.docker.compose.service": "db"}, health="healthy",
               ports={"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "5433"}], "6379/tcp": None})  # fmt: skip
