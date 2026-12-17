@@ -2726,7 +2726,7 @@ knew only names that start with `.env`. A secret under a name that says nothing 
 
 A pull request is marked where it shows on the graph: on its branch's last commit and on the commit that merged it. The
 commit's pane says where it is (state, checks, review, description, its page); a list in the header holds all of the
-newest 50, those whose commits are not fetched too. It only reads. Nothing is given to the model.
+open ones and the newest 50, those whose commits are not fetched too. It only reads. Nothing is given to the model.
 
 The list is asked of GitHub when the history opens and on "Read again", as a git client does, not behind a button of its
 own: the repository is the user's and nothing is written. Not on each return to the window. A gh that is not there is

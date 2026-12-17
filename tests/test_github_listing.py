@@ -43,8 +43,12 @@ def done(code: int, out: str = "", err: str = "") -> subprocess.CompletedProcess
 
 
 class Gh:
-    def __init__(self, answer: subprocess.CompletedProcess[str] | None = None, remote: str = "git@github.com:owner/repo.git") -> None:
+    def __init__(
+        self, answer: subprocess.CompletedProcess[str] | None = None, remote: str = "git@github.com:owner/repo.git",
+        still_open: subprocess.CompletedProcess[str] | None = None,
+    ) -> None:  # fmt: skip
         self.answer = answer or done(0, json.dumps([OPEN, MERGED]))
+        self.still_open = still_open  # what `--state=open` answers; None: as the others
         self.remote = remote
         self.asked: list[list[str]] = []
 
@@ -52,7 +56,7 @@ class Gh:
         if argv[0] == "git":
             return done(0, self.remote + "\n") if self.remote else done(2, "", "no such remote")
         self.asked.append(argv)
-        return self.answer
+        return self.still_open if self.still_open and "--state=open" in argv else self.answer
 
 
 @pytest.fixture
@@ -97,8 +101,23 @@ def test_the_list_is_asked_of_the_projects_repository(system_gh, tmp_path: Path)
     gh = Gh()
     repo, listed = service(tmp_path, gh).pulls(tmp_path)
     assert repo == "owner/repo" and [p.number for p in listed] == [12, 11]
-    (argv,) = gh.asked  # one call: no login probe, nothing else
-    assert argv[:5] == ["/usr/bin/gh", "pr", "list", "--repo=owner/repo", "--state=all"]
+    assert [a[:5] for a in gh.asked] == [  # the list only: no login probe
+        ["/usr/bin/gh", "pr", "list", "--repo=owner/repo", f"--state={state}"] for state in ("open", "all")
+    ]
+
+
+def test_an_old_open_one_is_not_lost_behind_newer_ones(system_gh, tmp_path: Path):
+    """The newest of all states may leave out one that is still open."""
+    old = {**OPEN, "number": 2}
+    gh = Gh(done(0, json.dumps([OPEN | {"state": "MERGED"}, MERGED])), still_open=done(0, json.dumps([old])))
+    listed = service(tmp_path, gh).pulls(tmp_path)[1]
+    assert [(p.number, p.state) for p in listed] == [(12, "merged"), (11, "merged"), (2, "open")]
+
+
+def test_one_from_a_fork_is_said_to_be():
+    """A plain `git fetch` does not bring its commits."""
+    listed = listing.parse_list(json.dumps([{**OPEN, "isCrossRepository": True}, MERGED]))
+    assert [p.fork for p in listed] == [True, False]
 
 
 @pytest.mark.parametrize(

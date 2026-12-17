@@ -61,7 +61,7 @@
         <button disabled={!hash} onclick={() => onpick(hash)}>
           <span class="line"><PullChip {pull} label={t(`history.pr.state.${pull.state}`)} /><span class="title">{pull.title}</span></span>
           <span class="meta">#{pull.number} · {pull.branch} → {pull.base}{pull.author ? ` · ${pull.author}` : ""}</span>
-          {#if !hash}<span class="meta">{t("history.pr.not_here")}</span>{/if}
+          {#if !hash}<span class="meta">{t(pull.fork ? "history.pr.from_fork" : "history.pr.not_here")}</span>{/if}
         </button>
         {#if pull.url}
           <a href={pull.url} target="_blank" rel="noopener noreferrer" title={t("history.pr.link")} aria-label={t("history.pr.link")}>

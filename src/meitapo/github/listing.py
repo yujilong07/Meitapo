@@ -13,11 +13,11 @@ from meitapo.errors import Refusal
 from meitapo.github.cli import ISSUE_TIMEOUT, Runner, last_line, run
 from meitapo.github.merge import NOT_LOGGED_IN, read_checks
 
-LIMIT = 50  # the newest pull requests read
+LIMIT = 50  # open ones read, and as many of the newest
 BODY_LENGTH = 4000  # characters of a description kept
 _FIELDS = (
     "number,title,state,isDraft,author,baseRefName,headRefName,headRefOid,mergeCommit,url,"
-    "reviewDecision,statusCheckRollup,body"
+    "reviewDecision,statusCheckRollup,body,isCrossRepository"
 )
 _REVIEWS = {"APPROVED": "approved", "CHANGES_REQUESTED": "changes_requested", "REVIEW_REQUIRED": "required"}
 
@@ -31,6 +31,7 @@ class Listed(BaseModel):
     author: str
     base: str
     branch: str  # the one it brings
+    fork: bool  # that branch is in another repository: a plain fetch does not bring it
     head: str  # that branch's last commit
     merge: str  # the commit that brought it into the base, once merged
     url: str  # its page; "" when gh gave no github.com address
@@ -70,6 +71,7 @@ def _parse(item: object) -> Listed | None:
         author=str(author.get("login") or "") if isinstance(author, dict) else "",
         base=str(item.get("baseRefName") or ""),
         branch=str(item.get("headRefName") or ""),
+        fork=item.get("isCrossRepository") is True,
         head=str(item.get("headRefOid") or ""),
         merge=str(merged.get("oid") or "") if isinstance(merged, dict) else "",
         url=url if url.startswith("https://github.com/") else "",
@@ -82,8 +84,14 @@ def _parse(item: object) -> Listed | None:
 
 
 def list_pulls(binary: str, repo: str, runner: Runner = run) -> tuple[Listed, ...]:
-    """The newest pull requests of `repo` (owner/name), open or not."""
-    argv = [binary, "pr", "list", f"--repo={repo}", "--state=all", f"--limit={LIMIT}", f"--json={_FIELDS}"]
+    """The pull requests of `repo` (owner/name), the newest number first: those still open, however old, and
+    the newest of all."""
+    found = {p.number: p for state in ("open", "all") for p in _list(binary, repo, state, runner)}
+    return tuple(found[number] for number in sorted(found, reverse=True))
+
+
+def _list(binary: str, repo: str, state: str, runner: Runner) -> tuple[Listed, ...]:
+    argv = [binary, "pr", "list", f"--repo={repo}", f"--state={state}", f"--limit={LIMIT}", f"--json={_FIELDS}"]
     try:
         done = runner(argv, "", ISSUE_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as exc:

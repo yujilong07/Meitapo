@@ -659,6 +659,7 @@ export interface GitPull {
   author: string;
   base: string;
   branch: string; // the one it brings
+  fork: boolean; // that branch is in another repository
   head: string; // that branch's last commit
   merge: string; // the commit that brought it into the base, once merged
   url: string; // "" when there is no page to open

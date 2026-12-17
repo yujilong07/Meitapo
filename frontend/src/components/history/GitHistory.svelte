@@ -39,6 +39,7 @@
   let pullsNote = $state<string | null>(null); // why there is no list of them
   let listed = $state(false); // the list of pull requests is open
   let pullsButton: HTMLElement | undefined = $state();
+  const id = $derived(project.id); // the project object is new each time the projects are told
   // the reader is over the window only while there is something to read; then the keys are its own
   const reader = $derived(reading !== null && !!detail?.files.length);
 
@@ -133,7 +134,7 @@
     }
   }
   $effect(() => {
-    void project.id;
+    void id;
     untrack(() => {
       pulls = pullsNote = null;
       listed = false;
@@ -152,6 +153,11 @@
 
   function pick(hash: string) {
     listed = false;
+    // a filter may leave its row out, or show no commit at all: the choice is shown without it
+    if (filtered && !rows.includes(hash)) {
+      branch = search = path = "";
+      filters = JSON.stringify([project.id, "", "", ""]); // so that the next read keeps the commit chosen here
+    }
     follow(hash);
     list?.querySelector(`[data-row="${hash}"]`)?.scrollIntoView({ block: "nearest" });
   }
@@ -175,7 +181,7 @@
   function keydown(event: KeyboardEvent) {
     if (reader || event.defaultPrevented) return; // the reader takes the keys
     // in a field the arrows move the caret, in the commit's pane they scroll its diff
-    const taken = !!(event.target as HTMLElement).closest("input, select, textarea, .side");
+    const taken = !!(event.target as HTMLElement).closest("input, select, textarea, .side, .pulls");
     if (event.key === "Escape" && listed) listed = false;
     else if (event.key === "Escape") onclose();
     else if (!taken && event.key === "ArrowDown") move(1);

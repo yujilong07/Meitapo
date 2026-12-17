@@ -147,6 +147,7 @@ def test_a_suggested_branch_is_the_title_as_a_name_and_is_numbered_past_the_take
      ("id_rsa", True), ("id_ed25519", True), (".npmrc", True), ("credentials.json", True), ("secrets.yml", True),
      ("prod.env", True), ("config/production.env", True), (".ENV", True), ("Secrets.yaml", True), ("server.KEY", True),
      (".envrc", True), ("service-account.json", True), ("Service_Account-prod.json", True),
+     ("serviceAccountKey.json", True), ("firebase-service-account.json", True), ("shop-firebase-adminsdk-x1.json", True),
      (".env.example", False), ("example.env", False), ("prod.env.sample", False), ("vite-env.d.ts", False),
      ("id_ed25519.pub", False), ("app.py", False), ("keyboard.py", False), ("README.md", False)],
 )  # fmt: skip

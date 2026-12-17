@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 import httpx
-from webkit_driver import Report, Window, settle, start_core
+from webkit_driver import Core, Report, Window, settle, start_core
 
 from meitapo import history
 from meitapo.app.chat import Message
@@ -143,6 +143,7 @@ class Github(GithubService):
     def __init__(self) -> None:
         super().__init__(runner=self.answer)
         self.folder = Path()  # the shop, once it is made
+        self.asked = 0
 
     def program(self) -> str | None:
         return "gh"
@@ -150,6 +151,7 @@ class Github(GithubService):
     def answer(self, argv: list[str], stdin: str, timeout: float) -> subprocess.CompletedProcess[str]:
         if argv[0] == "git":
             return cli.run(argv, stdin, timeout)
+        self.asked += 1
         listed = subprocess.run(
             ["git", "-C", str(self.folder), "log", "--all", "--format=%s%x00%H"], capture_output=True, text=True, check=True
         ).stdout
@@ -167,7 +169,7 @@ class Github(GithubService):
         pulls = [
             pull(5, "A cheaper price for the first week", "OPEN", at["Start the shop"], isDraft=True,
                  statusCheckRollup=[{"name": "tests", "status": "COMPLETED", "conclusion": "FAILURE"}]),
-            pull(4, "Gift cards", "OPEN", "d" * 40),
+            pull(4, "Gift cards", "OPEN", "d" * 40, isCrossRepository=True),
             pull(3, "Discounts for regular buyers", "MERGED", at["Add discounts for regular buyers"], at["Merge discounts"],
                  reviewDecision="APPROVED", statusCheckRollup=passed, body="Ten percent from the fifth order on."),
         ]  # fmt: skip
@@ -180,7 +182,7 @@ CLICK_PULLS = "document.querySelector('.history .prs').click()"
 ENTRY = "[...document.querySelectorAll('.pulls .item')].find((i) => i.textContent.includes('#%d'))"
 
 
-def pull_requests(report: Report, window: Window) -> None:
+def pull_requests(report: Report, window: Window, core: Core, github: Github) -> None:
     window.until("!!document.querySelector('.history .commit .chip')")
     marked = window.ev(
         "Object.fromEntries([...document.querySelectorAll('.history .commit')].filter((c) => c.querySelector('.chip'))"
@@ -194,10 +196,25 @@ def pull_requests(report: Report, window: Window) -> None:
     report.check("all of them are listed", window.ev("document.querySelectorAll('.pulls .item').length") == 3)
     report.check(
         "one whose commits are not here says so, with its page",
-        window.ev(f"{ENTRY % 4}.querySelector('button').disabled && {ENTRY % 4}.textContent.includes('not fetched')")
+        window.ev(f"{ENTRY % 4}.querySelector('button').disabled && {ENTRY % 4}.textContent.includes('From a fork')")
         and window.ev(f"{ENTRY % 4}.querySelector('a').href + ' ' + {ENTRY % 4}.querySelector('a').target")
         == "https://github.com/owner/shop/pull/4 _blank",
     )
+    asked = github.asked
+    core.chats.bus.publish("projects", projects=core.chats.project_views())  # as when a task writes a file
+    settle(1.0)
+    report.check(
+        "the list stays when the project changes, and GitHub is not asked again",
+        window.ev("!!document.querySelector('.pulls .item')") and github.asked == asked,
+        f"asked {github.asked - asked} more",
+    )
+    if not window.ev("!!document.querySelector('.pulls')"):
+        window.ev(CLICK_PULLS)
+        window.until("!!document.querySelector('.pulls .item')")
+    before = window.ev(TITLE)
+    window.ev("(() => { const b = document.querySelector('.pulls button:not([disabled])'); b.focus(); b.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); return true; })()")
+    settle(0.5)
+    report.check("arrows in the list leave the chosen commit alone", window.ev(TITLE) == before, f"{before} -> {window.ev(TITLE)}")
     window.ev(ESCAPE)
     report.check("Escape closes the list, not the history", window.until("!document.querySelector('.pulls')") and window.ev("!!document.querySelector('.history')"))
     window.ev(CLICK_PULLS)
@@ -209,6 +226,19 @@ def pull_requests(report: Report, window: Window) -> None:
         "choosing one opens its commit, with the pull request on it",
         all(part in card for part in ("merged", "#3", "discounts → main", "2 checks passed", "Review: approved", "Open on GitHub")),
         card,
+    )
+    row(window, "Start the shop")
+    window.until(f"{TITLE} === 'Start the shop'")
+    window.set_field(".history input[placeholder='Search messages']", "no such words")
+    window.until("!!document.querySelector('.history .empty')")
+    window.ev(CLICK_PULLS)
+    window.until("!!document.querySelector('.pulls .item')")
+    window.ev(f"{ENTRY % 3}.querySelector('button').click()")
+    settle(1.5)
+    report.check(
+        "one chosen under a filter that hides it is shown",
+        window.ev(TITLE) == "Merge discounts" and window.ev("document.querySelector(\".history input[placeholder='Search messages']\").value") == "",
+        window.ev(TITLE),
     )
     row(window, "Start the shop")
     window.until(f"{TITLE} === 'Start the shop'")
@@ -494,7 +524,7 @@ def main(out: Path) -> int:
         window.until("!document.querySelector('.reader')")
         (folder / "big.txt").unlink()
 
-        pull_requests(report, window)
+        pull_requests(report, window, core, github)
         explained(report, window, folder, model, core.chats.bus)
         large_and_odd_changes(report, window, folder)
 

@@ -11,7 +11,8 @@ from pathlib import PurePosixPath
 _SECRET_NAMES = (
     ".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_dsa*",
     "id_ecdsa*", "id_ed25519*", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials", "credentials.*",
-    "secrets.*", "*.secret", "*.secrets", "service-account*.json", "service_account*.json",
+    "secrets.*", "*.secret", "*.secrets", "*service-account*.json", "*service_account*.json", "*serviceaccount*.json",
+    "*-firebase-adminsdk-*.json",
 )  # fmt: skip
 _NOT_SECRET = (
     ".env.example", ".env.sample", ".env.template", ".env.dist", "example.env", "sample.env", "template.env",
