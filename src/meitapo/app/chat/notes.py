@@ -199,6 +199,17 @@ KEPT_OUT = (
 NO_SERVICES = "\n[Meitapo] No service of the compose file has a container now: `{compose} up -d --build` makes and starts them."
 
 
+# Said of `docker exec` and `docker compose exec`, when what they were to run in does not run. The engine says no more than that.
+NOT_ENTERED = (
+    "\n[Meitapo] `exec` runs a command inside a container that is running, and {name} is not: it {how}. "
+    "`{command}` runs it in a new container of the same image."
+)
+
+
+# And when it runs, but has another name there: compose goes by the service's, the engine by the container's.
+OTHER_NAME = "\n[Meitapo] The container {name} is running, {service}: `{command}` goes into it."
+
+
 # A container that does not work, looked at after a change of a file: its output is older, so it says nothing of the change.
 STALE = "\nWhat {names} wrote is from before the last change of {file}. `{command}` starts {names} again with the change."
 
