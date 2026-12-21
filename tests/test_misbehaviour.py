@@ -143,8 +143,17 @@ never come back unnoticed. No real model and no network: the whole file runs in 
     installs the package that a wrong address      the end of an output keeps the project's own lines,
     asks for, takes it out, installs it again      and a container's failure says what the compose file
     (Qwen3.5 9B, DeskFlow: psycopg2)               gives the settings that those lines read
+    makes a new file with edit_file and an empty   nothing to replace in a file that is not there, or is
+    old_text (Qwen3.5 9B, DeskFlow)                empty: new_text is the file
+    changes the CMD of a Dockerfile again and      a container's failure says what it ran, and the line of
+    again while the compose file's `command:`      the compose file whose `command:` that is
+    runs (Qwen3.5 9B, DeskFlow)
+    sends command after command into a container   told that `exec` needs one that runs, and the command
+    that has ended (Qwen3.5 9B, DeskFlow)          that runs the same in a new container of its image
     (the app) installs on the computer a package   not for a container: the diagnosis sees the compose
     that a container lacks                         file, the manifest and the project's file it names
+    reports a service as working that the list     not at work: the result gives the words of the health
+    shows `(unhealthy)` (Qwen3.5 9B, DeskFlow)     check that fails, and a last check does not pass
     looks at containers after an edit that they    told that what they wrote is from before the change,
     have not run with (Qwen3.5 9B, DeskFlow)       with the command that starts them again
     repairs the code for what the computer does    told that SELinux keeps the containers from
@@ -933,6 +942,38 @@ def test_a_list_of_what_runs_is_no_passed_check(home: Path, tmp_path: Path):
     assert [m.detail["reason"] for m in chat.messages if m.kind == "stuck"] == ["check_failed"]
 
 
+def test_reports_a_service_whose_health_check_fails_as_working(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): "App works", with `(unhealthy)` beside it in the list. The check in its Dockerfile
+    needs a package that the image has not. The last check says so, in the words of the health check."""
+    tool, command = _engine(home)
+    said = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'requests'\n"
+
+    class Unwell(_Containers):
+        def _started(self, since: float) -> running.Started:
+            came = super()._started(since)
+            if came.fell:
+                return came
+            app = came.up[1].model_copy(update={"service": "app", "health": "unhealthy"})
+            well = "requests" in (self.folder / "Dockerfile").read_text()
+            return came.model_copy(update={"up": (*came.up, app)} if well else {"unwell": ((app, said),), "last": {app.id: since}})
+
+    (tool / "Dockerfile").write_text("FROM python\nRUN pip install fastapi\n")
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    fix = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "arq run worker", "new_text": "arq worker"})
+    add = call("edit_file", {"path": "~/tool/Dockerfile", "old_text": "fastapi", "new_text": "fastapi requests"})
+    chat, _ = run_task(
+        home, tmp_path, "У ~/tool контейнери не запускаються. Виправ.",
+        [sse(fix), sse(up), words("Усе працює."), sse(add), sse(up), words("Готово."), words("Тепер працюють.")],
+        guided=[json.dumps({"command": command.replace("up -d", "ps")})], trusted=(("tool", "auto"),), containers=Unwell(tool),
+    )  # fmt: skip
+    ran = [(c.app, c.status, c.output) for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    assert [(app, status) for app, status, _ in ran] == [(True, "error"), (False, "error"), (True, "error"), (False, "done"), (True, "done")]
+    last = ran[2][2]
+    assert "app runs, but its health check" in last and "No module named 'requests'" in last and "HEALTHCHECK" in last
+    assert last.rstrip().splitlines()[-1] == "Unhealthy: app (ModuleNotFoundError: No module named 'requests')"
+    assert chat.messages[-1].content == "Тепер працюють." and kinds(chat, "stuck") == []
+
+
 def test_an_empty_list_of_what_runs_is_no_passed_repair(home: Path, tmp_path: Path):
     """Seen with Qwen3.5 9B (DeskFlow): it took the containers down, was stopped there, and the app's last check,
     `docker compose ps`, passed on an empty list. Nothing of the project worked. At the start of a repair the same list
@@ -1094,6 +1135,103 @@ def test_installs_the_package_a_wrong_address_asks_for(home: Path, tmp_path: Pat
     assert 'database.py", line 4, in init_db\n    engine = create_async_engine(URL)' in first.output
     assert "DATABASE_URL (read in app/database.py): compose.yml gives the containers postgresql://postgres/desk (line 4)" in first.output
     assert first.output.splitlines()[-1].startswith("Not running: app (ModuleNotFoundError")  # what a check compares
+
+
+def test_edits_a_file_that_is_not_there_to_make_it(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): it made `app/workers/__init__.py` with edit_file and an empty old_text. The file "does
+    not exist", it was told, and that was the failure that closed its tools. Nothing to replace in a file that is not
+    there, or is empty: new_text is the file. Where the file has text an empty old_text still says nothing."""
+    project = home / "project"
+    (project / "empty.py").write_text("")
+    (project / "full.py").write_text("x = 1\n")
+    made = call("edit_file", {"path": "~/project/pkg/__init__.py", "old_text": "", "new_text": "from pkg.main import run\n"})
+    filled = call("edit_file", {"path": "~/project/empty.py", "old_text": "", "new_text": "y = 2\n"})
+    refused = call("edit_file", {"path": "~/project/full.py", "old_text": "", "new_text": "z = 3\n"})
+    lost = call("edit_file", {"path": "~/project/gone.py", "old_text": "a = 1", "new_text": "a = 2"})
+    steps = [sse(made), sse(filled), sse(refused), sse(lost), words("Створив.")]
+    chat, _ = run_task(home, tmp_path, "створи пакет pkg у ~/project", steps, trusted=(("project", "auto"),))
+    assert [c.status for m in chat.messages for c in m.tool_calls if not c.app] == ["done", "done", "error", "error"]
+    assert (project / "pkg" / "__init__.py").read_text() == "from pkg.main import run\n"
+    assert (project / "empty.py").read_text() == "y = 2\n" and (project / "full.py").read_text() == "x = 1\n"
+    assert not (project / "gone.py").exists()
+
+
+def test_changes_a_command_that_is_not_the_one_that_runs(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): it wrote a Dockerfile for the worker and changed its CMD five times, while the compose
+    file's `command:` was what ran. The error stayed word for word the same; the model took that for a stale cache and
+    built all images anew (64 s). The result says what the container ran, and which line says so."""
+    tool, command = _engine(home)
+    (tool / "Dockerfile").write_text('FROM python\nCMD ["arq", "run", "worker"]\n')
+
+    class Ran(_Containers):
+        def _started(self, since: float) -> running.Started:
+            came, ran = super()._started(since), {"ran": ("arq", "run", "worker")}
+            return came.model_copy(update={"fell": tuple((c.model_copy(update=ran), log) for c, log in came.fell)})
+
+    up = call("run_command", {"command": command, "cwd": "~/tool"})
+    wrong = call("edit_file", {"path": "~/tool/Dockerfile", "old_text": '"run", ', "new_text": ""})
+    right = call("edit_file", {"path": "~/tool/compose.yml", "old_text": "arq run worker", "new_text": "arq worker"})
+    chat, _ = run_task(
+        home, tmp_path, "запусти контейнери в ~/tool", [sse(up), sse(wrong), sse(up), sse(right), sse(up), words("Працюють.")],
+        trusted=(("tool", "auto"),), containers=Ran(tool),
+    )  # fmt: skip
+    first, again, last = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+    for one in (first, again):
+        assert "It ran `arq run worker` (`command:` in compose.yml, line 3" in one.output
+    assert last.status == "done" and "It ran" not in last.output
+
+
+@pytest.mark.parametrize(
+    ("started", "said"),
+    [(5.0, "ended with exit code 127. It ran `ark run worker`. It wrote nothing."), (0.0, "was never started. Its command is `ark run worker`.")],
+)
+def test_the_command_of_a_container_that_never_ran_is_not_said_to_have_run(tmp_path: Path, started: float, said: str):
+    """DeskFlow's first state: `exec: "ark": executable file not found`. The container is made and never started."""
+    from meitapo.app.chat.execution import _came_to
+
+    worker = running.Container(
+        engine="docker", id="a" * 64, name="tool-worker-1", image="tool", service="worker", state="created", running=False,
+        health="", listens=(), started=started, exit_code=127, ran=("ark", "run", "worker"),
+    )  # fmt: skip
+    assert f"--- worker {said}" in _came_to(running.Started(fell=((worker, ""),), started=(worker.id,)), None, None, tmp_path)
+
+
+def test_sends_a_command_into_a_container_that_has_ended(home: Path, tmp_path: Path):
+    """Seen with Qwen3.5 9B (DeskFlow): the worker ended with "Try 'arq --help' for help", and 13 of the model's 66 calls were
+    `docker compose exec deskflow-worker arq --help` and its like. The answer, `service "deskflow-worker" is not running`, says
+    neither that `exec` needs a container that runs nor that compose goes by the service's name. The last repeat closed the
+    model's tools. The result names the command that does it."""
+    from test_running import Engines, service
+
+    tool, _ = _engine(home)
+    (tool / "compose.yml").write_text("services:\n  worker:\n    image: tool\n  app:\n    image: tool\n")
+    engine = tool / "bin" / "podman"
+    engine.write_text(
+        "#!/bin/sh\ncase $2 in exec) echo \"service \\\"$3\\\" is not running\"; exit 1;;\n"
+        "run) shift 2; echo \"in a new container: $*\";; esac\n"
+    )  # fmt: skip
+    worker = service("worker", tool, "exited", code=2) | {"name": "/tool-worker"}
+    alone = {"labels": {}, "mounts": [{"Type": "bind", "Source": str(tool), "Destination": "/app"}]}  # started by `podman run`
+    boxes = [worker, service("app", tool) | {"name": "/tool-app"}]
+    boxes += [service("db", tool) | alone, service("job", tool, "exited") | alone]
+    engines = Engines(podman=boxes)
+
+    def asked(line: str) -> str:
+        step = call("run_command", {"command": f"{engine} compose {line}", "cwd": "~/tool"})
+        chat, _ = run_task(
+            home, tmp_path, "чому worker у ~/tool не працює?", [sse(step), words("Дивлюся.")], trusted=(("tool", "auto"),),
+            containers=running.Watcher(runner=engines, which=engines.which),
+        )  # fmt: skip
+        (ran,) = [c for m in chat.messages for c in m.tool_calls if c.name == "run_command"]
+        assert ran.command is not None and ran.command.output in ran.output  # the card shows what the model is told
+        return ran.output
+
+    said = asked("exec tool-worker sh -c 'arq --help' 2>&1 || true")
+    assert "ended with exit code 2" in said and f"`{engine} compose run --rm --no-deps worker sh -c 'arq --help'`" in said
+    assert "in a new container: --rm --no-deps worker sh -c arq --help" in asked("run --rm --no-deps worker sh -c 'arq --help'")
+    assert f"`{engine} compose exec app ls`" in asked("exec tool-app ls")  # it runs: only the name was another
+    assert "`podman exec db ls`" in asked("exec db ls") and "`podman run --rm postgres:16 ls`" in asked("exec job ls")  # no services
+    assert "[Meitapo]" not in asked("exec nothing ls")  # no such container in the project: the engine's words are all there is
 
 
 def test_the_diagnosis_of_a_container_starts_from_the_projects_own_file(home: Path, tmp_path: Path):

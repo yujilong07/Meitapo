@@ -3295,3 +3295,54 @@ its own code.
 
 Not taken: leaving the library's lines out (the last ones say what it wanted, here the file of the driver it chose); a larger
 limit (each step pays for it on a weak computer, and a longer trace is cut again).
+
+## 143. A container that does not work: what it ran is told, with the line that says so (2026-12-17)
+
+In a DeskFlow run (Qwen3.5 9B) the worker ended seven times with word for word the same error. The model had written a Dockerfile for
+it and changed the `CMD` there five times, while the container ran the `command:` of docker-compose.yml, which is used in
+place of a `CMD`. It read its Dockerfile again, found it right, wrote that "this could be a caching issue", and built all
+images anew (64 s).
+
+- **The result says what the container ran**: its program and arguments, as the engine started it.
+- **And which line of the compose file that is**, when the service's `command:` has the same words, with the fact that a
+  `CMD` in a Dockerfile is not used then. When they differ nothing is claimed: the image's own command ran, or the file was
+  changed since.
+- **The window is not sent it.** Arguments may hold a password, and nothing there shows them. In what the model is sent the
+  values of secret files and the known shapes are hidden, as in any result (decision 120).
+
+Not covered: a command that the compose file fills in (`--port ${PORT}`): what ran is told, its line is not.
+
+## 144. A command for a container that does not run: told why, with the one that works (2026-12-17)
+
+In a DeskFlow run (Qwen3.5 9B) three of the four services worked after five minutes. The fourth had ended with "Try 'arq --help'
+for help", and the model spent 13 of its 66 calls on `docker compose exec deskflow-worker arq --help` and its like. The whole
+answer of compose is `service "deskflow-worker" is not running`. The last repeat closed the model's tools.
+
+- **The result says why**: `exec` needs a container that runs, and this one ended with exit code 2 (or starts again and
+  again, or was never started).
+- **And which command does it**: `docker compose run --rm --no-deps worker arq --help`, with the words of the model's own
+  command and its `-e`, `-u` and `-w`. It starts no other service and leaves no container behind. The app does not run it
+  in place of the first one: the user approved what they saw.
+- **The state comes from the engine's list, not from its words.** Compose says "is not running" of a service that runs too,
+  when it is given the name of its container (`deskflow-app` for `app`). The result then says that it runs, and the command
+  with the service's name.
+- Only for the project's own containers. When the app cannot read the whole line (a `$HOME` in it), the command is left
+  open (`<command>`): a wrong guess at its words would be another command.
+
+Rejected: the same advice in every report on the services. Few of those reports need it, and the model pays for each.
+
+## 145. A service whose health check fails does not work (2026-12-17)
+
+At the end of a DeskFlow run (Qwen3.5 9B) `docker compose ps` showed `app ... (unhealthy)`. Meitapo's own line under it said
+"Running: app", and the model reported that the app works. The health check in the Dockerfile calls `requests`, which the
+image does not have. The window already marked that container as not well.
+
+- **`unhealthy` is not at work**, like a container in which nothing answers (decision 139): a last check that lists the services
+  does not pass with one, and the repair goes on.
+- **The result gives what the check said** (`No module named 'requests'`), not the program's own output, which shows nothing
+  wrong, and where a container has such a check from: `healthcheck:` in the compose file or `HEALTHCHECK` in the Dockerfile.
+- **Only the engine's verdict counts.** While it is `starting` the check may fail because the program is not up yet, so nothing
+  is said. Docker needs up to a minute and a half for a verdict with the settings of that project (a check every 30 s,
+  three tries), and a command's result does not wait for it.
+
+Not covered: a task that ends before the verdict. Its last check passes with the service still `starting`.

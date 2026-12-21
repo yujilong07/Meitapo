@@ -8,9 +8,10 @@ fn, func, struct, …), not with a parser per language.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 from meitapo import secretfiles
@@ -261,7 +262,7 @@ def settings(output: str, root: Path, contained: bool = False) -> str:
         return ""
     sample = secretfiles.sample_for(root / ".env")
     given = _sample_values(sample) if sample is not None else {}
-    compose = next((name for name in COMPOSE_FILES if (root / name).is_file()), "")
+    compose = _compose_file(root)
     composed = _composed_values(root / compose) if compose else {}
     lines, where = [], ""
     for name, relative in list(reads.items())[:MAX_SETTINGS]:
@@ -288,6 +289,33 @@ def settings(output: str, root: Path, contained: bool = False) -> str:
             shown.append(told)
         lines.append(f"- {name} (read in {relative}): {'; '.join(shown)}")
     return f"Settings the failing code reads from the environment{where}:\n" + "\n".join(lines) + "\n"
+
+
+def _compose_file(root: Path) -> str:
+    return next((name for name in COMPOSE_FILES if (root / name).is_file()), "")
+
+
+def composed_command(root: Path, service: str, ran: Sequence[str]) -> tuple[str, int]:
+    """The compose file and the line of it whose `command:` a container of `service` ran: that one is used in place of the
+    image's own. ("", 0) when it ran another: the image's, or what the file said before it was changed."""
+    file = _compose_file(root)
+    key = re.compile(rf"""\s+["']?{re.escape(service)}["']?\s*:\s*(?:&\S+\s*)?""")
+
+    def plain(text: str) -> str:
+        return " ".join(re.sub(r"""[\[\]"',]""", " ", text).split())
+
+    words = plain(" ".join(ran))
+    lines = [re.split(r"(?:^|\s)#", line)[0] for line in _read(root / file).splitlines()] if file else []
+    start = next((n for n, line in enumerate(lines) if key.fullmatch(line)), len(lines))
+    for n in range(start + 1, len(lines)):
+        if lines[n].strip() and _indent(lines[n]) <= _indent(lines[start]):
+            break  # the next service
+        if match := re.match(r"\s*command\s*:(.*)", lines[n]):
+            items = itertools.takewhile(lambda below: not below.strip() or below.lstrip().startswith("- "), lines[n + 1 :])
+            said = plain(match.group(1)) or plain(" ".join(item.strip().removeprefix("- ") for item in items))
+            if said and f" {words}".endswith(f" {said}"):
+                return file, n + 1
+    return "", 0
 
 
 def _composed_values(compose: Path) -> dict[str, dict[str, list[str]]]:

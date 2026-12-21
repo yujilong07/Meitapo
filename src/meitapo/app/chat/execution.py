@@ -7,6 +7,7 @@ import builtins
 import json
 import os
 import re
+import shlex
 import threading
 import time
 from collections.abc import Iterable
@@ -37,6 +38,8 @@ from meitapo.app.chat.notes import (
     STOP_WAIT,
     KEPT_OUT,
     NO_SERVICES,
+    NOT_ENTERED,
+    OTHER_NAME,
     READ_ONLY,
     STALE,
     UNRECORDED,
@@ -176,6 +179,8 @@ def _plain(command: str) -> bool:
 
 
 FELL_CHARS = 2000  # of the output of the containers that fell, shared among them: a diagnosis reads the last 3000
+HEALTH_CHECK = "`healthcheck:` in the compose file, or HEALTHCHECK in its Dockerfile"  # where a container has it from
+RAN_CHARS = 200  # of the command that one ran
 
 
 async def _containers_after(
@@ -190,7 +195,7 @@ async def _containers_after(
     repair = any(guided.wants_repair(m.content) for m in requests)
     if asks is not None and came.none and _lists_none(call.command.output):
         return NO_SERVICES.format(compose=asks.compose), call.app and repair
-    broken, failed = [c for c, _ in (*came.fell, *came.silent)], came.failed
+    broken, failed = [c for c, _ in (*came.fell, *came.silent, *came.unwell)], came.failed
     if asks is not None and not asks.up and call.app and not repair:
         # A check that lists them. One that fell before the chat began is not the work of this task.
         failed = failed and not all(0 < came.last.get(c.id, 0) < requests[0].created for c in broken)
@@ -215,7 +220,7 @@ def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[st
     def names(some: Iterable[running.Container], between: str = ", ") -> str:
         return between.join(sorted(c.service or c.name for c in some))
 
-    broken = (*came.fell, *came.silent)
+    broken = (*came.fell, *came.silent, *came.unwell)
     listed = asks is not None and not asks.up and not came.started
     if not (broken or came.finished or (came.up and not listed)):
         return ""
@@ -231,22 +236,26 @@ def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[st
     ends = {container.id: facts.end_of(log, FELL_CHARS // len(broken), root) for container, log in broken}
     for container, log in broken:
         name, lines = container.service or container.name, [line.strip() for line in log.splitlines() if line.strip()]
-        how, state, ago = f"ended with exit code {container.exit_code}", "Not running", ""
+        how, state, ago = _how(container), "Not running", ""
         if (container, log) in came.silent:
             ports = ", ".join(str(one.port) for one in container.listens)
             how, state = f"runs, but nothing in it answers on port {ports}", "Not answering"
-        elif container.running:
-            how = "starts again and again"
-        elif not container.started:
-            how = "was never started"
-        elif container.id not in came.started and container.ended:
+        elif (container, log) in came.unwell:
+            how, state = f"runs, but its health check fails ({HEALTH_CHECK})", "Unhealthy"
+        elif not container.running and container.started and container.ended and container.id not in came.started:
             ago = f", {_ago(time.time() - container.ended)}"
+        ran = ""
+        if container.ran and state != "Unhealthy":  # it does run; what fails is another command
+            file, line = facts.composed_command(root, container.service, container.ran)
+            whose = f" (`command:` in {file}, line {line}; it is used in place of a CMD in a Dockerfile)" if file else ""
+            verb = "It ran" if container.started else "Its command is"
+            ran = f" {verb} `{shlex.join(container.ran)[:RAN_CHARS]}`{whose}."
         said = " It wrote nothing." if container.started else ""
         if lines:
-            said = f" The end of its output:\n{ends[container.id]}"
+            said = f" {'The check says' if state == 'Unhealthy' else 'The end of its output'}:\n{ends[container.id]}"
         elif container.error:
             said = f" The engine says: {container.error}"
-        text += f"\n--- {name} {how}{ago}.{said}"
+        text += f"\n--- {name} {how}{ago}.{ran}{said}"
         last.setdefault(state, []).append(f"{name} ({(lines[-1] if lines else container.error or how)[:200]})")
     if settings := facts.settings("\n".join(ends.values()), root, contained=True):
         text += f"\n{settings.rstrip()}"
@@ -259,6 +268,32 @@ def _came_to(came: running.Started, asks: running.Asks | None, changed: tuple[st
         where = "; ".join(f"{', '.join(c.kept_out)} in {c.service or c.name}" for c in shut)
         text += KEPT_OUT.format(where=where, example=shut[0].kept_out[0])
     return text + ("\n" + ". ".join(f"{state}: {'; '.join(names)}" for state, names in last.items()) if last else "")
+
+
+def _how(container: running.Container) -> str:
+    """What became of a container that does not run."""
+    if container.running:
+        return "starts again and again"
+    return f"ended with exit code {container.exit_code}" if container.started else "was never started"
+
+
+def _not_entered(asked: running.Enters, container: running.Container) -> str:
+    """What to add to the output of a command that did not get into a container: why, and the command that does."""
+    service, engine = container.service, container.engine
+    compose = asked.compose or f"{engine} compose"
+
+    def line(start: str, name: str) -> str:
+        return f"{start} {shlex.join([*asked.options, name])} {shlex.join(asked.words) or '<command>'}"
+
+    if container.state == "running":
+        known = f"and its service is {service}" if service else "and is no service of the compose file"
+        command = line(f"{compose} exec", service) if service else line(f"{engine} exec", container.name)
+        return OTHER_NAME.format(name=container.name, service=known, command=command)
+    name = service or container.name
+    if service and asked.name != service:
+        name += f" ({container.name})"
+    command = line(f"{compose} run --rm --no-deps", service) if service else line(f"{engine} run --rm", container.image)
+    return NOT_ENTERED.format(name=name, how=_how(container), command=command)
 
 
 def _ago(seconds: float) -> str:
@@ -551,9 +586,14 @@ async def _run_tool(self: ChatService, chat: Chat, answer: Message, call: ToolCa
             call.command = call.command.model_copy(update={"suggest": [], "scopes": []})
         began = time.time()
         code, output = await self._execute(chat, answer, call, command)
-        broken = False
+        said, broken = "", False
         if code == 0 and self._containers is not None and permissions.runs(original_command, running.PROGRAMS):
             said, broken = await self._containers_after(chat, call, original_command, command.cwd, project_root, began)
+        if code is not None and self._containers is not None and (line := running.enters(original_command)):
+            folder = project_root if command.cwd.is_relative_to(project_root) else command.cwd
+            shut = await asyncio.to_thread(self._containers.shut_out, folder, command.cwd, began, line, output)
+            said += _not_entered(*shut) if shut else ""
+        if said:
             output += said
             call.command = call.command.model_copy(update={"output": output})
         summary = "timed out and was stopped" if code is None else f"exit code {code}"

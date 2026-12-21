@@ -473,6 +473,8 @@ class Toolbox:
 
     def _edit_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
         target, auto = self._checked_write(path)
+        if not old_text.strip() and (not target.exists() or (target.is_file() and not target.stat().st_size)):
+            return self._write_file(path, new_text)  # nothing to replace, where there is nothing: new_text is the file
         if not target.exists():
             raise self._missing(path, target)
         current = _text(target)

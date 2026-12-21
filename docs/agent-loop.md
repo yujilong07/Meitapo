@@ -173,7 +173,10 @@ The same way in every language, never per framework:
   (`running.Watcher.after_start`; decision 136); one that fell makes the step a failure, and so does one that runs while
   nothing in it answers on its ports (decision 139). A command that asks about the containers (`docker compose ps`,
   `docker ps`) gets the same facts on the services of the project's compose file, which its list leaves out; a check that
-  only lists them does not pass when one does not work, and goes to the model at once (decision 141). If the project is too large to
+  only lists them does not pass when one does not work, and goes to the model at once (decision 141). A service that the engine
+  calls `unhealthy` does not work, and the result gives what its health check said (decision 145). A command that was to
+  run inside a container that does not run (`docker compose exec`) is told why, with the command that runs it in a new one
+  (`running.Watcher.shut_out`; decision 144). If the project is too large to
   copy safely, the trial is skipped and reported as unverified; it is never run against
   the user's original files as a fallback.
 - A plan of text documents has nothing to run: a start command that names a `.txt`, `.md`,
@@ -189,7 +192,8 @@ The same way in every language, never per framework:
 - What a repair is given as facts (found on the 9B model's DeskFlow runs, not framework code):
   the settings the failing code reads (`facts.settings`: env reads in the files the failure names, with the values of
   the project's sample `.env.example`, never the real `.env`, and with what the compose file gives the containers, which
-  a container's own failure says first); that pip does not record what it installs
+  a container's own failure says first, with what it ran and the line of the compose file whose `command:` that is,
+  decision 143); that pip does not record what it installs
   (`toolchains.unrecorded`: the result of a command says the requirements file lacks the package); and, for a
   line that holds a masked secret, the edit may hold its `[hidden: ...]` stand-in: the app puts the secret back (decision 138). A guided fix that
   would throw most of a file away (`SHRINK_FROM` lines or more, under half kept) is refused once. A repair whose
